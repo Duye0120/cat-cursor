@@ -1,0 +1,534 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace CatCursorApp
+{
+    public partial class CatOverlayForm
+    {
+        private string GetSettingsPath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "catcursor.ini");
+        }
+
+        private void LoadSettings()
+        {
+            try
+            {
+                string path = GetSettingsPath();
+                if (!File.Exists(path)) return;
+                string[] lines = File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim().ToLowerInvariant();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (k == "lang") _isChinese = !string.Equals(v, "en", StringComparison.OrdinalIgnoreCase);
+                    else if (k == "sound") _soundEnabled = (v != "0");
+                    else if (k == "keyboard") _keyboardEnabled = (v != "0");
+                    else if (k == "scale")
+                    {
+                        float sc;
+                        if (float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sc)
+                            && sc >= 0.5f && sc <= 1.5f)
+                            _scale = sc;
+                    }
+                    else if (k == "follow")
+                    {
+                        if (string.Equals(v, "Snappy", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Snappy;
+                        else if (string.Equals(v, "Chase", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Chase;
+                        else _followMode = FollowMode.InstantLock;
+                    }
+                    else if (k == "skin")
+                    {
+                        if (string.Equals(v, "orange", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Orange; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Black; _savedCustomSkinName = null; }
+                        else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) { _savedCustomSkinName = v.Substring(7).Trim(); }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                string skinVal = (_customSkin != null) ? ("custom:" + _customSkin.Name) : (_skin == CatSkin.Orange ? "orange" : "black");
+                string content =
+                    "skin=" + skinVal + "\r\n" +
+                    "scale=" + _scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
+                    "follow=" + _followMode.ToString() + "\r\n" +
+                    "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
+                    "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
+                    "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
+                File.WriteAllText(GetSettingsPath(), content, new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private void TrimWorkingSet()
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Optimized);
+                GC.WaitForPendingFinalizers();
+                using (Process p = Process.GetCurrentProcess())
+                {
+                    Native.SetProcessWorkingSetSize(p.Handle, (IntPtr)(-1), (IntPtr)(-1));
+                }
+            }
+            catch { }
+        }
+
+        private void SetLanguage(bool chinese)
+        {
+            if (_isChinese == chinese) return;
+            _isChinese = chinese;
+            ContextMenuStrip oldMenu = _tray.ContextMenuStrip;
+            _tray.ContextMenuStrip = BuildTrayMenu();
+            _tray.Text = T("桌面小猫光标（左键切猫｜右键菜单）", "Cat Cursor (Left-click: switch | Right-click: menu)");
+            if (oldMenu != null) oldMenu.Dispose();
+            SaveSettings();
+        }
+
+        private ContextMenuStrip BuildTrayMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+
+            _miBlack = new ToolStripMenuItem(T("黑猫", "Black Cat"), null, delegate { SetSkin(CatSkin.Black); });
+            _miOrange = new ToolStripMenuItem(T("橘猫", "Orange Cat"), null, delegate { SetSkin(CatSkin.Orange); });
+            _miBlack.Checked = (_customSkin == null && _skin == CatSkin.Black);
+            _miOrange.Checked = (_customSkin == null && _skin == CatSkin.Orange);
+            menu.Items.Add(_miBlack);
+            menu.Items.Add(_miOrange);
+
+            _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (GIF / PNG)", "Custom Skins (GIF / PNG)"));
+            RebuildCustomSkinsMenu();
+            menu.Items.Add(_miCustomSkinsRoot);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem followMenu = new ToolStripMenuItem(T("跟随手感", "Follow Feel"));
+            _miFollowLock = new ToolStripMenuItem(T("零延迟紧跟 (Instant)", "Instant Lock (0-Lag)"), null, delegate { SetFollowMode(FollowMode.InstantLock); });
+            _miFollowSnappy = new ToolStripMenuItem(T("顺滑快跟 (Snappy)", "Snappy Follow"), null, delegate { SetFollowMode(FollowMode.Snappy); });
+            _miFollowChase = new ToolStripMenuItem(T("小跑追逐 (Chase)", "Playful Chase"), null, delegate { SetFollowMode(FollowMode.Chase); });
+            _miFollowLock.Checked = (_followMode == FollowMode.InstantLock);
+            _miFollowSnappy.Checked = (_followMode == FollowMode.Snappy);
+            _miFollowChase.Checked = (_followMode == FollowMode.Chase);
+            followMenu.DropDownItems.Add(_miFollowLock);
+            followMenu.DropDownItems.Add(_miFollowSnappy);
+            followMenu.DropDownItems.Add(_miFollowChase);
+            menu.Items.Add(followMenu);
+
+            ToolStripMenuItem sizeMenu = new ToolStripMenuItem(T("小猫大小", "Size"));
+            _miCompact = new ToolStripMenuItem(T("迷你 (62%)", "Compact (62%)"), null, delegate { SetScale(0.62f); });
+            _miSmall = new ToolStripMenuItem(T("小号 (78%)", "Small (78%)"), null, delegate { SetScale(0.78f); });
+            _miMedium = new ToolStripMenuItem(T("中号 (100%)", "Medium (100%)"), null, delegate { SetScale(1.0f); });
+            _miLarge = new ToolStripMenuItem(T("大号 (125%)", "Large (125%)"), null, delegate { SetScale(1.25f); });
+            _miCompact.Checked = Math.Abs(_scale - 0.62f) < 0.01f;
+            _miSmall.Checked = Math.Abs(_scale - 0.78f) < 0.01f;
+            _miMedium.Checked = Math.Abs(_scale - 1.0f) < 0.01f;
+            _miLarge.Checked = Math.Abs(_scale - 1.25f) < 0.01f;
+            sizeMenu.DropDownItems.Add(_miCompact);
+            sizeMenu.DropDownItems.Add(_miSmall);
+            sizeMenu.DropDownItems.Add(_miMedium);
+            sizeMenu.DropDownItems.Add(_miLarge);
+            menu.Items.Add(sizeMenu);
+
+            ToolStripMenuItem testMenu = new ToolStripMenuItem(T("预览动作", "Trigger Pose"));
+            testMenu.DropDownItems.Add(T("喵叫！(Meow)", "Meow!"), null, delegate { TriggerState(CatState.Meow, 1.25f); _meowBubbleTimer = 1.25f; if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav()); });
+            testMenu.DropDownItems.Add(T("轻晃呼噜 (Purr)", "Purr && Turn (Shake gently)"), null, delegate { TriggerState(CatState.Purr, 1.6f); if (_soundEnabled) CatSound.PlayPurr(); });
+            testMenu.DropDownItems.Add(T("猛晃晕倒 (Dizzy)", "Spin && Fall (Shake hard)"), null, delegate { TriggerState(CatState.SpinAndFall, 2.2f); });
+            testMenu.DropDownItems.Add(T("滚轮翻滚 (Roll)", "Roll (Scroll)"), null, delegate { _rollVel = 520f; TriggerState(CatState.Roll, 1.3f); });
+            testMenu.DropDownItems.Add(T("伸懒腰 (Stretch)", "Stretch"), null, delegate { TriggerState(CatState.Stretch, 1.6f); });
+            testMenu.DropDownItems.Add(T("打字拍爪 (Bongo)", "Typing (Bongo Paws)"), null, delegate { _typingHand = (_typingHand + 1) % 2; _typingCombo = 10; TriggerState(CatState.Typing, 1.2f); });
+            testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.4f); });
+            testMenu.DropDownItems.Add(T("睡觉 (Sleep)", "Sleep"), null, delegate { _idleSeconds = 20f; TriggerState(CatState.Sleep, 0f); });
+            menu.Items.Add(testMenu);
+
+            _miKeyboard = new ToolStripMenuItem(T("打字联动拍爪", "Keyboard Bongo Paws"), null, delegate
+            {
+                _keyboardEnabled = !_keyboardEnabled;
+                _miKeyboard.Checked = _keyboardEnabled;
+                SaveSettings();
+            });
+            _miKeyboard.Checked = _keyboardEnabled;
+            menu.Items.Add(_miKeyboard);
+
+            _miSound = new ToolStripMenuItem(T("喵叫与呼噜音效", "Meow && Purr Sound"), null, delegate
+            {
+                _soundEnabled = !_soundEnabled;
+                _miSound.Checked = _soundEnabled;
+                SaveSettings();
+            });
+            _miSound.Checked = _soundEnabled;
+            menu.Items.Add(_miSound);
+
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(T("打开互动测试场", "Open Interactive Playground"), null, delegate { OpenPlayground(); });
+
+            _miStartup = new ToolStripMenuItem(T("开机自动启动", "Run at Windows Startup"), null, delegate { ToggleStartup(); });
+            _miStartup.Checked = IsStartupEnabled();
+            menu.Items.Add(_miStartup);
+
+            _miPause = new ToolStripMenuItem(T("暂停 / 隐藏小猫", "Pause / Hide Cat"), null, delegate
+            {
+                _paused = !_paused;
+                _miPause.Checked = _paused;
+                Visible = !_paused;
+            });
+            _miPause.Checked = _paused;
+            menu.Items.Add(_miPause);
+
+            ToolStripMenuItem langMenu = new ToolStripMenuItem(T("语言 / Language", "Language / 语言"));
+            ToolStripMenuItem miZh = new ToolStripMenuItem("简体中文", null, delegate { SetLanguage(true); });
+            ToolStripMenuItem miEn = new ToolStripMenuItem("English", null, delegate { SetLanguage(false); });
+            miZh.Checked = _isChinese;
+            miEn.Checked = !_isChinese;
+            langMenu.DropDownItems.Add(miZh);
+            langMenu.DropDownItems.Add(miEn);
+            menu.Items.Add(langMenu);
+
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(T("退出", "Exit"), null, delegate { Close(); });
+            return menu;
+        }
+
+        private string GetSkinsDir()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins");
+        }
+
+        private string GetActiveMeowWav()
+        {
+            return (_customSkin != null) ? _customSkin.CustomMeowWavPath : null;
+        }
+
+        private void EnsureSkinsFolderWithReadme()
+        {
+            string dir = GetSkinsDir();
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string readme = Path.Combine(dir, "README.md");
+            if (!File.Exists(readme))
+            {
+                File.WriteAllText(readme, SkinsReadmeMarkdown, new System.Text.UTF8Encoding(false));
+            }
+        }
+
+        private const string SkinsReadmeMarkdown = @"# CatCursor 自定义皮肤指南 & AI 生图 Prompt
+
+支持透明背景 `.gif`（推荐，支持循环动画）、`.png` 以及直接导入 **`.zip` 皮肤压缩包**。
+
+- **最简导入**：右键系统托盘小猫 → **`自定义皮肤 (GIF / PNG)` → `导入皮肤 (.zip / GIF / PNG)...`**，选中文件即自动导入并切换。
+- **手动放入**：直接把 `.zip` / `.gif` / `.png` 或子文件夹放进本目录（`skins\`），点 **`刷新皮肤列表`** 即可秒切，无需重启程序（切换后自动保存在 `catcursor.ini`，下次打开自动恢复）。
+
+---
+
+## 📁 三种皮肤形态
+
+### 方式 1：单图极简模式（最快）
+直接把单个透明底 `角色名.gif` 或 `角色名.png` 丢进 `skins\` 根目录（例如 `skins\三花猫.gif`），程序会自动套用全部交互动效（左右镜像、走路小弹跳、点击弹起、打字火花、滚轮翻滚、猛晃晕倒、`MEOW!` 气泡、睡眠 `Z z`）。
+
+### 方式 2：直接放 `.zip` 皮肤包（免解压）
+把包含下表动作文件的压缩包（例如 `mica-pet-skin.zip`）直接丢进 `skins\`，无需手动解压。
+
+### 方式 3：多动作文件夹模式
+在 `skins\` 下新建子文件夹（例如 `skins\我的角色\`），按下方文件名放入各动作的 `.gif` / `.png`（按需放几个即可，未提供的动作会自动回退到 `idle`；若同名 `.gif` 与 `.png` 共存，优先加载动态 `.gif`，单帧静态图优先高色深 `.png`；`typing.gif` 会按真实敲击节奏逐帧同步拍打）。
+
+---
+
+## 📋 文件命名与触发场景对照表
+
+| 推荐文件名 | 程序也认的别名 | 什么时候触发 | 建议动作 | 优先级 |
+| :--- | :--- | :--- | :--- | :--- |
+| `idle.gif` | *(必选兜底)* | 鼠标静止、默认待机 | 乖巧坐姿、轻微呼吸/眨眼/摇尾 | **核心必做** |
+| `walk.gif` | `move` | 正常移动鼠标 | 轻快小步走 | **核心必做** |
+| `typing.gif` | `type` / `bongo` | 敲键盘打字时 | 低头双爪交替拍打（Bongo Cat 感） | **核心必做** |
+| `sleep.gif` | `rest` | 静止 9.5s+ 趴下/睡觉 | 蜷成一团闭眼打盹 | **核心必做** |
+| `click.gif` | *(左/右/中通用)* | 任意点击（无细分时） | 抬爪拍一下/小跳跃 | **核心必做** |
+| `run.gif` | *(缺省退回 `walk`)* | 快速移动鼠标 | 伸展身子飞奔 | 进阶 |
+| `left.gif` | `left_click` | 鼠标左键点击 | 举起一只前爪（左/前）拍击 | 进阶 |
+| `right.gif` | `right_click` | 鼠标右键点击 | 举起另一只前爪挥爪/拍击 | 进阶 |
+| `middle.gif` | `middle_click` | 鼠标中键点击 | 高举双爪惊喜/投降状 | 进阶 |
+| `drag.gif` | `stretch` | 按住左键拖拽文件/窗口 | 压低前身伸长扒拉/拖拽感 | 进阶 |
+| `stretch.gif` | *(缺省退回 `drag`)* | 静止 7.8s 准备睡前 | 伸大懒腰（翘屁股压前爪） | 进阶 |
+| `scroll.gif` | `roll` | 滚动鼠标滚轮 | 缩成圆球向前翻滚 | 进阶 |
+| `meow.gif` | `volume` | 调节系统音量 | 抬头张嘴叫唤 | 进阶 |
+| `purr.gif` | `shake_gently` | 轻晃鼠标（撸它） | 眯眼开心摇摆/蹭蹭 | 进阶 |
+| `dizzy.gif` | `shake_hard` / `fall` | 猛烈甩动鼠标 | 四脚朝天翻倒晕菜（蚊香眼/X眼） | 进阶 |
+| `load.gif` | `loading` | 系统鼠标变转圈等待时 | 歪头盯视/思考状 | 进阶 |
+| `meow.wav` | *(可选音频)* | 调音量时播放 | 0.3~0.5 秒专属短音效 | 可选 |
+
+---
+
+## ✨ 直接复制给 Muse / 其他 AI 生图软件的 Prompt
+
+> 把下面的【角色设定】替换成你想要的角色，整段发给 Muse / 即梦 / GPT / Gemini 即可。
+
+```markdown
+我要为一个 Windows 桌面鼠标伴侣程序制作一套自定义皮肤素材（透明底 GIF 或 PNG），请严格按照以下技术规格和动作清单生成。
+
+## 1. 角色设定（按需替换）
+- 角色：【把这里换成你想要的角色，例如：一只圆滚滚的橘白胖猫 / 戴墨镜的柴犬 / 像素风小幽灵】
+- 风格：极简 Q 版扁平贴纸风（die-cut sticker），线条干净、对比度高、缩小到 60px 时轮廓依然一眼清晰。
+
+## 2. 必须严格遵守的技术与画风规范（非常重要）
+1. **画布与格式**：正方形画布（推荐 256×256 或 512×512），**100% 透明背景**（Alpha 透明底的 GIF 或 PNG，严禁出现纯白底、灰白棋盘格、纯色背景块）。
+2. **主体占比与居中**：角色居中，主体占画布宽高约 75%~82%，四周保留约 10% 安全边距（不要贴边被裁切），且**所有动作的脚底基线、角色大小比例必须严格一致**，避免切换动作时忽大忽小或跳位。
+3. **统一朝向**：角色默认**面朝右侧（向右看 / 向右走）**。程序向左移动时会自动水平镜像，所以**不要在角色身上画任何不对称的文字或数字**。
+4. **白色贴纸描边**：角色最外圈统一带一圈干净、粗细一致的 **纯白色贴纸外描边**（按 256px 画布约 8~10px 宽），确保在深色代码编辑器和浅色网页上都清晰醒目。
+5. **严禁画入以下元素**（程序会自动动态叠加，画进去会重影或镜像反掉）：
+   - 不要画地面投影 / 阴影
+   - 不要画对话气泡或任何文字（如 ""MEOW!""）
+   - 不要画睡觉的 ""Z z z"" 字母、晕倒的旋转星星、爱心、敲击火花等外部漂浮特效
+6. **GIF 动画规范**（若生成 GIF）：无缝循环（loop forever），每动作 4~8 帧、帧间隔 80~120ms，轮廓清晰无半透明杂边噪点。
+
+## 3. 动作与命名清单
+请严格按以下英文文件名输出（先给我「方案 A：5 个核心动作」，若效果满意我再让你补齐「方案 B：全部 15 个进阶动作」）：
+
+### 方案 A（极速核心 5 件套，覆盖 80% 日常场景）
+1. `idle` — 待机：端坐或站立面朝右，轻微呼吸/眨眼/尾巴轻摆。
+2. `walk` — 行走：侧身向右轻快迈步走路循环。
+3. `typing` — 打字（Bongo Cat 风格）：面朝前微低头，左右前爪交替快速向下拍打桌面。
+4. `click` — 点击：俏皮抬起一只前爪向前拍击/轻跳。
+5. `sleep` — 休息睡觉：蜷成圆团趴下闭眼安静打盹（不要画 Zzz）。
+
+### 方案 B（完整 15 件套补齐动作）
+6. `run` — 奔跑：压低身体大步向右飞奔。
+7. `left` — 左键点击：单独高举左前爪拍一下。
+8. `right` — 右键点击：单独高举右前爪挥爪/拍一下。
+9. `middle` — 中键点击：高举双爪呈开心/投降状。
+10. `drag` — 拖拽：前身趴低、双前爪向前扒拉用力拉扯状。
+11. `stretch` — 伸懒腰：前爪伸直压低、臀部翘起伸大懒腰。
+12. `scroll` — 滚轮滚动：整只缩成圆滚滚的一团做向前翻滚循环。
+13. `meow` — 调音量叫唤：微微抬头张开小嘴发声（不要画文字气泡）。
+14. `purr` — 轻晃鼠标被撸：幸福眯成弯弯眼、身体轻微陶醉晃动（不要画爱心）。
+15. `dizzy` — 猛晃鼠标晕倒：四脚朝天仰面翻倒、眼睛变晕眩状（不要画星星）。
+16. `load` — 系统加载等待：坐正歪头专注思考/盯视。
+
+请先确认角色三视图与 `idle` 样图，我确认画风后再批量生成其余动作并按上述文件名打包给我。
+```
+";
+
+        private void RebuildCustomSkinsMenu()
+        {
+            if (_miCustomSkinsRoot == null) return;
+            _miCustomSkinsRoot.DropDownItems.Clear();
+            _discoveredSkins = CustomSkinPack.Discover(GetSkinsDir());
+
+            if (_discoveredSkins.Count == 0)
+            {
+                ToolStripMenuItem empty = new ToolStripMenuItem(T("(暂无自定义皮肤 — 将 .zip / GIF / PNG 放入 skins\\)", "(No custom skins yet — drop .zip / GIF / PNG in skins\\)"));
+                empty.Enabled = false;
+                _miCustomSkinsRoot.DropDownItems.Add(empty);
+            }
+            else
+            {
+                for (int i = 0; i < _discoveredSkins.Count; i++)
+                {
+                    CustomSkinEntry entry = _discoveredSkins[i];
+                    string tag = entry.IsFolder ? T(" [皮肤包]", " [Pack]") : (entry.IsZip ? " [ZIP]" : "");
+                    ToolStripMenuItem item = new ToolStripMenuItem(entry.Name + tag, null, delegate { SelectCustomSkin(entry, false); });
+                    item.Checked = (_customSkin != null && string.Equals(_customSkin.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
+                    _miCustomSkinsRoot.DropDownItems.Add(item);
+                }
+            }
+
+            _miCustomSkinsRoot.DropDownItems.Add(new ToolStripSeparator());
+            _miCustomSkinsRoot.DropDownItems.Add(T("导入皮肤 (.zip / GIF / PNG)...", "Import Skin (.zip / GIF / PNG)..."), null, delegate
+            {
+                ImportSkinDialog();
+            });
+            _miCustomSkinsRoot.DropDownItems.Add(T("打开皮肤目录...", "Open Skins Folder..."), null, delegate
+            {
+                try
+                {
+                    EnsureSkinsFolderWithReadme();
+                    Process.Start(new ProcessStartInfo(GetSkinsDir()) { UseShellExecute = true });
+                }
+                catch { }
+            });
+            _miCustomSkinsRoot.DropDownItems.Add(T("刷新皮肤列表", "Reload Skins"), null, delegate
+            {
+                RebuildCustomSkinsMenu();
+            });
+        }
+
+        private void ImportSkinDialog()
+        {
+            try
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog())
+                {
+                    ofd.Title = T("选择皮肤压缩包或图片", "Choose Skin Pack (.zip) or Image (GIF / PNG)");
+                    ofd.Filter = T("皮肤文件 (*.zip;*.gif;*.png)|*.zip;*.gif;*.png|所有文件 (*.*)|*.*", "Skin Files (*.zip;*.gif;*.png)|*.zip;*.gif;*.png|All Files (*.*)|*.*");
+                    if (ofd.ShowDialog() != DialogResult.OK) return;
+
+                    EnsureSkinsFolderWithReadme();
+                    string src = ofd.FileName;
+                    string dest = Path.Combine(GetSkinsDir(), Path.GetFileName(src));
+                    if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Copy(src, dest, true);
+                    }
+                    RebuildCustomSkinsMenu();
+                    string importedName = Path.GetFileNameWithoutExtension(dest);
+                    for (int i = 0; i < _discoveredSkins.Count; i++)
+                    {
+                        if (string.Equals(_discoveredSkins[i].Name, importedName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SelectCustomSkin(_discoveredSkins[i], false);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SelectCustomSkin(CustomSkinEntry entry, bool silent)
+        {
+            try
+            {
+                CustomSkinPack loaded = CustomSkinPack.Load(entry);
+                if (loaded.Fallback == null)
+                {
+                    loaded.Dispose();
+                    return;
+                }
+                if (_customSkin != null) _customSkin.Dispose();
+                _customSkin = loaded;
+                _savedCustomSkinName = loaded.Name;
+                _miBlack.Checked = false;
+                _miOrange.Checked = false;
+                RebuildCustomSkinsMenu();
+
+                Icon old = _tray.Icon;
+                _tray.Icon = CatRenderer.CreateIconFromBitmap(_customSkin.Fallback.Frames[0]);
+                if (old != null) old.Dispose();
+
+                _forceRender = true;
+                if (!silent)
+                {
+                    SaveSettings();
+                    TriggerState(CatState.Meow, 0.9f);
+                    _meowBubbleTimer = 0.9f;
+                    if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
+                }
+                TrimWorkingSet();
+            }
+            catch { }
+        }
+
+        private void OnTrayClick(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_customSkin != null)
+                {
+                    SetSkin(CatSkin.Black);
+                }
+                else
+                {
+                    SetSkin(_skin == CatSkin.Black ? CatSkin.Orange : CatSkin.Black);
+                }
+                TriggerState(CatState.Meow, 0.9f);
+                _meowBubbleTimer = 0.9f;
+                if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
+            }
+        }
+
+        private void SetSkin(CatSkin s)
+        {
+            if (_customSkin != null)
+            {
+                _customSkin.Dispose();
+                _customSkin = null;
+            }
+            _savedCustomSkinName = null;
+            _skin = s;
+            _forceRender = true;
+            _miBlack.Checked = (s == CatSkin.Black);
+            _miOrange.Checked = (s == CatSkin.Orange);
+            RebuildCustomSkinsMenu();
+            Icon old = _tray.Icon;
+            _tray.Icon = CatRenderer.CreateTrayIcon(_skin);
+            if (old != null) old.Dispose();
+            SaveSettings();
+            TrimWorkingSet();
+        }
+
+        private void SetFollowMode(FollowMode mode)
+        {
+            _followMode = mode;
+            _forceRender = true;
+            _miFollowLock.Checked = (mode == FollowMode.InstantLock);
+            _miFollowSnappy.Checked = (mode == FollowMode.Snappy);
+            _miFollowChase.Checked = (mode == FollowMode.Chase);
+            SaveSettings();
+        }
+
+        private void SetScale(float sc)
+        {
+            _scale = sc;
+            _forceRender = true;
+            _miCompact.Checked = Math.Abs(sc - 0.62f) < 0.01f;
+            _miSmall.Checked = Math.Abs(sc - 0.78f) < 0.01f;
+            _miMedium.Checked = Math.Abs(sc - 1.0f) < 0.01f;
+            _miLarge.Checked = Math.Abs(sc - 1.25f) < 0.01f;
+            SaveSettings();
+        }
+
+        private void OpenPlayground()
+        {
+            try
+            {
+                string pg = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playground.html");
+                if (File.Exists(pg))
+                {
+                    Process.Start(new ProcessStartInfo(pg) { UseShellExecute = true });
+                }
+            }
+            catch { }
+        }
+
+        private bool IsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    return key != null && key.GetValue("CatCursor") != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        private void ToggleStartup()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key == null) return;
+                    if (IsStartupEnabled())
+                    {
+                        key.DeleteValue("CatCursor", false);
+                        _miStartup.Checked = false;
+                    }
+                    else
+                    {
+                        key.SetValue("CatCursor", "\"" + Application.ExecutablePath + "\"");
+                        _miStartup.Checked = true;
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+}

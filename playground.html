@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cat cursor — Interactive Playground</title>
+<style>
+  :root {
+    --bg: #eceeed;
+    --card: #f4f5f4;
+    --ink: #1a1b1e;
+    --muted: #6f737a;
+    --accent: #eab330;
+    --pill: #e5e7e6;
+    --white: #ffffff;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg);
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--ink);
+    overflow: hidden;
+  }
+  .frame {
+    position: relative;
+    width: min(960px, 96vw);
+    height: min(820px, 94vh);
+    margin: 3vh auto;
+    background: var(--card);
+    border-radius: 26px;
+    box-shadow: 0 22px 60px rgba(0,0,0,0.08), inset 0 1px 0 rgba(255,255,255,0.85);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 24px 8px;
+    z-index: 5;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
+  .tabs {
+    display: flex; gap: 4px; background: var(--pill); padding: 4px; border-radius: 999px;
+  }
+  .tab {
+    border: 0; background: transparent; padding: 7px 16px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; transition: .15s;
+  }
+  .tab.active { background: var(--white); color: var(--ink); box-shadow: 0 2px 6px rgba(0,0,0,0.06); }
+  .stage-wrap { position: relative; flex: 1; }
+  canvas#stage { width: 100%; height: 100%; display: block; cursor: default; }
+  .vol-bar {
+    position: absolute; left: 22px; top: 50%; transform: translateY(-50%);
+    width: 34px; height: 220px; background: rgba(255,255,255,0.92);
+    border-radius: 999px; box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding: 5px; z-index: 6; cursor: ns-resize;
+  }
+  .vol-fill {
+    width: 100%; background: linear-gradient(180deg, #f5c344, #e5a31d);
+    border-radius: 999px; transition: height 0.05s;
+    display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px;
+    font-size: 12px; color: #3d2c08; font-weight: 700;
+  }
+  .hint {
+    position: absolute; top: 12px; left: 24px; font-size: 12px; color: var(--muted);
+    background: rgba(255,255,255,0.75); padding: 5px 11px; border-radius: 999px;
+  }
+  .dock {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px 6px;
+    padding: 10px 24px 18px;
+    background: linear-gradient(180deg, rgba(244,245,244,0), rgba(244,245,244,0.95) 25%);
+    z-index: 5;
+  }
+  .dock-btn {
+    border: 0; background: transparent; border-radius: 14px; padding: 8px 6px;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    cursor: pointer; transition: transform .12s, background .15s;
+    color: var(--muted); font-size: 12px; font-weight: 500;
+  }
+  .dock-btn:hover { background: rgba(0,0,0,0.04); color: var(--ink); transform: translateY(-1px); }
+  .dock-btn.active { background: rgba(234,179,48,0.22); color: var(--ink); font-weight: 700; }
+  .dock-btn .ico { font-size: 20px; line-height: 1; }
+  .sheet-panel {
+    position: absolute; inset: 0; padding: 20px 28px; display: none;
+    overflow-y: auto; background: var(--card); z-index: 10;
+  }
+  .sheet-panel.show { display: block; }
+  .sheet-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+  }
+  .sheet-card {
+    background: #fff; border-radius: 16px; padding: 12px; text-align: center;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.04); cursor: pointer;
+  }
+  .sheet-card:hover { box-shadow: 0 6px 18px rgba(0,0,0,0.08); }
+  .sheet-card span { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <header>
+    <div class="brand">🐱 Cat cursor <span style="font-weight:400;font-size:12px;color:var(--muted)">Playground</span></div>
+    <div class="tabs">
+      <button class="tab active" data-tab="playground">Playground</button>
+      <button class="tab" data-tab="sheet">Sprite sheet</button>
+    </div>
+  </header>
+
+  <div class="stage-wrap">
+    <div class="hint">Move · Left/Right/Middle click · Drag yarn · Scroll · Shake · Slide volume bar</div>
+    <div class="vol-bar" id="volBar" title="Drag to change volume & hear Meow!">
+      <div class="vol-fill" id="volFill" style="height:62%">🔊</div>
+    </div>
+    <canvas id="stage"></canvas>
+
+    <div class="sheet-panel" id="sheetPanel">
+      <div class="sheet-grid" id="sheetGrid"></div>
+    </div>
+  </div>
+
+  <div class="dock" id="dock"></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d');
+  let W = 800, H = 560, dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    const r = canvas.parentElement.getBoundingClientRect();
+    W = r.width; H = r.height;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // AudioContext cute formant Meow & Purr
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+  function playMeow(vol = 0.65) {
+    ensureAudio();
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const osc2 = audioCtx.createOscillator();
+    const filter = audioCtx.createBiquadFilter();
+    const gain = audioCtx.createGain();
+    const base = 460 + vol * 320;
+    osc.type = 'sawtooth'; osc2.type = 'triangle';
+    osc.frequency.setValueAtTime(base * 0.88, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.24, now + 0.10);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.72, now + 0.38);
+    osc2.frequency.setValueAtTime(base * 0.88, now);
+    osc2.frequency.exponentialRampToValueAtTime(base * 1.24, now + 0.10);
+    osc2.frequency.exponentialRampToValueAtTime(base * 0.72, now + 0.38);
+
+    filter.type = 'bandpass'; filter.Q.value = 4.2;
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(2200, now + 0.11);
+    filter.frequency.exponentialRampToValueAtTime(1050, now + 0.38);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18 + vol * 0.16, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.40);
+
+    osc.connect(filter); osc2.connect(filter);
+    filter.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(now); osc2.start(now);
+    osc.stop(now + 0.42); osc2.stop(now + 0.42);
+  }
+  function playPurr() {
+    ensureAudio();
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const lfo = audioCtx.createOscillator();
+    const lfoGain = audioCtx.createGain();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle'; osc.frequency.value = 54;
+    lfo.frequency.value = 26; lfoGain.gain.value = 0.05;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.15);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    lfo.connect(lfoGain); lfoGain.connect(gain.gain);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(now); lfo.start(now);
+    osc.stop(now + 0.68); lfo.stop(now + 0.68);
+  }
+
+  // State
+  let skin = 'black';
+  let state = 'idle';
+  let stateTime = 0, gt = 0, overrideDur = 0, meowBubble = 0, idleSec = 0;
+  let cat = { x: W * 0.5, y: H * 0.5, fx: 1, fy: 0, roll: 0, rollVel: 0 };
+  let mouse = { x: W * 0.55, y: H * 0.52, down: false };
+  let yarn = { x: W * 0.70, y: H * 0.65, vx: 0, vy: 0, dragging: false };
+  let vol = 0.62;
+  let flips = [], lastMx = 0, lastDir = 0, lastShake = 0;
+
+  const dockItems = [
+    { id: 'move', label: 'Move', ico: '🐾' },
+    { id: 'left', label: 'Left click', ico: '👆' },
+    { id: 'right', label: 'Right click', ico: '🖐️' },
+    { id: 'middle', label: 'Middle click', ico: '🙌' },
+    { id: 'drag', label: 'Drag yarn', ico: '🧶' },
+    { id: 'load', label: 'Load', ico: '⏳' },
+    { id: 'scroll', label: 'Scroll', ico: '🍥' },
+    { id: 'volume', label: 'Volume', ico: '🔊' },
+    { id: 'gentle', label: 'Shake gently', ico: '💛' },
+    { id: 'hard', label: 'Shake hard', ico: '💫' },
+    { id: 'rest', label: 'Rest', ico: '💤' },
+    { id: 'skin', label: 'Orange cat', ico: '🐱' },
+  ];
+
+  const dock = document.getElementById('dock');
+  function renderDock() {
+    dock.innerHTML = '';
+    dockItems.forEach(it => {
+      const b = document.createElement('button');
+      b.className = 'dock-btn';
+      b.dataset.id = it.id;
+      const lbl = it.id === 'skin' ? (skin === 'black' ? 'Orange cat' : 'Black cat') : it.label;
+      b.innerHTML = `<span class="ico">${it.ico}</span><span>${lbl}</span>`;
+      b.onclick = () => triggerDock(it.id);
+      dock.appendChild(b);
+    });
+  }
+  function setActiveDock(id) {
+    dock.querySelectorAll('.dock-btn').forEach(b => b.classList.toggle('active', b.dataset.id === id));
+  }
+  function setPose(p, dur = 0) {
+    if (state !== p) { state = p; stateTime = 0; }
+    else if (dur > 0) stateTime = Math.min(stateTime, 0.1);
+    overrideDur = dur;
+  }
+  function triggerDock(id) {
+    idleSec = 0;
+    if (id === 'skin') {
+      skin = skin === 'black' ? 'orange' : 'black';
+      renderDock();
+      setPose('meow', 0.9); meowBubble = 0.9; playMeow(vol);
+      return;
+    }
+    setActiveDock(id);
+    if (id === 'move') setPose('walk', 1.4);
+    else if (id === 'left') setPose('leftPaw', 0.65);
+    else if (id === 'right') setPose('rightPaw', 0.65);
+    else if (id === 'middle') setPose('bothPaws', 0.75);
+    else if (id === 'drag') setPose('drag', 1.6);
+    else if (id === 'load') setPose('loading', 2.4);
+    else if (id === 'scroll') { cat.rollVel = 520; setPose('roll', 1.3); }
+    else if (id === 'volume') { setPose('meow', 1.25); meowBubble = 1.25; playMeow(vol); }
+    else if (id === 'gentle') { setPose('purr', 1.7); playPurr(); }
+    else if (id === 'hard') setPose('dizzy', 2.2);
+    else if (id === 'rest') { idleSec = 20; setPose('sleep', 3.5); }
+  }
+  renderDock();
+
+  // Volume slider interaction
+  const volBar = document.getElementById('volBar');
+  const volFill = document.getElementById('volFill');
+  let volDrag = false, lastMeowAt = 0;
+  function updateVolFromEvent(e) {
+    const r = volBar.getBoundingClientRect();
+    vol = Math.max(0.08, Math.min(1, 1 - (e.clientY - r.top) / r.height));
+    volFill.style.height = Math.round(vol * 100) + '%';
+    setPose('meow', 1.2); meowBubble = 1.25; setActiveDock('volume');
+    const now = performance.now();
+    if (now - lastMeowAt > 360) { lastMeowAt = now; playMeow(vol); }
+  }
+  volBar.addEventListener('pointerdown', e => { volDrag = true; volBar.setPointerCapture(e.pointerId); updateVolFromEvent(e); });
+  volBar.addEventListener('pointermove', e => { if (volDrag) updateVolFromEvent(e); });
+  volBar.addEventListener('pointerup', () => { volDrag = false; });
+
+  // Canvas interactions
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('pointermove', e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (yarn.dragging) { yarn.x = x; yarn.y = y; yarn.vx = 0; yarn.vy = 0; setPose('drag', 0.3); setActiveDock('drag'); }
+    const dx = x - lastMx;
+    if (Math.abs(dx) > 10) {
+      const d = dx > 0 ? 1 : -1;
+      if (lastDir && d !== lastDir) flips.push({ t: performance.now(), dist: Math.abs(dx) });
+      lastDir = d; lastMx = x;
+    }
+    const now = performance.now();
+    flips = flips.filter(f => now - f.t < 560);
+    if (flips.length >= 4 && now - lastShake > 1000) {
+      const td = flips.reduce((s, f) => s + f.dist, 0);
+      if (flips.length >= 6 || td > 420) {
+        lastShake = now; flips = []; setPose('dizzy', 2.2); setActiveDock('hard');
+      } else if (td > 100) {
+        lastShake = now; flips = []; setPose('purr', 1.6); setActiveDock('gentle'); playPurr();
+      }
+    }
+    if (state === 'sleep') setPose('idle', 0.2);
+    mouse.x = x; mouse.y = y; idleSec = 0;
+  });
+  canvas.addEventListener('pointerdown', e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (Math.hypot(x - yarn.x, y - yarn.y) < 28 && e.button === 0) {
+      yarn.dragging = true; setPose('drag', 0.4); setActiveDock('drag'); return;
+    }
+    idleSec = 0;
+    if (e.button === 0) { mouse.down = true; setPose('leftPaw', 0.45); setActiveDock('left'); }
+    else if (e.button === 2) { setPose('rightPaw', 0.45); setActiveDock('right'); }
+    else if (e.button === 1) { e.preventDefault(); setPose('bothPaws', 0.55); setActiveDock('middle'); }
+  });
+  window.addEventListener('pointerup', () => { mouse.down = false; yarn.dragging = false; });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); idleSec = 0;
+    cat.rollVel = e.deltaY > 0 ? 520 : -520;
+    setPose('roll', 0.6); setActiveDock('scroll');
+  }, { passive: false });
+
+  // Draw die-cut sticker cat on any 2D context
+  function drawStickerCat(c, cx, cy, scale, sk, stName, stT, time, fx, rollAng, showMeow) {
+    const pal = sk === 'black'
+      ? { body: '#121214', stripe: '#222226', belly: '#121214', eyeRing: '#f4bc30', pupil: '#101012', nose: '#e88a98', mouth: '#eb7084' }
+      : { body: '#e8862e', stripe: '#ba5614', belly: '#fae8ca', eyeRing: '#2a1c12', pupil: '#18100a', nose: '#ec7e7e', mouth: '#eb6876' };
+
+    const flipH = fx < -0.1 && stName !== 'roll' && stName !== 'bothPaws';
+    const blink = (time % 3.9) > 3.74;
+
+    // Ground shadow
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.09)';
+    c.beginPath();
+    c.ellipse(cx, cy + 29 * scale, (stName === 'sleep' || stName === 'dizzy' ? 32 : 26) * scale, 7 * scale, 0, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    function shapePass(pass) {
+      c.save();
+      c.translate(cx, cy + (pass === 0 ? 2.2 * scale : 0));
+      c.scale(scale * (flipH ? -1 : 1), scale);
+      c.lineJoin = 'round'; c.lineCap = 'round';
+
+      const outline = 4.2;
+      const paint = (drawFn, fillCol) => {
+        c.beginPath(); drawFn();
+        if (pass === 0) { c.strokeStyle = 'rgba(0,0,0,0.12)'; c.lineWidth = outline * 2 + 2.5; c.stroke(); }
+        else if (pass === 1) { c.strokeStyle = '#fff'; c.lineWidth = outline * 2; c.stroke(); c.fillStyle = '#fff'; c.fill(); }
+        else { c.fillStyle = fillCol; c.fill(); }
+      };
+      const stroke = (drawFn, col, w) => {
+        c.beginPath(); drawFn();
+        if (pass === 0) { c.strokeStyle = 'rgba(0,0,0,0.12)'; c.lineWidth = w + outline * 2 + 2.5; c.stroke(); }
+        else if (pass === 1) { c.strokeStyle = '#fff'; c.lineWidth = w + outline * 2; c.stroke(); }
+        else { c.strokeStyle = col; c.lineWidth = w; c.stroke(); }
+      };
+
+      const drawHead = (hx, hy, r, perk = 0) => {
+        const rx = r * 1.08, ry = r * 0.94;
+        paint(() => {
+          c.ellipse(hx, hy, rx, ry, 0, 0, Math.PI * 2);
+          c.moveTo(hx - rx * 0.9, hy - ry * 0.05);
+          c.quadraticCurveTo(hx - rx * 0.82, hy - ry * (1.58 + perk), hx - rx * 0.66, hy - ry * (1.54 + perk));
+          c.quadraticCurveTo(hx - rx * 0.35, hy - ry * 1.2, hx - rx * 0.12, hy - ry * 0.72);
+          c.lineTo(hx - rx * 0.4, hy); c.closePath();
+
+          c.moveTo(hx + rx * 0.9, hy - ry * 0.05);
+          c.quadraticCurveTo(hx + rx * 0.82, hy - ry * (1.58 + perk), hx + rx * 0.66, hy - ry * (1.54 + perk));
+          c.quadraticCurveTo(hx + rx * 0.35, hy - ry * 1.2, hx + rx * 0.12, hy - ry * 0.72);
+          c.lineTo(hx + rx * 0.4, hy); c.closePath();
+        }, pal.body);
+      };
+
+      const drawFace = (hx, hy, r, opts = {}) => {
+        if (pass !== 2) return;
+        if (sk === 'orange') {
+          c.fillStyle = pal.belly;
+          c.beginPath(); c.ellipse(hx, hy + r * 0.36, r * 0.46, r * 0.3, 0, 0, Math.PI * 2); c.fill();
+          c.strokeStyle = pal.stripe; c.lineWidth = 2;
+          [-4, 0, 4].forEach(ox => { c.beginPath(); c.moveTo(hx + ox, hy - r * 0.82); c.lineTo(hx + ox * 0.8, hy - r * 0.42); c.stroke(); });
+        }
+        const ex = r * 0.42, ey = hy + r * 0.04, er = opts.wide ? r * 0.27 : r * 0.24;
+        if (opts.sleep) {
+          c.strokeStyle = sk === 'black' ? pal.eyeRing : pal.pupil; c.lineWidth = 2.1;
+          [-ex, ex].forEach(ox => { c.beginPath(); c.arc(hx + ox, ey, 4.2, 0.2, Math.PI - 0.2); c.stroke(); });
+        } else if (opts.happy) {
+          c.strokeStyle = sk === 'black' ? pal.eyeRing : pal.pupil; c.lineWidth = 2.2;
+          [-ex, ex].forEach(ox => { c.beginPath(); c.arc(hx + ox, ey + 2, 4.2, Math.PI + 0.25, -0.25); c.stroke(); });
+        } else if (opts.dizzy) {
+          c.strokeStyle = sk === 'black' ? pal.eyeRing : pal.pupil; c.lineWidth = 2.1;
+          [-ex, ex].forEach(ox => { c.beginPath(); c.moveTo(hx + ox - 3.5, ey - 3.5); c.lineTo(hx + ox + 3.5, ey + 3.5); c.moveTo(hx + ox + 3.5, ey - 3.5); c.lineTo(hx + ox - 3.5, ey + 3.5); c.stroke(); });
+        } else {
+          [-ex, ex].forEach(ox => {
+            if (sk === 'black') {
+              c.fillStyle = pal.eyeRing; c.beginPath(); c.arc(hx + ox, ey, er, 0, Math.PI * 2); c.fill();
+              c.fillStyle = pal.pupil; c.beginPath(); c.arc(hx + ox, ey, er * 0.55, 0, Math.PI * 2); c.fill();
+              c.fillStyle = 'rgba(255,255,255,0.85)'; c.beginPath(); c.arc(hx + ox - 1.2, ey - 1.2, 1.1, 0, Math.PI * 2); c.fill();
+            } else {
+              c.fillStyle = pal.pupil; c.beginPath(); c.arc(hx + ox, ey, er * 0.82, 0, Math.PI * 2); c.fill();
+              c.fillStyle = '#fff'; c.beginPath(); c.arc(hx + ox - 1.2, ey - 1.2, 1.2, 0, Math.PI * 2); c.fill();
+            }
+          });
+        }
+        if (sk === 'orange' || opts.mouth) {
+          c.fillStyle = pal.nose; c.beginPath(); c.ellipse(hx, ey + 4.5, 2.2, 1.5, 0, 0, Math.PI * 2); c.fill();
+        }
+        if (opts.mouth) {
+          c.fillStyle = pal.mouth;
+          c.beginPath(); c.ellipse(hx, ey + 8.8, 3.3, 3 + Math.abs(Math.sin(time * 16)), 0, 0, Math.PI * 2); c.fill();
+        }
+        if (opts.loading) {
+          for (let i = 0; i < 6; i++) {
+            const a = time * 6 + i * Math.PI / 3;
+            c.fillStyle = `rgba(255,255,255,${0.3 + 0.7 * (0.5 + 0.5 * Math.sin(a))})`;
+            c.beginPath(); c.arc(hx + Math.cos(a) * 5.2, hy - r * 0.38 + Math.sin(a) * 3.6, 1.5, 0, Math.PI * 2); c.fill();
+          }
+        }
+      };
+
+      const tw = Math.sin(time * 3.2);
+      if (stName === 'roll') {
+        c.rotate(rollAng * Math.PI / 180);
+        paint(() => {
+          c.arc(0, 0, 20, 0, Math.PI * 2);
+          c.arc(-9, -17, 4.5, 0, Math.PI * 2);
+          c.arc(9, -17, 4.5, 0, Math.PI * 2);
+        }, pal.body);
+        drawFace(0, -1, 15, {});
+      } else if (stName === 'sleep') {
+        const br = Math.sin(time * 2.1);
+        stroke(() => { c.moveTo(-16, 16); c.bezierCurveTo(-28, 18, -26, 4, -14, 6); }, pal.body, 6.2);
+        paint(() => { c.ellipse(-1, 12 - br * 0.4, 23, 12.5 + br * 0.5, 0, 0, Math.PI * 2); }, pal.body);
+        drawHead(12, 7, 14.5, -0.06);
+        drawFace(12, 8, 14.5, { sleep: true });
+      } else if (stName === 'dizzy') {
+        const w = Math.sin(stT * 18) * 4.5;
+        stroke(() => { c.moveTo(-20, 15); c.bezierCurveTo(-34, 14, -38, 6 + w * 0.4, -30, 2); }, pal.body, 6);
+        [[-12, -18 + w * 0.4, -8], [-4, -6 - w * 0.4, -10], [8, 6 + w * 0.5, -9], [16, 20 - w * 0.5, -6]].forEach(([x0, x1, y1]) => {
+          stroke(() => { c.moveTo(x0, 10); c.lineTo(x1, y1); }, pal.body, 7.2);
+        });
+        paint(() => { c.ellipse(0, 14, 22, 10, 0, 0, Math.PI * 2); }, pal.body);
+        drawHead(18, 12, 13.5, -0.08);
+        if (pass === 2 && sk === 'orange') { c.fillStyle = pal.belly; c.beginPath(); c.ellipse(-1, 11, 13, 6, 0, 0, Math.PI * 2); c.fill(); }
+        drawFace(18, 12, 13.5, { dizzy: true });
+      } else if (stName === 'drag') {
+        const b = Math.sin(time * 13) * 2;
+        stroke(() => { c.moveTo(-20, -2); c.bezierCurveTo(-26, -20, -20 + tw * 4, -34, -14 + tw * 5, -38); }, pal.body, 6.2);
+        stroke(() => { c.moveTo(-16, 4); c.lineTo(-19, 23); }, pal.body, 8.2);
+        stroke(() => { c.moveTo(-9, 6); c.lineTo(-10, 23); }, pal.body, 8.2);
+        paint(() => { c.ellipse(-2, 8 + b * 0.4, 21, 11, 0.25, 0, Math.PI * 2); }, pal.body);
+        stroke(() => { c.moveTo(10, 16 + b); c.lineTo(28, 22); }, pal.body, 7.6);
+        stroke(() => { c.moveTo(14, 17 + b); c.lineTo(32, 18 - Math.abs(b)); }, pal.body, 7.6);
+        drawHead(18, 6 + b, 14.5, 0.08);
+        drawFace(18, 6 + b, 14.5, {});
+      } else if (stName === 'walk' || stName === 'run') {
+        const run = stName === 'run', f = run ? 15 : 9.5, str = run ? 12 : 7.5;
+        const bob = -Math.abs(Math.sin(time * f)) * (run ? 5 : 2.5);
+        const la = Math.sin(time * f) * str, lb = -la;
+        stroke(() => { c.moveTo(-20, 2 + bob); c.bezierCurveTo(-32, -6 + bob, -34 + tw * 5, -24 + bob, -24 + tw * 5, -30 + bob); }, pal.body, 6.2);
+        stroke(() => { c.moveTo(-14, 10 + bob); c.lineTo(-15 + lb, 25); }, pal.body, 7.6);
+        stroke(() => { c.moveTo(10, 10 + bob); c.lineTo(11 + la, 25); }, pal.body, 7.6);
+        paint(() => { c.ellipse(-1, 8 + bob, 22, 12, 0, 0, Math.PI * 2); }, pal.body);
+        stroke(() => { c.moveTo(-10, 11 + bob); c.lineTo(-11 + la, 25); }, pal.body, 8);
+        stroke(() => { c.moveTo(13, 11 + bob); c.lineTo(14 + lb, 25); }, pal.body, 8);
+        drawHead(17, -9 + bob * 0.8, 15, run ? 0.1 : 0);
+        if (pass === 2 && sk === 'orange') { c.fillStyle = pal.belly; c.beginPath(); c.ellipse(1, 15 + bob, 13, 5, 0, 0, Math.PI * 2); c.fill(); }
+        drawFace(17, -9 + bob * 0.8, 15, { happy: blink });
+      } else {
+        const sway = stName === 'purr' ? Math.sin(time * 15) * 3.8 : 0;
+        const hop = (stName === 'bothPaws' ? -Math.sin(Math.min(1, stT / 0.35) * Math.PI) * 8 : (stName === 'meow' ? -Math.sin(Math.min(1, stT / 0.25) * Math.PI) * 4 : 0));
+        if (stName === 'meow' || stName === 'purr') {
+          stroke(() => { c.moveTo(-12 + sway * 0.5, 16 + hop); c.bezierCurveTo(-26 + sway, 10 + hop, -28 + tw * 5, -10 + hop, -22 + tw * 6, -20 + hop); }, pal.body, 6);
+        } else {
+          stroke(() => { c.moveTo(-14, 20 + hop); c.bezierCurveTo(-28, 22 + hop, -34, 18 + hop + tw * 3, -36, 12 + hop + tw * 4.5); }, pal.body, 6);
+        }
+        paint(() => { c.ellipse(sway * 0.3, 11 + hop, 16.5, 15, 0, 0, Math.PI * 2); }, pal.body);
+        const pa = Math.sin(Math.min(1, stT / 0.36) * Math.PI);
+        if (stName === 'leftPaw') stroke(() => { c.moveTo(9, 8 + hop); c.lineTo(24 + pa * 6, -2 - pa * 12); }, pal.body, 8.2);
+        if (stName === 'rightPaw') stroke(() => { c.moveTo(-9, 8 + hop); c.lineTo(-24 - pa * 6, -4 - pa * 12); }, pal.body, 8.2);
+        if (stName === 'bothPaws') {
+          stroke(() => { c.moveTo(-11, 6 + hop); c.lineTo(-25, -6 - pa * 10); }, pal.body, 8.2);
+          stroke(() => { c.moveTo(11, 6 + hop); c.lineTo(25, -6 - pa * 10); }, pal.body, 8.2);
+        }
+        drawHead(sway * 0.6, -12 + hop, 16.5, stName === 'meow' || stName === 'bothPaws' ? 0.14 : 0);
+        if (pass === 2 && sk === 'orange') { c.fillStyle = pal.belly; c.beginPath(); c.ellipse(sway * 0.3, 14 + hop, 9, 8.5, 0, 0, Math.PI * 2); c.fill(); }
+        drawFace(sway * 0.6, -12 + hop, 16.5, {
+          happy: stName === 'purr' || blink,
+          mouth: stName === 'meow',
+          wide: stName === 'bothPaws',
+          loading: stName === 'loading'
+        });
+      }
+      c.restore();
+    }
+
+    shapePass(0); shapePass(1); shapePass(2);
+
+    // Overlays
+    if (stName === 'meow' || showMeow) {
+      const bx = cx - 4 * scale, by = cy - 57 * scale, bw = 76 * scale, bh = 24 * scale;
+      c.save();
+      c.fillStyle = '#fff'; c.strokeStyle = '#18181c'; c.lineWidth = 1.9 * scale;
+      c.beginPath(); c.roundRect(bx - bw / 2, by - bh / 2, bw, bh, bh / 2); c.fill(); c.stroke();
+      c.beginPath(); c.arc(bx + 6 * scale, by + bh / 2 + 4 * scale, 2.5 * scale, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.fillStyle = '#18181c'; c.font = `700 ${11 * scale}px "Segoe UI", sans-serif`;
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText('MEOW!', bx, by + 0.5 * scale);
+      c.restore();
+    }
+    if (stName === 'purr') {
+      c.save();
+      for (let i = 0; i < 2; i++) {
+        const ph = (time * 1.4 + i * 0.5) % 1;
+        c.globalAlpha = 1 - ph;
+        c.font = `${12 * scale}px sans-serif`;
+        c.fillText('💛', cx + (i === 0 ? -28 : 20) * scale, cy - 22 * scale - ph * 22 * scale);
+      }
+      c.restore();
+    }
+    if (stName === 'dizzy') {
+      c.save(); c.fillStyle = '#f5c030';
+      for (let i = 0; i < 3; i++) {
+        const a = time * 5.5 + i * Math.PI * 2 / 3;
+        c.font = `${13 * scale}px sans-serif`;
+        c.fillText('✦', cx + Math.cos(a) * 24 * scale - 5 * scale, cy - 24 * scale + Math.sin(a) * 7 * scale);
+      }
+      c.restore();
+    }
+    if (stName === 'sleep') {
+      c.save(); c.fillStyle = '#4e525c'; c.font = `700 ${12 * scale}px sans-serif`;
+      for (let i = 0; i < 2; i++) {
+        const ph = (time * 0.55 + i * 0.5) % 1;
+        c.globalAlpha = Math.sin(ph * Math.PI);
+        c.fillText(i === 0 ? 'z' : 'Z', cx + 18 * scale + ph * 10 * scale, cy - 8 * scale - ph * 24 * scale);
+      }
+      c.restore();
+    }
+  }
+
+  // Tabs (Playground / Sprite sheet)
+  const sheetPanel = document.getElementById('sheetPanel');
+  const sheetGrid = document.getElementById('sheetGrid');
+  const sheetStates = [
+    ['idle', 'Idle'], ['walk', 'Walk'], ['run', 'Run'], ['loading', 'Loading'],
+    ['leftPaw', 'Left paw'], ['rightPaw', 'Right paw'], ['bothPaws', 'Both paws'], ['drag', 'Drag / Stretch'],
+    ['roll', 'Roll (Scroll)'], ['meow', 'Meow (Volume)'], ['purr', 'Purr & turn'], ['dizzy', 'Spin and fall'],
+    ['sleep', 'Sleep']
+  ];
+  function buildSheet() {
+    sheetGrid.innerHTML = '';
+    sheetStates.forEach(([st, lbl]) => {
+      const card = document.createElement('div'); card.className = 'sheet-card';
+      const cv = document.createElement('canvas'); cv.width = 160; cv.height = 140; cv.style.width = '100%';
+      const c2 = cv.getContext('2d');
+      drawStickerCat(c2, 80, 86, 1.05, skin, st, 0.35, 1.2, 1, 25, st === 'meow');
+      const sp = document.createElement('span'); sp.textContent = lbl;
+      card.appendChild(cv); card.appendChild(sp);
+      card.onclick = () => {
+        document.querySelector('[data-tab="playground"]').click();
+        setPose(st, 1.8);
+        if (st === 'meow') { meowBubble = 1.8; playMeow(vol); }
+      };
+      sheetGrid.appendChild(card);
+    });
+  }
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === btn));
+      const isSheet = btn.dataset.tab === 'sheet';
+      sheetPanel.classList.toggle('show', isSheet);
+      if (isSheet) buildSheet();
+    };
+  });
+
+  // Main 60 FPS loop
+  let lastT = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now; gt += dt; stateTime += dt; idleSec += dt;
+    if (overrideDur > 0) overrideDur -= dt;
+    if (meowBubble > 0) meowBubble -= dt;
+
+    // Follow target (yarn if dragging, else cursor)
+    const tx = yarn.dragging ? yarn.x - 28 : mouse.x - (cat.fx >= 0 ? 38 : -38);
+    const ty = yarn.dragging ? yarn.y + 8 : mouse.y + 18;
+    const dx = tx - cat.x, dy = ty - cat.y, dist = Math.hypot(dx, dy);
+    if (dist > 3) { cat.fx = cat.fx * 0.8 + (dx / dist) * 0.2; cat.fy = cat.fy * 0.8 + (dy / dist) * 0.2; }
+    if (state !== 'dizzy' && state !== 'sleep' && dist > 10) {
+      const spd = dist > 160 ? 520 : (dist > 60 ? 280 : 150);
+      cat.x += (dx / dist) * Math.min(dist, spd * dt);
+      cat.y += (dy / dist) * Math.min(dist, spd * dt);
+    }
+    if (state === 'roll') { cat.roll = (cat.roll + cat.rollVel * dt) % 360; cat.rollVel *= 0.94; }
+    if (overrideDur <= 0) {
+      if (yarn.dragging) state = 'drag';
+      else if (dist > 150) state = 'run';
+      else if (dist > 16) state = 'walk';
+      else if (idleSec > 8) state = 'sleep';
+      else state = 'idle';
+    }
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Draw meow.txt desktop icon (top-right)
+    ctx.save();
+    ctx.translate(W - 68, 22);
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#d4d6d9'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(0, 0, 40, 48, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#9aa0a6'; ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('TXT', 20, 32);
+    ctx.fillStyle = '#3c4043'; ctx.font = '500 11px sans-serif';
+    ctx.fillText('meow.txt', 20, 62);
+    ctx.restore();
+
+    // Draw draggable golden yarn ball
+    ctx.save();
+    ctx.translate(yarn.x, yarn.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.08)'; ctx.beginPath(); ctx.ellipse(0, 18, 17, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#e5a928'; ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#b97e12'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-12, -8); ctx.quadraticCurveTo(0, 4, 14, -4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-14, 3); ctx.quadraticCurveTo(2, -6, 12, 9); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(15, 9); ctx.bezierCurveTo(28, 14, 36, 4, 46, 12); ctx.stroke();
+    ctx.restore();
+
+    drawStickerCat(ctx, cat.x, cat.y, 1.18, skin, state, stateTime, gt, cat.fx, cat.roll, meowBubble > 0);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

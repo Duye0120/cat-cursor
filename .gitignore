@@ -1,0 +1,14 @@
+# Compiled binary & local runtime settings
+CatCursor.exe
+catcursor.ini
+*.pdb
+
+# Local preview / temp captures
+cat_preview.png
+*_preview.png
+*_contact.png
+*.log
+
+# User custom skin packs (keep skins/README.md tracked)
+skins/*
+!skins/README.md

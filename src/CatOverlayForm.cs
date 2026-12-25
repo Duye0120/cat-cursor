@@ -1,0 +1,842 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace CatCursorApp
+{
+    // =========================================================================
+    // Main Overlay Form + Companion State Machine + System Tray
+    // =========================================================================
+    public partial class CatOverlayForm : Form
+    {
+        private const int CanvasPx = 220;
+        private readonly System.Windows.Forms.Timer _tickTimer;
+        private readonly VolumeWatcher _volumeWatcher;
+        private readonly NotifyIcon _tray;
+        private bool _rawInputRegistered = false;
+        private IntPtr _rawBuf = IntPtr.Zero;
+        private const int RawBufSize = 256;
+
+        private readonly IntPtr _waitCursor;
+        private readonly IntPtr _appStartingCursor;
+
+        private CatSkin _skin = CatSkin.Black;
+        private CustomSkinPack _customSkin = null;
+        private List<CustomSkinEntry> _discoveredSkins = new List<CustomSkinEntry>();
+        private ToolStripMenuItem _miCustomSkinsRoot;
+        private CatState _state = CatState.Idle;
+        private FollowMode _followMode = FollowMode.InstantLock;
+        private float _scale = 0.78f;
+        private bool _soundEnabled = true;
+        private bool _keyboardEnabled = true;
+        private bool _paused = false;
+
+        // High-precision frame timing & physics
+        private readonly Stopwatch _clock = new Stopwatch();
+        private double _lastClockSec = 0.0;
+        private float _catX, _catY;
+        private float _targetX, _targetY;
+        private float _facingX = 1f, _facingY = 0f;
+        private float _facingAccumX = 0f;
+        private bool _anchorOnLeft = false;
+        private bool _anchorAbove = false;
+        private float _anchorOffsetX = 36f;
+        private float _anchorOffsetY = 58f;
+        private float _mouseSpeedSmooth = 0f;
+        private float _rollAngle = 0f;
+        private float _rollVel = 0f;
+        private float _stateTime = 0f;
+        private float _globalTime = 0f;
+        private float _idleSeconds = 0f;
+        private float _overrideDuration = 0f;
+        private float _meowBubbleTimer = 0f;
+        private float _lastVolumeScalar = 0.5f;
+        private int _tickCount = 0;
+
+        // Thread-safe event flags from WH_MOUSE_LL / VolumeWatcher
+        private volatile bool _leftDown = false;
+        private int _pendingLeftClick = 0;
+        private int _pendingRightClick = 0;
+        private int _pendingMiddleClick = 0;
+        private int _pendingWheelDelta = 0;
+        private int _pendingVolumeEvent = 0;
+        private volatile int _pendingVolumeMilli = 500;
+        // Privacy-safe keyboard activity counters (zero keylogging: never stores characters or text)
+        private int _pendingKeyNormal = 0;
+        private int _pendingKeyEnter = 0;
+        private int _pendingKeyBackspace = 0;
+        private int _typingHand = 0;
+        private int _typingCombo = 0;
+        private int _typingStrokeCount = 0;
+        private float _typingComboDecay = 0f;
+        private float _typingLiftTimer = 0f;
+        private string _savedCustomSkinName = null;
+
+        // Shake detection sliding window
+        private readonly Queue<ShakeFlip> _shakeFlips = new Queue<ShakeFlip>();
+        private int _lastMouseX = 0;
+        private int _lastMoveDir = 0;
+        private int _dragAccumDist = 0;
+        private long _lastShakeTriggerTick = 0;
+
+        private struct ShakeFlip
+        {
+            public long Tick;
+            public int Dist;
+        }
+
+        // Persistent zero-copy DIBSection + Graphics (eliminates per-frame HBITMAP/DC churn)
+        private IntPtr _screenDc = IntPtr.Zero;
+        private IntPtr _memDc = IntPtr.Zero;
+        private IntPtr _hDib = IntPtr.Zero;
+        private IntPtr _hOldObj = IntPtr.Zero;
+        private Bitmap _frameBmp;
+        private Graphics _frameGraphics;
+        private double _lastRenderSec = -1.0;
+        private bool _forceRender = true;
+        private CatState _lastRenderedState = CatState.Idle;
+        private int _lastWinX = int.MinValue, _lastWinY = int.MinValue;
+
+        private bool _isChinese = true;
+        private ToolStripMenuItem _miBlack, _miOrange, _miSound, _miKeyboard, _miPause, _miStartup;
+        private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
+        private ToolStripMenuItem _miFollowLock, _miFollowSnappy, _miFollowChase;
+
+        private string T(string zh, string en) { return _isChinese ? zh : en; }
+
+        private void InitPersistentSurface()
+        {
+            _screenDc = Native.GetDC(IntPtr.Zero);
+            _memDc = Native.CreateCompatibleDC(_screenDc);
+
+            Native.BITMAPINFO bmi = new Native.BITMAPINFO();
+            bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = CanvasPx;
+            bmi.bmiHeader.biHeight = -CanvasPx; // top-down DIB matches GDI+ row order
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = 0; // BI_RGB
+
+            IntPtr bitsPtr;
+            _hDib = Native.CreateDIBSection(_memDc, ref bmi, 0, out bitsPtr, IntPtr.Zero, 0);
+            _hOldObj = Native.SelectObject(_memDc, _hDib);
+
+            _frameBmp = new Bitmap(CanvasPx, CanvasPx, CanvasPx * 4, PixelFormat.Format32bppPArgb, bitsPtr);
+            _frameGraphics = Graphics.FromImage(_frameBmp);
+        }
+
+        public CatOverlayForm()
+        {
+            Native.timeBeginPeriod(1);
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            Width = CanvasPx;
+            Height = CanvasPx;
+
+            InitPersistentSurface();
+            _waitCursor = Native.LoadCursor(IntPtr.Zero, (IntPtr)Native.IDC_WAIT);
+            _appStartingCursor = Native.LoadCursor(IntPtr.Zero, (IntPtr)Native.IDC_APPSTARTING);
+
+            Native.POINT pt;
+            Native.GetCursorPos(out pt);
+            _anchorOffsetX = 36f * _scale;
+            _anchorOffsetY = 58f * _scale;
+            _catX = pt.x + _anchorOffsetX;
+            _catY = pt.y + _anchorOffsetY;
+            _targetX = pt.x;
+            _targetY = pt.y;
+            _lastMouseX = pt.x;
+
+            CatSound.Init();
+
+            // Volume watcher
+            _volumeWatcher = new VolumeWatcher();
+            _volumeWatcher.VolumeChanged += OnSystemVolumeChanged;
+            _volumeWatcher.Start();
+
+            // Pre-allocate reusable buffer for 100% async non-blocking Raw Input (mouse + keyboard; never drops on timeout)
+            _rawBuf = Marshal.AllocHGlobal(RawBufSize);
+
+            // Load portable user settings (catcursor.ini next to exe)
+            LoadSettings();
+
+            // Tray icon & menu
+            _tray = new NotifyIcon();
+            _tray.Text = T("桌面小猫光标（左键切猫｜右键菜单）", "Cat Cursor (Left-click: switch | Right-click: menu)");
+            _tray.Icon = CatRenderer.CreateTrayIcon(_skin);
+            _tray.Visible = true;
+            _tray.MouseClick += OnTrayClick;
+            _tray.ContextMenuStrip = BuildTrayMenu();
+
+            // Restore previously selected custom skin if present
+            if (!string.IsNullOrEmpty(_savedCustomSkinName))
+            {
+                for (int i = 0; i < _discoveredSkins.Count; i++)
+                {
+                    if (string.Equals(_discoveredSkins[i].Name, _savedCustomSkinName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SelectCustomSkin(_discoveredSkins[i], true);
+                        break;
+                    }
+                }
+            }
+
+            // Trim one-time startup buffers (WAV synthesis, tray icon) so steady working set stays lean
+            GC.Collect(2, GCCollectionMode.Optimized);
+            GC.WaitForPendingFinalizers();
+            try
+            {
+                using (Process p = Process.GetCurrentProcess())
+                {
+                    Native.SetProcessWorkingSetSize(p.Handle, (IntPtr)(-1), (IntPtr)(-1));
+                }
+            }
+            catch { }
+
+            // Adaptive animation loop (120 FPS active, 12.5 FPS render throttle when idle)
+            _clock.Start();
+            _lastClockSec = 0.0;
+            _tickTimer = new System.Windows.Forms.Timer();
+            _tickTimer.Interval = 8;
+            _tickTimer.Tick += OnTick;
+            _tickTimer.Start();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RegisterRawInputDevices();
+        }
+
+        private void RegisterRawInputDevices()
+        {
+            if (_rawInputRegistered) return;
+            try
+            {
+                Native.RAWINPUTDEVICE[] rid = new Native.RAWINPUTDEVICE[2];
+                // 0: Mouse (100% async non-blocking clicks & wheel; never dropped by LowLevelHooksTimeout!)
+                rid[0].usUsagePage = 0x01;
+                rid[0].usUsage = 0x02;
+                rid[0].dwFlags = Native.RIDEV_INPUTSINK;
+                rid[0].hwndTarget = Handle;
+                // 1: Keyboard (passive async observer; never intercepts IME)
+                rid[1].usUsagePage = 0x01;
+                rid[1].usUsage = 0x06;
+                rid[1].dwFlags = Native.RIDEV_INPUTSINK;
+                rid[1].hwndTarget = Handle;
+                _rawInputRegistered = Native.RegisterRawInputDevices(rid, 2, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE)));
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_INPUT && !_paused && _rawBuf != IntPtr.Zero)
+            {
+                ProcessRawInput(m.LParam);
+            }
+            base.WndProc(ref m);
+        }
+
+        private void ProcessRawInput(IntPtr hRawInput)
+        {
+            uint headerSize = (uint)Marshal.SizeOf(typeof(Native.RAWINPUTHEADER));
+            uint dwSize = RawBufSize;
+            uint res = Native.GetRawInputData(hRawInput, Native.RID_INPUT, _rawBuf, ref dwSize, headerSize);
+            if (res == uint.MaxValue || res < headerSize) return;
+
+            try
+            {
+                uint dwType = (uint)Marshal.ReadInt32(_rawBuf, 0);
+                if (dwType == Native.RIM_TYPEMOUSE)
+                {
+                    Native.RAWINPUT_MOUSE raw = (Native.RAWINPUT_MOUSE)Marshal.PtrToStructure(_rawBuf, typeof(Native.RAWINPUT_MOUSE));
+                    ushort bf = raw.mouse.usButtonFlags;
+                    if (bf == 0) return;
+
+                    if ((bf & Native.RI_MOUSE_LEFT_BUTTON_DOWN) != 0)
+                    {
+                        _leftDown = true;
+                        _dragAccumDist = 0;
+                        Interlocked.Increment(ref _pendingLeftClick);
+                    }
+                    if ((bf & Native.RI_MOUSE_LEFT_BUTTON_UP) != 0)
+                    {
+                        _leftDown = false;
+                        _dragAccumDist = 0;
+                    }
+                    if ((bf & Native.RI_MOUSE_RIGHT_BUTTON_DOWN) != 0)
+                    {
+                        Interlocked.Increment(ref _pendingRightClick);
+                    }
+                    if ((bf & Native.RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0)
+                    {
+                        Interlocked.Increment(ref _pendingMiddleClick);
+                    }
+                    if ((bf & Native.RI_MOUSE_WHEEL) != 0)
+                    {
+                        short delta = (short)raw.mouse.usButtonData;
+                        Interlocked.Add(ref _pendingWheelDelta, delta);
+                    }
+                }
+                else if (dwType == Native.RIM_TYPEKEYBOARD && _keyboardEnabled)
+                {
+                    Native.RAWINPUT_KEYBOARD raw = (Native.RAWINPUT_KEYBOARD)Marshal.PtrToStructure(_rawBuf, typeof(Native.RAWINPUT_KEYBOARD));
+                    bool isKeyDown = (raw.keyboard.Flags & Native.RI_KEY_BREAK) == 0
+                                     && (raw.keyboard.Message == Native.WM_KEYDOWN || raw.keyboard.Message == Native.WM_SYSKEYDOWN);
+                    if (isKeyDown)
+                    {
+                        ushort vk = raw.keyboard.VKey;
+                        // Ignore pure modifiers, Win/F-keys, PrintScreen, and media/volume keys so shortcuts & screenshots don't trigger typing
+                        bool isIgnoredKey =
+                            (vk >= 0x10 && vk <= 0x14) || // Shift, Ctrl, Alt, Pause, CapsLock
+                            vk == 0x1B ||                 // Esc
+                            vk == 0x2C ||                 // PrintScreen
+                            (vk >= 0x5B && vk <= 0x5D) || // Win / Apps
+                            (vk >= 0x70 && vk <= 0x87) || // F1-F24
+                            (vk >= 0xA0 && vk <= 0xB7);   // L/R Modifiers & Media/Volume keys
+                        bool shortcutChordHeld =
+                            (Native.GetAsyncKeyState(0x11) < 0) || // Ctrl
+                            (Native.GetAsyncKeyState(0x12) < 0) || // Alt
+                            (Native.GetAsyncKeyState(0x5B) < 0) || // LWin
+                            (Native.GetAsyncKeyState(0x5C) < 0);   // RWin
+                        if (!isIgnoredKey && !shortcutChordHeld)
+                        {
+                            if (vk == Native.VK_RETURN)
+                            {
+                                Interlocked.Increment(ref _pendingKeyEnter);
+                            }
+                            else if (vk == Native.VK_BACK || vk == Native.VK_DELETE)
+                            {
+                                Interlocked.Increment(ref _pendingKeyBackspace);
+                            }
+                            else
+                            {
+                                Interlocked.Increment(ref _pendingKeyNormal);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void OnSystemVolumeChanged(float vol, bool muted)
+        {
+            _pendingVolumeMilli = (int)(vol * 1000f);
+            Interlocked.Increment(ref _pendingVolumeEvent);
+        }
+
+        private void TriggerState(CatState next, float duration)
+        {
+            _state = next;
+            _stateTime = 0f;
+            _overrideDuration = duration;
+            _forceRender = true;
+        }
+
+        private void OnTick(object sender, EventArgs e)
+        {
+            if (_paused) return;
+            double nowSec = _clock.Elapsed.TotalSeconds;
+            float dt = (float)(nowSec - _lastClockSec);
+            _lastClockSec = nowSec;
+            if (dt < 0.001f) dt = 0.001f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            _globalTime += dt;
+            _stateTime += dt;
+            _tickCount++;
+
+            if (_meowBubbleTimer > 0f) _meowBubbleTimer -= dt;
+            if (_overrideDuration > 0f) _overrideDuration -= dt;
+            if (_typingComboDecay > 0f)
+            {
+                _typingComboDecay -= dt;
+                if (_typingComboDecay <= 0f) _typingCombo = 0;
+            }
+            if (_typingLiftTimer > 0f)
+            {
+                _typingLiftTimer -= dt;
+            }
+
+            // Periodic volume poll fallback every ~160ms
+            if ((_tickCount % 16) == 0) _volumeWatcher.PollFallback();
+
+            // 1. Read cursor pos & instantaneous velocity
+            Native.POINT cur;
+            Native.GetCursorPos(out cur);
+            int dxMove = cur.x - _lastMouseX;
+            float frameDx = cur.x - _targetX;
+            float frameDy = cur.y - _targetY;
+            float moveDelta = (float)Math.Sqrt(frameDx * frameDx + frameDy * frameDy);
+            float instantSpeed = moveDelta / dt;
+            float speedBlend = 1f - (float)Math.Exp(-14.0 * dt);
+            _mouseSpeedSmooth = _mouseSpeedSmooth * (1f - speedBlend) + instantSpeed * speedBlend;
+
+            if (moveDelta > 0.8f)
+            {
+                if (_state == CatState.Sleep || _state == CatState.LieDown)
+                {
+                    TriggerState(CatState.WakeUp, 0.32f);
+                }
+                _idleSeconds = 0f;
+                // Moving the mouse immediately ends typing IME lift so the cat returns cleanly to bottom-right
+                if (moveDelta > 4.0f)
+                {
+                    _typingLiftTimer = 0f;
+                    if (_state == CatState.Typing)
+                    {
+                        _overrideDuration = 0f;
+                    }
+                }
+                if (_leftDown) _dragAccumDist += (int)moveDelta;
+                if (Math.Abs(frameDx) > 0.5f)
+                {
+                    // Hysteresis: require >= 8px net horizontal travel to flip facing (zero jitter)
+                    if ((frameDx > 0f && _facingAccumX < 0f) || (frameDx < 0f && _facingAccumX > 0f))
+                    {
+                        _facingAccumX = 0f;
+                    }
+                    _facingAccumX += frameDx;
+                    if (_facingAccumX >= 8f)
+                    {
+                        _facingX = 1f;
+                        _facingAccumX = 8f;
+                    }
+                    else if (_facingAccumX <= -8f)
+                    {
+                        _facingX = -1f;
+                        _facingAccumX = -8f;
+                    }
+                }
+                if (moveDelta > 1.5f)
+                {
+                    _facingY = Math.Max(-1f, Math.Min(1f, frameDy / moveDelta));
+                }
+            }
+            else
+            {
+                _idleSeconds += dt;
+            }
+
+            // Shake detection (gentle vs hard)
+            long nowTick = Environment.TickCount;
+            if (Math.Abs(dxMove) > 10)
+            {
+                int dir = dxMove > 0 ? 1 : -1;
+                if (_lastMoveDir != 0 && dir != _lastMoveDir)
+                {
+                    ShakeFlip sf = new ShakeFlip();
+                    sf.Tick = nowTick;
+                    sf.Dist = Math.Abs(dxMove);
+                    _shakeFlips.Enqueue(sf);
+                }
+                _lastMoveDir = dir;
+                _lastMouseX = cur.x;
+            }
+            while (_shakeFlips.Count > 0 && Math.Abs(nowTick - _shakeFlips.Peek().Tick) > 580)
+            {
+                _shakeFlips.Dequeue();
+            }
+
+            if (_shakeFlips.Count >= 4 && Math.Abs(nowTick - _lastShakeTriggerTick) > 1100)
+            {
+                int totalDist = 0;
+                foreach (ShakeFlip f in _shakeFlips) totalDist += f.Dist;
+                if (_shakeFlips.Count >= 6 || totalDist > 520)
+                {
+                    // Shake hard -> Spin and fall!
+                    _lastShakeTriggerTick = nowTick;
+                    _shakeFlips.Clear();
+                    TriggerState(CatState.SpinAndFall, 2.2f);
+                }
+                else if (_shakeFlips.Count >= 4 && totalDist > 110)
+                {
+                    // Shake gently -> Purr and turn!
+                    _lastShakeTriggerTick = nowTick;
+                    _shakeFlips.Clear();
+                    TriggerState(CatState.Purr, 1.5f);
+                    if (_soundEnabled) CatSound.PlayPurr();
+                }
+            }
+
+            _targetX = cur.x;
+            _targetY = cur.y;
+
+            // 2. Process Volume change event (highest priority!)
+            if (Interlocked.Exchange(ref _pendingVolumeEvent, 0) > 0)
+            {
+                _lastVolumeScalar = _pendingVolumeMilli / 1000f;
+                _idleSeconds = 0f;
+                TriggerState(CatState.Meow, 1.15f);
+                _meowBubbleTimer = 1.25f;
+                if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
+            }
+
+            // 3. Process Scroll wheel
+            int wheel = Interlocked.Exchange(ref _pendingWheelDelta, 0);
+            if (wheel != 0 && _state != CatState.SpinAndFall)
+            {
+                _idleSeconds = 0f;
+                _rollVel = (wheel > 0 ? 540f : -540f);
+                TriggerState(CatState.Roll, 0.55f);
+            }
+
+            // 4. Process Mouse Clicks (full GIF playback window + immediate re-trigger on rapid clicks)
+            if (Interlocked.Exchange(ref _pendingMiddleClick, 0) > 0 && _state != CatState.SpinAndFall)
+            {
+                _idleSeconds = 0f;
+                TriggerState(CatState.BothPaws, 0.72f);
+            }
+            else if (Interlocked.Exchange(ref _pendingRightClick, 0) > 0 && _state != CatState.SpinAndFall)
+            {
+                _idleSeconds = 0f;
+                TriggerState(CatState.RightPaw, 0.58f);
+            }
+            else if (Interlocked.Exchange(ref _pendingLeftClick, 0) > 0 && _state != CatState.SpinAndFall)
+            {
+                _idleSeconds = 0f;
+                TriggerState(CatState.LeftPaw, 0.55f);
+            }
+
+            // 4b. Process Keyboard Bongo Paws (never blocks Meow or Dizzy tumble)
+            int keyEnter = Interlocked.Exchange(ref _pendingKeyEnter, 0);
+            int keyBack = Interlocked.Exchange(ref _pendingKeyBackspace, 0);
+            int keyNorm = Interlocked.Exchange(ref _pendingKeyNormal, 0);
+            if ((keyEnter > 0 || keyBack > 0 || keyNorm > 0) && _state != CatState.SpinAndFall && _state != CatState.Meow)
+            {
+                _idleSeconds = 0f;
+                _typingStrokeCount++;
+                _typingCombo = Math.Min(99, _typingCombo + keyEnter + keyBack + keyNorm);
+                _typingComboDecay = 1.2f;
+                // Lift cat cleanly above cursor + IME candidate pill while typing (drops instantly on mouse move)
+                _typingLiftTimer = 2.5f;
+                if (keyEnter > 0)
+                {
+                    _typingHand = 2; // Both paws slam!
+                    _state = CatState.Typing;
+                    _stateTime = 0f;
+                    _overrideDuration = 0.32f;
+                }
+                else if (keyBack > 0)
+                {
+                    _typingHand = 3; // Rapid scratch!
+                    _state = CatState.Typing;
+                    _stateTime = 0f;
+                    _overrideDuration = 0.28f;
+                }
+                else
+                {
+                    _typingHand = (_typingHand == 0) ? 1 : 0; // Alternate left/right bongo paw!
+                    _state = CatState.Typing;
+                    _stateTime = 0f;
+                    _overrideDuration = 0.24f;
+                }
+                _forceRender = true;
+            }
+
+            // 5. Cat at cursor's bottom-right (so mouse sits cleanly at cat's top-left);
+            //    auto-flip to cursor's bottom-left when no room on right, and perch cleanly above taskbar at bottom.
+            Rectangle workArea = Screen.FromPoint(new Point(cur.x, cur.y)).WorkingArea;
+            float baseOffsetX = 36f * _scale;
+            float belowOffsetY = 58f * _scale;
+            float aboveOffsetY = -36f * _scale;
+            float catHalfW = 38f * _scale;
+            float catTop = 42f * _scale;
+            float catBottom = 36f * _scale;
+
+            if (!_anchorOnLeft && (_targetX + baseOffsetX + catHalfW > workArea.Right))
+            {
+                _anchorOnLeft = true;
+            }
+            else if (_anchorOnLeft && (_targetX + baseOffsetX + catHalfW + 28f * _scale < workArea.Right))
+            {
+                _anchorOnLeft = false;
+            }
+
+            if (!_anchorAbove && (_targetY + belowOffsetY + catBottom > workArea.Bottom))
+            {
+                _anchorAbove = true;
+            }
+            else if (_anchorAbove && (_targetY + belowOffsetY + catBottom + 28f * _scale < workArea.Bottom))
+            {
+                _anchorAbove = false;
+            }
+
+            // While typing, hop high enough to clear the full Win11 IME candidate pill even when cursor sits inside it
+            float imeLiftOffsetY = -88f * _scale;
+            bool liftForIme = (_typingLiftTimer > 0f) && (_targetY + imeLiftOffsetY - catTop >= workArea.Top);
+            float desiredOffsetX = _anchorOnLeft ? -baseOffsetX : baseOffsetX;
+            float desiredOffsetY = liftForIme ? imeLiftOffsetY : (_anchorAbove ? aboveOffsetY : belowOffsetY);
+            float flipBlend = 1f - (float)Math.Exp(-28.0 * dt);
+            _anchorOffsetX += (desiredOffsetX - _anchorOffsetX) * flipBlend;
+            _anchorOffsetY += (desiredOffsetY - _anchorOffsetY) * flipBlend;
+            if (Math.Abs(desiredOffsetX - _anchorOffsetX) < 0.5f) _anchorOffsetX = desiredOffsetX;
+            if (Math.Abs(desiredOffsetY - _anchorOffsetY) < 0.5f) _anchorOffsetY = desiredOffsetY;
+
+            float goalX = _targetX + _anchorOffsetX;
+            float goalY = _targetY + _anchorOffsetY;
+            if (goalX - catHalfW < workArea.Left)
+            {
+                goalX = workArea.Left + catHalfW;
+            }
+            if (goalX + catHalfW > workArea.Right)
+            {
+                goalX = workArea.Right - catHalfW;
+            }
+            if (goalY - catTop < workArea.Top)
+            {
+                goalY = workArea.Top + catTop;
+            }
+            if (goalY + catBottom > workArea.Bottom)
+            {
+                goalY = workArea.Bottom - catBottom;
+            }
+
+            float dx = goalX - _catX;
+            float dy = goalY - _catY;
+            float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+
+            if (_followMode == FollowMode.InstantLock)
+            {
+                // 0-lag cursor lock: moves on the exact same frame as the mouse
+                _catX = goalX;
+                _catY = goalY;
+            }
+            else if (_state != CatState.Sleep && _state != CatState.LieDown)
+            {
+                float k = (_followMode == FollowMode.Snappy) ? 24.0f : 10.5f;
+                float alpha = 1f - (float)Math.Exp(-k * dt);
+                if (dist < 0.6f)
+                {
+                    _catX = goalX;
+                    _catY = goalY;
+                }
+                else
+                {
+                    _catX += dx * alpha;
+                    _catY += dy * alpha;
+                }
+            }
+
+            // 6. Roll rotation integration
+            if (_state == CatState.Roll)
+            {
+                _rollAngle = (_rollAngle + _rollVel * dt) % 360f;
+                _rollVel *= (float)Math.Pow(0.06, dt);
+            }
+
+            // 7. Automatic state transitions driven by real mouse velocity (so 0-lag mode still walks/runs!)
+            if (_overrideDuration <= 0f)
+            {
+                bool systemBusy = false;
+                if ((_tickCount % 16) == 0 || _state == CatState.Loading)
+                {
+                    Native.CURSORINFO ci = new Native.CURSORINFO();
+                    ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
+                    if (Native.GetCursorInfo(out ci))
+                    {
+                        systemBusy = (ci.hCursor == _waitCursor || ci.hCursor == _appStartingCursor);
+                    }
+                }
+
+                float motionMetric = (_followMode == FollowMode.InstantLock) ? _mouseSpeedSmooth : Math.Max(_mouseSpeedSmooth, dist * 4.5f);
+
+                if (systemBusy)
+                {
+                    _state = CatState.Loading;
+                }
+                else if (_leftDown && _dragAccumDist > 12)
+                {
+                    _state = CatState.Drag;
+                }
+                else if (motionMetric > 520f)
+                {
+                    _state = CatState.Run;
+                }
+                else if (motionMetric > 45f)
+                {
+                    _state = CatState.Walk;
+                }
+                else if (_idleSeconds > 12.0f)
+                {
+                    _state = CatState.Sleep;
+                }
+                else if (_idleSeconds > 9.5f)
+                {
+                    _state = CatState.LieDown;
+                }
+                else if (_idleSeconds > 7.8f)
+                {
+                    _state = CatState.Stretch;
+                }
+                else
+                {
+                    _state = CatState.Idle;
+                }
+            }
+
+            // Adaptive timer & render throttle:
+            // Active / moving / animating -> 8ms (~120 FPS); calm idle/sleep -> 16ms poll, 12.5 FPS render (~0% CPU)
+            int winX = (int)Math.Round(_catX - CanvasPx * 0.5f);
+            int winY = (int)Math.Round(_catY - CanvasPx * 0.58f);
+            bool moved = (winX != _lastWinX || winY != _lastWinY);
+            bool calmState = (_state == CatState.Idle || _state == CatState.Sleep || _state == CatState.LieDown)
+                             && _meowBubbleTimer <= 0f
+                             && _overrideDuration <= 0f
+                             && _typingLiftTimer <= 0f
+                             && !moved
+                             && _idleSeconds > 0.6f;
+
+            int targetInterval = calmState ? 16 : 8;
+            if (_tickTimer.Interval != targetInterval) _tickTimer.Interval = targetInterval;
+
+            // Only lift Z-order during active mouse dragging so we NEVER fight with IME candidate windows while typing
+            if (_leftDown && _dragAccumDist > 12)
+            {
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            }
+
+            // 8. Render & present (skip redundant frames during calm idle/sleep; keep animated custom GIFs smooth)
+            double calmInterval = (_customSkin != null && _customSkin.Resolve(_state) != null && _customSkin.Resolve(_state).IsAnimated) ? 0.050 : 0.080;
+            bool needRender = _forceRender || moved || (_state != _lastRenderedState) || !calmState || (nowSec - _lastRenderSec >= calmInterval);
+            if (needRender)
+            {
+                _forceRender = false;
+                _lastRenderSec = nowSec;
+                _lastRenderedState = _state;
+                _lastWinX = winX;
+                _lastWinY = winY;
+                RenderAndPresent(winX, winY);
+            }
+        }
+
+        private void RenderAndPresent(int winX, int winY)
+        {
+            _frameGraphics.Clear(Color.Transparent);
+            if (_customSkin != null)
+            {
+                _customSkin.Render(
+                    _frameGraphics,
+                    CanvasPx * 0.5f, CanvasPx * 0.58f,
+                    _scale,
+                    _state, _stateTime, _globalTime,
+                    _facingX, _rollAngle,
+                    _meowBubbleTimer > 0f,
+                    _lastVolumeScalar,
+                    _typingHand,
+                    _typingCombo,
+                    _typingStrokeCount);
+            }
+            else
+            {
+                CatRenderer.Render(
+                    _frameGraphics,
+                    CanvasPx * 0.5f, CanvasPx * 0.58f,
+                    _scale,
+                    _skin, _state,
+                    _stateTime, _globalTime,
+                    _facingX, _facingY,
+                    _rollAngle,
+                    _meowBubbleTimer > 0f,
+                    _lastVolumeScalar,
+                    _typingHand,
+                    _typingCombo);
+            }
+            _frameGraphics.Flush();
+
+            Native.SIZE size = new Native.SIZE { cx = CanvasPx, cy = CanvasPx };
+            Native.POINT pointSource = new Native.POINT { x = 0, y = 0 };
+            Native.POINT topPos = new Native.POINT { x = winX, y = winY };
+            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION
+            {
+                BlendOp = Native.AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = Native.AC_SRC_ALPHA
+            };
+
+            Native.UpdateLayeredWindow(Handle, _screenDc, ref topPos, ref size, _memDc, ref pointSource, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            _tickTimer.Stop();
+            if (_rawBuf != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_rawBuf);
+                _rawBuf = IntPtr.Zero;
+            }
+            _volumeWatcher.Dispose();
+            _tray.Visible = false;
+            _tray.Dispose();
+            if (_customSkin != null) { _customSkin.Dispose(); _customSkin = null; }
+            if (_frameGraphics != null) { _frameGraphics.Dispose(); _frameGraphics = null; }
+            if (_frameBmp != null) { _frameBmp.Dispose(); _frameBmp = null; }
+            if (_memDc != IntPtr.Zero)
+            {
+                if (_hOldObj != IntPtr.Zero) Native.SelectObject(_memDc, _hOldObj);
+                if (_hDib != IntPtr.Zero) Native.DeleteObject(_hDib);
+                Native.DeleteDC(_memDc);
+                _memDc = IntPtr.Zero;
+            }
+            if (_screenDc != IntPtr.Zero)
+            {
+                Native.ReleaseDC(IntPtr.Zero, _screenDc);
+                _screenDc = IntPtr.Zero;
+            }
+            Native.timeEndPeriod(1);
+            base.OnFormClosing(e);
+        }
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            Native.SetProcessDPIAware();
+
+            if (args.Length >= 2 && args[0] == "--export-preview")
+            {
+                CatRenderer.ExportPreviewSheet(args[1]);
+                return;
+            }
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, "Global\\CatCursorCompanionSingleInstance", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new CatOverlayForm());
+            }
+        }
+    }
+}
