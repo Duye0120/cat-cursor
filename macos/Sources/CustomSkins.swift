@@ -234,23 +234,51 @@ final class CustomSkinPack {
         return fallback
     }
 
-    func resolve(state: CatState) -> AnimatedSprite? {
+    private static func yawToCompass(_ yawDeg: CGFloat) -> String {
+        let a = (yawDeg.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        if a >= 337.5 || a < 22.5 { return "s" }
+        if a < 67.5 { return "se" }
+        if a < 112.5 { return "e" }
+        if a < 157.5 { return "ne" }
+        if a < 202.5 { return "n" }
+        if a < 247.5 { return "nw" }
+        if a < 292.5 { return "w" }
+        return "sw"
+    }
+
+    private func pickDirectional(_ dir: String, _ bases: String...) -> (AnimatedSprite?, Bool) {
+        for b in bases {
+            if let sp = sprites["\(b)_\(dir)"] {
+                return (sp, true)
+            }
+        }
+        for b in bases {
+            if let sp = sprites[b] { return (sp, false) }
+        }
+        return (fallback, false)
+    }
+
+    func resolve(state: CatState, yawDeg: CGFloat = 0) -> (AnimatedSprite?, Bool) {
+        let dir = Self.yawToCompass(yawDeg)
         switch state {
-        case .run: return pick("run", "walk", "move", "idle")
-        case .walk: return pick("walk", "move", "idle")
-        case .leftPaw: return pick("left", "left_click", "click", "idle")
-        case .rightPaw: return pick("right", "right_click", "click", "idle")
-        case .bothPaws: return pick("middle", "middle_click", "click", "idle")
-        case .drag: return pick("drag", "stretch", "walk", "idle")
-        case .stretch: return pick("stretch", "drag", "idle")
-        case .loading: return pick("load", "loading", "idle")
-        case .roll: return pick("scroll", "roll", "idle")
-        case .meow: return pick("meow", "volume", "idle")
-        case .purr: return pick("purr", "shake_gently", "idle")
-        case .spinAndFall: return pick("dizzy", "shake_hard", "fall", "idle")
-        case .sleep, .lieDown: return pick("sleep", "rest", "idle")
-        case .typing: return pick("typing", "type", "bongo", "idle")
-        default: return pick("idle")
+        case .run: return pickDirectional(dir, "run", "walk", "move", "idle")
+        case .walk: return pickDirectional(dir, "walk", "move", "idle")
+        case .leftPaw: return (pick("left", "left_click", "click", "idle"), false)
+        case .rightPaw: return (pick("right", "right_click", "click", "idle"), false)
+        case .bothPaws: return (pick("middle", "middle_click", "click", "idle"), false)
+        case .drag: return (pick("drag", "stretch", "walk", "idle"), false)
+        case .stretch: return (pick("stretch", "drag", "idle"), false)
+        case .loading: return (pick("load", "loading", "idle"), false)
+        case .roll: return (pick("scroll", "roll", "idle"), false)
+        case .meow: return (pick("meow", "volume", "idle"), false)
+        case .purr: return pickDirectional(dir, "purr", "shake_gently", "idle")
+        case .spinAndFall: return (pick("dizzy", "shake_hard", "fall", "idle"), false)
+        case .lieDown: return (pick("lie_down", "liedown", "sleep", "rest", "idle"), false)
+        case .sleep: return (pick("sleep", "rest", "idle"), false)
+        case .wakeUp: return (pick("wake_up", "wakeup", "stretch", "idle"), false)
+        case .sit: return pickDirectional(dir, "sit", "idle")
+        case .typing: return (pick("typing", "type", "bongo", "idle"), false)
+        default: return pickDirectional(dir, "idle")
         }
     }
 
@@ -262,9 +290,17 @@ final class CustomSkinPack {
         st: CGFloat, gt: CGFloat,
         facingX: CGFloat, rollAngle: CGFloat,
         showSpeechMeow: Bool, volumeScalar: Float,
-        typingHand: Int, typingCombo: Int, typingStrokeCount: Int
+        typingHand: Int, typingCombo: Int, typingStrokeCount: Int,
+        yawDeg: CGFloat = 0
     ) {
-        guard let sp = resolve(state: state) else { return }
+        var effectiveYaw = yawDeg
+        if state == .purr {
+            let p = min(1, st / 1.12)
+            let ease = p * p * (3 - 2 * p)
+            effectiveYaw = yawDeg + ease * 360
+        }
+        let (maybeSp, matchedDir) = resolve(state: state, yawDeg: effectiveYaw)
+        guard let sp = maybeSp else { return }
 
         // Soft ground shadow
         let sw = 58 * scale
@@ -323,8 +359,19 @@ final class CustomSkinPack {
                 rotDeg = (st < 0.25) ? (st / 0.25) * 180 : 180 + sin(st * 16) * 6
             }
         case .purr:
-            rotDeg = sin(gt * 15) * 6 * animAmt
-            offsetX = sin(gt * 15) * 2.5 * scale * animAmt
+            if !matchedDir {
+                let p = min(1, st / 1.12)
+                let ease = p * p * (3 - 2 * p)
+                let spinCos = cos(ease * .pi * 2)
+                let sign: CGFloat = spinCos >= 0 ? 1 : -1
+                squashX = sign * max(0.18, abs(spinCos))
+                offsetY = abs(sin(ease * .pi * 2)) * 5.5 * scale
+            } else {
+                rotDeg = sin(gt * 14) * 4 * animAmt
+            }
+        case .wakeUp:
+            let p = sin(min(1, st / 0.35) * .pi)
+            offsetY = p * 8 * scale
         case .meow:
             let p = sin(min(1, st / 0.25) * .pi)
             offsetY = p * 4.5 * scale * animAmt
@@ -332,7 +379,8 @@ final class CustomSkinPack {
             break
         }
 
-        let flipH = (facingX < -0.15)
+        let flipH = !matchedDir
+            && (facingX < -0.15)
             && state != .roll
             && state != .bothPaws
             && state != .typing

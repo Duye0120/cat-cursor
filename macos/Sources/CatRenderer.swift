@@ -42,9 +42,24 @@ enum CatRenderer {
         showSpeechMeow: Bool,
         volumeScalar: Float,
         typingHand: Int,
-        typingCombo: Int
+        typingCombo: Int,
+        yawDeg: CGFloat = 22
     ) {
         let pal = (skin == .orange) ? orangePalette : blackPalette
+
+        // Continuous 360-degree 2.5D turntable yaw (0=Front/S, +90=Right/E, -90=Left/W, +-180=Back/N)
+        var effectiveYaw = yawDeg
+        if state == .purr {
+            let p = min(1, st / 1.12)
+            let ease = p * p * (3 - 2 * p)
+            effectiveYaw = yawDeg + ease * 360
+        } else if state == .spinAndFall && st < 0.36 {
+            let p = st / 0.36
+            effectiveYaw = yawDeg + p * 540
+        } else if state == .wakeUp {
+            let p = min(1, st / 0.36)
+            effectiveYaw = yawDeg * (1 - p)
+        }
 
         // Soft ground shadow
         let shadowW: CGFloat = (state == .sleep || state == .lieDown) ? 62 * scale : (state == .roll ? 42 * scale : 54 * scale)
@@ -55,8 +70,12 @@ enum CatRenderer {
         ctx.fillEllipse(in: CGRect(x: cx - shadowW * 0.5, y: shadowY - shadowH * 0.5, width: shadowW, height: shadowH))
         ctx.restoreGState()
 
-        // Pose transform (Cocoa coordinates are y-up)
-        let flipH = (facingX < -0.15) && state != .roll && state != .bothPaws && state != .typing && state != .loading
+        let uses25DYaw = (state == .walk || state == .run || state == .idle || state == .sit
+            || state == .purr || state == .meow || state == .loading || state == .wakeUp
+            || state == .leftPaw || state == .rightPaw || state == .bothPaws || state == .typing
+            || (state == .spinAndFall && st < 0.36))
+        let flipH = !uses25DYaw && (facingX < -0.15) && state != .roll
+
         var offsetX: CGFloat = 0
         var offsetY: CGFloat = 0
         var rotDeg: CGFloat = 0
@@ -66,8 +85,8 @@ enum CatRenderer {
         switch state {
         case .walk, .run:
             let freq: CGFloat = (state == .run) ? 15 : 10
-            offsetY = abs(sin(gt * freq)) * (state == .run ? 6 : 3.5) * scale
-            rotDeg = sin(gt * freq) * 5
+            offsetY = abs(sin(gt * freq)) * (state == .run ? 5.5 : 3.2) * scale
+            rotDeg = sin(gt * freq) * 3.5
         case .leftPaw, .rightPaw, .bothPaws:
             let p = sin(min(1, st / 0.36) * .pi)
             offsetY = p * 6 * scale
@@ -88,14 +107,20 @@ enum CatRenderer {
         case .roll:
             rotDeg = -rollAngle
         case .spinAndFall:
-            rotDeg = (st < 0.25) ? (st / 0.25) * 180 : 180 + sin(st * 16) * 6
+            if st < 0.36 {
+                offsetY = sin((st / 0.36) * .pi) * 8 * scale
+            } else {
+                rotDeg = 180 + sin(st * 16) * 6
+            }
         case .purr:
-            rotDeg = sin(gt * 15) * 7
-            offsetX = sin(gt * 15) * 3 * scale
+            offsetY = abs(sin(min(1, st / 1.12) * .pi * 2)) * 4.5 * scale
+            offsetX = sin(gt * 14) * 2.0 * scale
+        case .wakeUp:
+            offsetY = sin(min(1, st / 0.35) * .pi) * 9 * scale
         case .meow:
             let p = sin(min(1, st / 0.25) * .pi)
             offsetY = p * 5 * scale
-        case .idle, .loading:
+        case .idle, .sit, .loading:
             let breath = sin(gt * 2.6) * 0.025
             squashX = 1 + breath
             squashY = 1 - breath
@@ -112,7 +137,6 @@ enum CatRenderer {
         if rotDeg != 0 { ctx.rotate(by: rotDeg * .pi / 180) }
         ctx.scaleBy(x: (flipH ? -1 : 1) * squashX, y: squashY)
 
-        // Two-pass die-cut white sticker silhouette + body fill
         let s = scale
         if state == .roll {
             drawRollSilhouette(ctx: ctx, s: s, pal: pal)
@@ -121,7 +145,7 @@ enum CatRenderer {
         } else if state == .stretch || state == .drag {
             drawStretchSilhouette(ctx: ctx, s: s, pal: pal, gt: gt)
         } else {
-            drawStandingOrSitting(ctx: ctx, s: s, pal: pal, state: state, st: st, gt: gt, typingHand: typingHand)
+            drawStandingOrSitting(ctx: ctx, s: s, pal: pal, state: state, st: st, gt: gt, typingHand: typingHand, yawDeg: effectiveYaw)
         }
         ctx.restoreGState()
 
@@ -133,54 +157,112 @@ enum CatRenderer {
         )
     }
 
-    private static func drawStandingOrSitting(ctx: CGContext, s: CGFloat, pal: Palette, state: CatState, st: CGFloat, gt: CGFloat, typingHand: Int) {
+    private static func drawVolumetricSheen(ctx: CGContext, pal: Palette, rect: CGRect) {
+        let sheen = pal.isTabby
+            ? NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.82, alpha: 0.18).cgColor
+            : NSColor(calibratedRed: 0.56, green: 0.60, blue: 0.70, alpha: 0.13).cgColor
+        ctx.setFillColor(sheen)
+        ctx.fillEllipse(in: rect)
+    }
+
+    private static func drawStandingOrSitting(ctx: CGContext, s: CGFloat, pal: Palette, state: CatState, st: CGFloat, gt: CGFloat, typingHand: Int, yawDeg: CGFloat) {
         let isWalk = (state == .walk || state == .run)
+        let lockFrontYaw = (state == .typing || state == .bothPaws || state == .leftPaw || state == .rightPaw || state == .loading)
+        let yawRad = (lockFrontYaw ? 0 : yawDeg) * .pi / 180
+        let sinY = sin(yawRad)
+        let cosY = cos(yawRad)
+        let absSin = abs(sinY)
+        let backView = cosY < -0.15
         let tailWag = sin(gt * (isWalk ? 11 : 4.2)) * 5 * s
 
-        // Build unified silhouette path (body + head + ears + tail + raised paws)
+        let bodyW: CGFloat = isWalk ? (26 + 16 * absSin) * s : (34 + 3 * absSin) * s
+        let bodyH: CGFloat = isWalk ? (22 + 2 * (1 - absSin)) * s : 32 * s
+        let bodyRect = isWalk
+            ? CGRect(x: -bodyW * 0.5, y: -21 * s, width: bodyW, height: bodyH)
+            : CGRect(x: -bodyW * 0.5, y: -25 * s, width: bodyW, height: bodyH)
+
+        let headCenter = isWalk
+            ? CGPoint(x: sinY * 14 * s, y: (6 - cosY * 2) * s)
+            : CGPoint(x: sinY * 2.5 * s, y: 11 * s)
+        let tailSide: CGFloat = (!isWalk && absSin < 0.12 && !backView) ? -1 : -sinY
+        let tailRootX: CGFloat = isWalk ? -sinY * (bodyW * 0.44) : tailSide * 13 * s
+        let tailOutX: CGFloat = (absSin > 0.25) ? (sinY >= 0 ? -1 : 1) : (isWalk ? (cosY >= 0 ? -0.65 : 0.45) : tailSide)
+
+        let drawHeadShape: (Bool) -> Void = { isOutline in
+            let border = isOutline ? 7.5 * s : 0
+            let hr = 16.5 * s + border * 0.5
+            ctx.fillEllipse(in: CGRect(x: headCenter.x - hr, y: headCenter.y - hr * 0.92, width: hr * 2, height: hr * 1.84))
+            let earBaseY = headCenter.y + 8 * s
+            let earShift = sinY * 2.2 * s
+            let ears: [[CGPoint]] = [
+                [CGPoint(x: headCenter.x - 14 * s + earShift * 0.5, y: earBaseY), CGPoint(x: headCenter.x - 11 * s + earShift, y: earBaseY + 18 * s), CGPoint(x: headCenter.x - 2 * s + earShift * 0.4, y: earBaseY + 4 * s)],
+                [CGPoint(x: headCenter.x + 14 * s + earShift * 0.5, y: earBaseY), CGPoint(x: headCenter.x + 11 * s + earShift, y: earBaseY + 18 * s), CGPoint(x: headCenter.x + 2 * s + earShift * 0.4, y: earBaseY + 4 * s)]
+            ]
+            for tri in ears {
+                ctx.beginPath()
+                ctx.move(to: tri[0]); ctx.addLine(to: tri[1]); ctx.addLine(to: tri[2]); ctx.closePath()
+                if isOutline { ctx.setLineWidth(border); ctx.drawPath(using: .fillStroke) } else { ctx.fillPath() }
+            }
+        }
+
+        let drawTailShape: (Bool) -> Void = { isOutline in
+            ctx.setLineWidth((isOutline ? 13.5 : 6.0) * s)
+            ctx.beginPath()
+            if isWalk {
+                ctx.move(to: CGPoint(x: tailRootX, y: -6 * s))
+                ctx.addQuadCurve(to: CGPoint(x: tailRootX + tailOutX * 14 * s + tailWag, y: 20 * s), control: CGPoint(x: tailRootX + tailOutX * 18 * s, y: 2 * s))
+            } else {
+                let highTail = (state == .meow || state == .purr || state == .spinAndFall || state == .wakeUp)
+                let tx = backView ? tailRootX * 0.45 : tailRootX
+                let tipX = backView ? (tailOutX * 12 * s + tailWag) : (tailSide * 32 * s + tailWag)
+                let tipY: CGFloat = highTail ? 14 * s : -4 * s
+                ctx.move(to: CGPoint(x: tx, y: -18 * s))
+                ctx.addQuadCurve(to: CGPoint(x: tipX, y: tipY), control: CGPoint(x: (tx + tipX) * 0.65, y: -18 * s))
+            }
+            ctx.strokePath()
+        }
+
         let drawPass: (Bool) -> Void = { isOutline in
             let border = isOutline ? 7.5 * s : 0
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
+            ctx.setStrokeColor(isOutline ? NSColor.white.cgColor : pal.body.cgColor)
+            ctx.setFillColor(isOutline ? NSColor.white.cgColor : pal.body.cgColor)
 
-            if isOutline {
-                ctx.setStrokeColor(NSColor.white.cgColor)
-                ctx.setFillColor(NSColor.white.cgColor)
-            } else {
-                ctx.setStrokeColor(pal.body.cgColor)
-                ctx.setFillColor(pal.body.cgColor)
-            }
+            // 1. Tail behind body when facing front/side
+            if !backView { drawTailShape(isOutline) }
 
-            // Tail
-            ctx.setLineWidth((isOutline ? 13.5 : 6.0) * s)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: -16 * s, y: -18 * s))
-            ctx.addQuadCurve(to: CGPoint(x: -31 * s, y: -2 * s + tailWag), control: CGPoint(x: -32 * s, y: -20 * s))
-            ctx.strokePath()
+            // 2. Head behind body when walking away (back view)
+            if isWalk && backView { drawHeadShape(isOutline) }
 
-            // Body
-            let bodyRect = isWalk
-                ? CGRect(x: -20 * s, y: -21 * s, width: 38 * s, height: 22 * s)
-                : CGRect(x: -17 * s, y: -25 * s, width: 34 * s, height: 32 * s)
-            let bodyPath = CGPath(roundedRect: bodyRect.insetBy(dx: -border * 0.5, dy: -border * 0.5), cornerWidth: 13 * s, cornerHeight: 13 * s, transform: nil)
+            // 3. Body
+            let bodyPath = CGPath(roundedRect: bodyRect.insetBy(dx: -border * 0.5, dy: -border * 0.5), cornerWidth: 12 * s, cornerHeight: 12 * s, transform: nil)
             ctx.addPath(bodyPath)
             ctx.fillPath()
 
-            // Walking legs
+            // 4. Walking legs projected by yaw
             if isWalk {
-                let swing = sin(gt * (state == .run ? 18 : 11)) * 6 * s
+                let swing = sin(gt * (state == .run ? 18 : 11)) * 6.5 * s
                 let legW: CGFloat = (isOutline ? 13 : 6.5) * s
                 ctx.setLineWidth(legW)
-                let legs: [(CGFloat, CGFloat)] = [(-12 * s, swing), (-4 * s, -swing), (8 * s, -swing), (14 * s, swing)]
+                let spread = (1 - absSin) * 7 * s
+                let bX = -sinY * 10 * s
+                let fX = sinY * 10 * s
+                let legs: [(CGFloat, CGFloat)] = [
+                    (bX - spread, swing * sinY),
+                    (bX + spread * 0.6, -swing * sinY),
+                    (fX - spread * 0.6, -swing * sinY),
+                    (fX + spread, swing * sinY)
+                ]
                 for (lx, sw) in legs {
                     ctx.beginPath()
                     ctx.move(to: CGPoint(x: lx, y: -15 * s))
-                    ctx.addLine(to: CGPoint(x: lx + sw * 0.5, y: -26 * s))
+                    ctx.addLine(to: CGPoint(x: lx + sw * 0.55, y: -26 * s))
                     ctx.strokePath()
                 }
             }
 
-            // Raised paws for clicks / typing
+            // 5. Raised paws for clicks / typing
             let pawW: CGFloat = (isOutline ? 14 : 7.5) * s
             ctx.setLineWidth(pawW)
             if state == .leftPaw || state == .bothPaws {
@@ -206,56 +288,40 @@ enum CatRenderer {
                 ctx.strokePath()
             }
 
-            // Head
-            let headCenter = isWalk ? CGPoint(x: 13 * s, y: 6 * s) : CGPoint(x: 0, y: 11 * s)
-            let hr = 16.5 * s + border * 0.5
-            ctx.fillEllipse(in: CGRect(x: headCenter.x - hr, y: headCenter.y - hr * 0.92, width: hr * 2, height: hr * 1.84))
+            // 6. Head in front (all seated views + front/side walking)
+            if !(isWalk && backView) { drawHeadShape(isOutline) }
 
-            // Ears
-            let earBaseY = headCenter.y + 8 * s
-            let ears: [[CGPoint]] = [
-                [CGPoint(x: headCenter.x - 14 * s, y: earBaseY), CGPoint(x: headCenter.x - 11 * s, y: earBaseY + 18 * s), CGPoint(x: headCenter.x - 2 * s, y: earBaseY + 4 * s)],
-                [CGPoint(x: headCenter.x + 14 * s, y: earBaseY), CGPoint(x: headCenter.x + 11 * s, y: earBaseY + 18 * s), CGPoint(x: headCenter.x + 2 * s, y: earBaseY + 4 * s)]
-            ]
-            for tri in ears {
-                ctx.beginPath()
-                ctx.move(to: tri[0])
-                ctx.addLine(to: tri[1])
-                ctx.addLine(to: tri[2])
-                ctx.closePath()
-                if isOutline {
-                    ctx.setLineWidth(border)
-                    ctx.drawPath(using: .fillStroke)
-                } else {
-                    ctx.fillPath()
-                }
-            }
+            // 7. Tail sweeping in front of rump when viewing from behind!
+            if backView { drawTailShape(isOutline) }
         }
 
         drawPass(true)
         drawPass(false)
 
-        // Belly & Tabby stripes for orange cat
-        let headCenter = isWalk ? CGPoint(x: 13 * s, y: 6 * s) : CGPoint(x: 0, y: 11 * s)
+        // Belly, tabby stripes, and 2.5D volumetric sheen
         if pal.isTabby {
-            ctx.setFillColor(pal.belly.cgColor)
-            if !isWalk {
-                ctx.fillEllipse(in: CGRect(x: -9.5 * s, y: -21 * s, width: 19 * s, height: 15 * s))
+            if !isWalk && !backView {
+                let bw = 19 * s * max(0.45, (cosY + 0.2) / 1.2)
+                let bcx = sinY * 6 * s
+                ctx.setFillColor(pal.belly.cgColor)
+                ctx.fillEllipse(in: CGRect(x: bcx - bw * 0.5, y: -21 * s, width: bw, height: 15 * s))
             }
             ctx.setStrokeColor(pal.stripe.cgColor)
             ctx.setLineWidth(2.4 * s)
             ctx.setLineCap(.round)
-            // Forehead M stripes
+            let fCx = headCenter.x + (backView ? 0 : sinY * 6.5 * s)
             for dx in [-4.5, 0.0, 4.5] {
                 ctx.beginPath()
-                ctx.move(to: CGPoint(x: headCenter.x + CGFloat(dx) * s, y: headCenter.y + 13 * s))
-                ctx.addLine(to: CGPoint(x: headCenter.x + CGFloat(dx) * 0.7 * s, y: headCenter.y + 7.5 * s))
+                ctx.move(to: CGPoint(x: fCx + CGFloat(dx) * s, y: headCenter.y + 13 * s))
+                ctx.addLine(to: CGPoint(x: fCx + CGFloat(dx) * 0.7 * s, y: headCenter.y + 7.5 * s))
                 ctx.strokePath()
             }
         }
+        drawVolumetricSheen(ctx: ctx, pal: pal, rect: CGRect(x: headCenter.x - 7 * s, y: headCenter.y + 5 * s, width: 12 * s, height: 5 * s))
+        drawVolumetricSheen(ctx: ctx, pal: pal, rect: CGRect(x: bodyRect.minX + bodyW * 0.2, y: bodyRect.maxY - 8 * s, width: bodyW * 0.5, height: 5.5 * s))
 
-        // Eyes & expression
-        drawFace(ctx: ctx, headCenter: headCenter, s: s, pal: pal, state: state, gt: gt)
+        // Eyes & expression (2.5D yaw-projected; hidden cleanly when rotated to back view)
+        drawFace(ctx: ctx, headCenter: headCenter, s: s, pal: pal, state: state, gt: gt, yawSin: sinY, yawCos: cosY)
     }
 
     private static func drawStretchSilhouette(ctx: CGContext, s: CGFloat, pal: Palette, gt: CGFloat) {
@@ -342,11 +408,14 @@ enum CatRenderer {
         drawFace(ctx: ctx, headCenter: CGPoint(x: 0, y: 0), s: s, pal: pal, state: .roll, gt: 0)
     }
 
-    private static func drawFace(ctx: CGContext, headCenter: CGPoint, s: CGFloat, pal: Palette, state: CatState, gt: CGFloat) {
+    private static func drawFace(ctx: CGContext, headCenter: CGPoint, s: CGFloat, pal: Palette, state: CatState, gt: CGFloat, yawSin: CGFloat = 0, yawCos: CGFloat = 1) {
+        if yawCos < -0.18 { return }
         let blink = (sin(gt * 0.9) > 0.985) && state == .idle
+        let foreshorten = max(0.42, sqrt(max(0.18, (yawCos + 0.25) / 1.25)))
+        let faceCx = headCenter.x + yawSin * 7.2 * s
         let eyeY = headCenter.y + 1.5 * s
-        let exL = headCenter.x - 6.2 * s
-        let exR = headCenter.x + 6.2 * s
+        let exL = faceCx - 6.2 * s * foreshorten
+        let exR = faceCx + 6.2 * s * foreshorten
 
         if state == .purr || blink {
             ctx.setStrokeColor(pal.isTabby ? NSColor(calibratedRed: 0.14, green: 0.1, blue: 0.08, alpha: 1).cgColor : pal.eyeOuter.cgColor)
@@ -386,7 +455,7 @@ enum CatRenderer {
         // Open mouth for meow
         if state == .meow {
             ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.48, blue: 0.56, alpha: 1).cgColor)
-            ctx.fillEllipse(in: CGRect(x: headCenter.x - 3.2 * s, y: headCenter.y - 8 * s, width: 6.4 * s, height: 5.5 * s))
+            ctx.fillEllipse(in: CGRect(x: faceCx - 3.2 * s * foreshorten, y: headCenter.y - 8 * s, width: 6.4 * s * foreshorten, height: 5.5 * s))
         }
     }
 
@@ -493,19 +562,44 @@ enum CatRenderer {
     }
 
     static func createMenuBarIcon(skin: CatSkin, customFrame: CGImage? = nil) -> NSImage {
-        let size = NSSize(width: 22, height: 22)
-        let img = NSImage(size: size)
-        img.lockFocus()
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            if let cg = customFrame {
+        let size = NSSize(width: 18, height: 18)
+        if let cg = customFrame {
+            let img = NSImage(size: size, flipped: false) { rect in
+                guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
                 ctx.interpolationQuality = .high
-                ctx.draw(cg, in: CGRect(x: 1, y: 1, width: 20, height: 20))
-            } else {
-                drawCat(in: ctx, cx: 11, cy: 10, scale: 0.27, skin: skin, state: .idle, st: 0, gt: 0, facingX: 1, rollAngle: 0, showSpeechMeow: false, volumeScalar: 0.5, typingHand: 0, typingCombo: 0)
+                ctx.draw(cg, in: rect.insetBy(dx: 0.5, dy: 0.5))
+                return true
             }
+            img.isTemplate = false
+            return img
         }
-        img.unlockFocus()
-        img.isTemplate = false
+        // Crisp monochrome template cat-head silhouette (auto-adapts bright white on dark bar, sharp black on light bar!)
+        let img = NSImage(size: size, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setFillColor(NSColor.black.cgColor)
+            // Rounded cat head
+            ctx.fillEllipse(in: CGRect(x: 2.2, y: 1.8, width: 13.6, height: 11.4))
+            // Left ear
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 2.6, y: 9.0))
+            ctx.addLine(to: CGPoint(x: 3.4, y: 16.8))
+            ctx.addLine(to: CGPoint(x: 8.0, y: 11.8))
+            ctx.closePath()
+            ctx.fillPath()
+            // Right ear
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 15.4, y: 9.0))
+            ctx.addLine(to: CGPoint(x: 14.6, y: 16.8))
+            ctx.addLine(to: CGPoint(x: 10.0, y: 11.8))
+            ctx.closePath()
+            ctx.fillPath()
+            // Cut out expressive eyes so silhouette reads unmistakably as a cute cat at 18pt
+            ctx.setBlendMode(.clear)
+            ctx.fillEllipse(in: CGRect(x: 5.0, y: 6.2, width: 2.6, height: 2.6))
+            ctx.fillEllipse(in: CGRect(x: 10.4, y: 6.2, width: 2.6, height: 2.6))
+            return true
+        }
+        img.isTemplate = true
         return img
     }
 }

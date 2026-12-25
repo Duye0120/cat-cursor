@@ -1,6 +1,7 @@
 import Cocoa
 import ApplicationServices
 import UniformTypeIdentifiers
+import Carbon
 
 // MARK: - Overlay View
 
@@ -27,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tickTimer: Timer?
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandlerRef: EventHandlerRef?
     private let volumeWatcher = VolumeWatcher()
 
     // State & Settings
@@ -51,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var targetY: CGFloat = 0
     private var facingX: CGFloat = 1
     private var facingAccumX: CGFloat = 0
+    private var yawDeg: CGFloat = 22
+    private var targetYawDeg: CGFloat = 22
     private var anchorOnLeft: Bool = false
     private var anchorAbove: Bool = false
     private var anchorOffsetX: CGFloat = 28
@@ -110,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupOverlayPanel()
         setupStatusBar()
         setupInputMonitors()
+        registerGlobalMenuHotKey()
 
         volumeWatcher.onVolumeChanged = { [weak self] vol in
             DispatchQueue.main.async {
@@ -143,10 +149,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Notch-proof fallback: clicking CatCursor.app again always pops up the menu right at the mouse!
+        popupMenuAtMouse()
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         tickTimer?.invalidate()
         if let g = globalMonitor { NSEvent.removeMonitor(g) }
         if let l = localMonitor { NSEvent.removeMonitor(l) }
+        if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
+        if let hh = hotKeyHandlerRef { RemoveEventHandler(hh) }
+    }
+
+    private func registerGlobalMenuHotKey() {
+        // Option + Shift + C pops up the CatCursor menu anywhere (works even without Accessibility permission and bypasses MacBook notch!)
+        var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, userData in
+                guard let userData = userData else { return noErr }
+                let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    delegate.popupMenuAtMouse()
+                }
+                return noErr
+            },
+            1,
+            &eventSpec,
+            selfPtr,
+            &hotKeyHandlerRef
+        )
+        if status == noErr {
+            let hotKeyID = EventHotKeyID(signature: OSType(0x43415443), id: 1) // 'CATC'
+            // kVK_ANSI_C = 8
+            RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(optionKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        }
+    }
+
+    private func popupMenuAtMouse() {
+        rebuildMenu()
+        guard let menu = statusItem.menu else { return }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
     private func setupOverlayPanel() {
@@ -305,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dragAccumDist += moveDelta
         }
 
-        // Horizontal facing with 8px hysteresis
+        // Horizontal facing with 8px hysteresis + continuous 360-degree 2.5D yaw
         if abs(frameDx) > 0.5 {
             if (frameDx > 0 && facingAccumX < 0) || (frameDx < 0 && facingAccumX > 0) {
                 facingAccumX = 0
@@ -319,6 +366,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 facingAccumX = -8
             }
         }
+        if moveDelta > 2.2 {
+            // Cocoa y is up: moving down (frameDy < 0) -> 0 deg (Front/S), right -> +90, up -> +-180 (Back/N), left -> -90
+            targetYawDeg = atan2(frameDx, -frameDy) * 180 / .pi
+        } else if idleSeconds > 1.1 && overrideDuration <= 0 {
+            targetYawDeg = (facingX >= 0) ? 20 : -20
+        }
+        let yawDiff = (targetYawDeg - yawDeg + 540).truncatingRemainder(dividingBy: 360) - 180
+        let yawBlend = 1 - exp(-13.5 * dt)
+        yawDeg += yawDiff * yawBlend
+        if yawDeg > 180 { yawDeg -= 360 }
+        if yawDeg < -180 { yawDeg += 360 }
 
         // Shake detection (gentle purr vs hard dizzy tumble)
         if abs(dxMove) >= 12 {
@@ -446,7 +504,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state: state, st: stateTime, gt: globalTime,
                 facingX: facingX, rollAngle: rollAngle,
                 showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
-                typingHand: typingHand, typingCombo: typingCombo, typingStrokeCount: typingStrokeCount
+                typingHand: typingHand, typingCombo: typingCombo, typingStrokeCount: typingStrokeCount,
+                yawDeg: yawDeg
             )
         } else {
             CatRenderer.drawCat(
@@ -454,7 +513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 skin: skin, state: state, st: stateTime, gt: globalTime,
                 facingX: facingX, rollAngle: rollAngle,
                 showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
-                typingHand: typingHand, typingCombo: typingCombo
+                typingHand: typingHand, typingCombo: typingCombo,
+                yawDeg: yawDeg
             )
         }
     }
@@ -462,7 +522,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu Bar UI (Bilingual CN/EN)
 
     private func setupStatusBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = "CatCursorStatusItem"
+        statusItem.isVisible = true
         updateStatusIcon()
         rebuildMenu()
     }
@@ -589,6 +651,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateTitle = T("检查更新 (v\(AppVersion.current))...", "Check for Updates (v\(AppVersion.current))...")
         }
         menu.addItem(makeItem(updateTitle) { [weak self] in self?.checkForUpdates(silent: false) })
+
+        let hint = NSMenuItem(title: T("提示：快捷键 ⌥⇧C 或再次点开 App 可随时呼出此菜单", "Tip: Press ⌥⇧C or re-click App to open menu anytime"), action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        menu.addItem(hint)
 
         menu.addItem(.separator())
         menu.addItem(makeItem(T("退出", "Exit")) { NSApplication.shared.terminate(nil) })

@@ -356,12 +356,48 @@ namespace CatCursorApp
             return Sprites.ContainsKey(key);
         }
 
+        private static string YawToCompass(float yawDeg)
+        {
+            float a = ((yawDeg % 360f) + 360f) % 360f;
+            if (a >= 337.5f || a < 22.5f) return "s";
+            if (a < 67.5f) return "se";
+            if (a < 112.5f) return "e";
+            if (a < 157.5f) return "ne";
+            if (a < 202.5f) return "n";
+            if (a < 247.5f) return "nw";
+            if (a < 292.5f) return "w";
+            return "sw";
+        }
+
+        private AnimatedSprite PickDirectional(string dir, out bool matchedDir, params string[] bases)
+        {
+            for (int i = 0; i < bases.Length; i++)
+            {
+                AnimatedSprite s;
+                if (Sprites.TryGetValue(bases[i] + "_" + dir, out s))
+                {
+                    matchedDir = true;
+                    return s;
+                }
+            }
+            matchedDir = false;
+            return Pick(bases);
+        }
+
         public AnimatedSprite Resolve(CatState state)
         {
+            bool dummy;
+            return Resolve(state, 0f, out dummy);
+        }
+
+        public AnimatedSprite Resolve(CatState state, float yawDeg, out bool matchedDir)
+        {
+            string dir = YawToCompass(yawDeg);
+            matchedDir = false;
             switch (state)
             {
-                case CatState.Run: return Pick("run", "walk", "move", "idle");
-                case CatState.Walk: return Pick("walk", "move", "idle");
+                case CatState.Run: return PickDirectional(dir, out matchedDir, "run", "walk", "move", "idle");
+                case CatState.Walk: return PickDirectional(dir, out matchedDir, "walk", "move", "idle");
                 case CatState.LeftPaw: return Pick("left", "left_click", "click", "idle");
                 case CatState.RightPaw: return Pick("right", "right_click", "click", "idle");
                 case CatState.BothPaws: return Pick("middle", "middle_click", "click", "idle");
@@ -370,12 +406,14 @@ namespace CatCursorApp
                 case CatState.Loading: return Pick("load", "loading", "idle");
                 case CatState.Roll: return Pick("scroll", "roll", "idle");
                 case CatState.Meow: return Pick("meow", "volume", "idle");
-                case CatState.Purr: return Pick("purr", "shake_gently", "idle");
+                case CatState.Purr: return PickDirectional(dir, out matchedDir, "purr", "shake_gently", "idle");
                 case CatState.SpinAndFall: return Pick("dizzy", "shake_hard", "fall", "idle");
-                case CatState.Sleep:
-                case CatState.LieDown: return Pick("sleep", "rest", "idle");
+                case CatState.LieDown: return Pick("lie_down", "liedown", "sleep", "rest", "idle");
+                case CatState.Sleep: return Pick("sleep", "rest", "idle");
+                case CatState.WakeUp: return Pick("wake_up", "wakeup", "stretch", "idle");
+                case CatState.Sit: return PickDirectional(dir, out matchedDir, "sit", "idle");
                 case CatState.Typing: return Pick("typing", "type", "bongo", "idle");
-                default: return Pick("idle");
+                default: return PickDirectional(dir, out matchedDir, "idle");
             }
         }
 
@@ -384,9 +422,18 @@ namespace CatCursorApp
             CatState state, float st, float gt,
             float facingX, float rollAngle,
             bool showSpeechMeow, float volumeScalar,
-            int typingHand, int typingCombo, int typingStrokeCount)
+            int typingHand, int typingCombo, int typingStrokeCount,
+            float yawDeg = 0f)
         {
-            AnimatedSprite sp = Resolve(state);
+            float effectiveYaw = yawDeg;
+            if (state == CatState.Purr)
+            {
+                float p = Math.Min(1f, st / 1.12f);
+                float ease = p * p * (3f - 2f * p);
+                effectiveYaw = yawDeg + ease * 360f;
+            }
+            bool matchedDir;
+            AnimatedSprite sp = Resolve(state, effectiveYaw, out matchedDir);
             if (sp == null) return;
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -472,8 +519,25 @@ namespace CatCursorApp
             }
             else if (state == CatState.Purr)
             {
-                rotDeg = (float)Math.Sin(gt * 15.0) * 6f * animAmt;
-                offsetX = (float)Math.Sin(gt * 15.0) * 2.5f * scale * animAmt;
+                if (!matchedDir)
+                {
+                    // Playful 360-degree turntable spin card-flip for 1-direction skins (like Mica!)
+                    float p = Math.Min(1f, st / 1.12f);
+                    float ease = p * p * (3f - 2f * p);
+                    float spinCos = (float)Math.Cos(ease * Math.PI * 2.0);
+                    float sign = spinCos >= 0f ? 1f : -1f;
+                    squashX = sign * Math.Max(0.18f, Math.Abs(spinCos));
+                    offsetY = -(float)Math.Abs((float)Math.Sin(ease * Math.PI * 2.0)) * 5.5f * scale;
+                }
+                else
+                {
+                    rotDeg = (float)Math.Sin(gt * 14.0) * 4f * animAmt;
+                }
+            }
+            else if (state == CatState.WakeUp)
+            {
+                float p = (float)Math.Sin(Math.Min(1f, st / 0.35f) * Math.PI);
+                offsetY = -p * 8f * scale;
             }
             else if (state == CatState.Meow)
             {
@@ -481,7 +545,8 @@ namespace CatCursorApp
                 offsetY = -p * 4.5f * scale * animAmt;
             }
 
-            bool flipH = (facingX < -0.15f)
+            bool flipH = !matchedDir
+                         && (facingX < -0.15f)
                          && (state != CatState.Roll)
                          && (state != CatState.BothPaws)
                          && (state != CatState.Typing)

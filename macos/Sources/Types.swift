@@ -9,6 +9,7 @@ enum CatState {
     case idle
     case walk
     case run
+    case sit
     case loading
     case lieDown
     case sleep

@@ -44,6 +44,8 @@ namespace CatCursorApp
         private float _targetX, _targetY;
         private float _facingX = 1f, _facingY = 0f;
         private float _facingAccumX = 0f;
+        private float _yawDeg = 22f;
+        private float _targetYawDeg = 22f;
         private bool _anchorOnLeft = false;
         private bool _anchorAbove = false;
         private float _anchorOffsetX = 36f;
@@ -444,11 +446,28 @@ namespace CatCursorApp
                 {
                     _facingY = Math.Max(-1f, Math.Min(1f, frameDy / moveDelta));
                 }
+                if (moveDelta > 2.2f)
+                {
+                    // Continuous 360-degree heading: 0=Down/Front(S), +90=Right(E), -90=Left(W), +-180=Up/Back(N)
+                    _targetYawDeg = (float)(Math.Atan2(frameDx, frameDy) * 180.0 / Math.PI);
+                }
             }
             else
             {
                 _idleSeconds += dt;
+                // When sitting calmly, gently turn back toward viewer (cute 3/4 front view)
+                if (_idleSeconds > 1.1f && _overrideDuration <= 0f)
+                {
+                    _targetYawDeg = (_facingX >= 0f) ? 20f : -20f;
+                }
             }
+
+            // Smooth shortest-angle yaw interpolation
+            float yawDiff = ((_targetYawDeg - _yawDeg + 540f) % 360f) - 180f;
+            float yawBlend = 1f - (float)Math.Exp(-13.5 * dt);
+            _yawDeg += yawDiff * yawBlend;
+            if (_yawDeg > 180f) _yawDeg -= 360f;
+            if (_yawDeg < -180f) _yawDeg += 360f;
 
             // Shake detection (gentle vs hard)
             long nowTick = Environment.TickCount;
@@ -758,7 +777,8 @@ namespace CatCursorApp
                     _lastVolumeScalar,
                     _typingHand,
                     _typingCombo,
-                    _typingStrokeCount);
+                    _typingStrokeCount,
+                    _yawDeg);
             }
             else
             {
@@ -773,7 +793,8 @@ namespace CatCursorApp
                     _meowBubbleTimer > 0f,
                     _lastVolumeScalar,
                     _typingHand,
-                    _typingCombo);
+                    _typingCombo,
+                    _yawDeg);
             }
             _frameGraphics.Flush();
 
