@@ -1,14 +1,31 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
-using System.Web.Script.Serialization;
 
 namespace CatCursorApp
 {
+    [DataContract]
+    internal class GhReleaseDto
+    {
+        [DataMember(Name = "tag_name")] public string TagName;
+        [DataMember(Name = "body")] public string Body;
+        [DataMember(Name = "html_url")] public string HtmlUrl;
+        [DataMember(Name = "assets")] public GhAssetDto[] Assets;
+    }
+
+    [DataContract]
+    internal class GhAssetDto
+    {
+        [DataMember(Name = "name")] public string Name;
+        [DataMember(Name = "browser_download_url")] public string BrowserDownloadUrl;
+        [DataMember(Name = "url")] public string ApiUrl;
+        [DataMember(Name = "size")] public long Size;
+    }
+
     internal class ReleaseInfo
     {
         public string TagName;
@@ -83,47 +100,38 @@ namespace CatCursorApp
                     req.Headers["Authorization"] = "Bearer " + githubToken.Trim();
                 }
 
-                string json;
+                GhReleaseDto dto;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                using (Stream stream = resp.GetResponseStream())
                 {
-                    json = sr.ReadToEnd();
+                    DataContractJsonSerializer ser = new DataContractJsonSerializer(typeof(GhReleaseDto));
+                    dto = ser.ReadObject(stream) as GhReleaseDto;
                 }
 
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                Dictionary<string, object> obj = ser.DeserializeObject(json) as Dictionary<string, object>;
-                if (obj == null)
+                if (dto == null)
                 {
                     res.ErrorMessage = "Invalid response from GitHub API.";
                     return res;
                 }
 
                 ReleaseInfo info = new ReleaseInfo();
-                info.TagName = GetString(obj, "tag_name");
+                info.TagName = dto.TagName ?? "";
                 info.VersionText = info.TagName.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? info.TagName.Substring(1) : info.TagName;
                 info.ParsedVersion = ParseVersion(info.TagName);
-                info.Notes = GetString(obj, "body");
-                info.HtmlUrl = GetString(obj, "html_url");
+                info.Notes = dto.Body ?? "";
+                info.HtmlUrl = dto.HtmlUrl ?? "";
 
-                object assetsObj;
-                if (obj.TryGetValue("assets", out assetsObj) && assetsObj is object[])
+                if (dto.Assets != null)
                 {
-                    object[] assets = (object[])assetsObj;
-                    for (int i = 0; i < assets.Length; i++)
+                    for (int i = 0; i < dto.Assets.Length; i++)
                     {
-                        Dictionary<string, object> asset = assets[i] as Dictionary<string, object>;
+                        GhAssetDto asset = dto.Assets[i];
                         if (asset == null) continue;
-                        string name = GetString(asset, "name");
-                        if (string.Equals(name, "CatCursor.exe", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(asset.Name, "CatCursor.exe", StringComparison.OrdinalIgnoreCase))
                         {
-                            info.ExeDownloadUrl = GetString(asset, "browser_download_url");
-                            info.ExeApiAssetUrl = GetString(asset, "url");
-                            object sz;
-                            if (asset.TryGetValue("size", out sz) && sz != null)
-                            {
-                                long parsed;
-                                if (long.TryParse(sz.ToString(), out parsed)) info.ExeSize = parsed;
-                            }
+                            info.ExeDownloadUrl = asset.BrowserDownloadUrl ?? "";
+                            info.ExeApiAssetUrl = asset.ApiUrl ?? "";
+                            info.ExeSize = asset.Size;
                             break;
                         }
                     }
@@ -273,14 +281,5 @@ namespace CatCursorApp
             Process.Start(psi);
         }
 
-        private static string GetString(Dictionary<string, object> dict, string key)
-        {
-            object val;
-            if (dict != null && dict.TryGetValue(key, out val) && val != null)
-            {
-                return val.ToString();
-            }
-            return "";
-        }
     }
 }
