@@ -1,4 +1,4 @@
-name: Build and Release CatCursor
+name: Build and Release CatCursor (Windows + macOS)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.1)'
+        description: 'Release tag (e.g. v0.0.1)'
         required: true
         type: string
 
@@ -15,50 +15,110 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Resolve semantic version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          VER="${TAG#v}"
+          if ! echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid semantic version tag: $TAG (expected vMAJOR.MINOR.PATCH)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: resolve
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve version
-        id: ver
+      - name: Stamp version & build CatCursor.exe
         shell: pwsh
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          $ver = $tag.TrimStart('v')
-          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Invalid semantic version tag: $tag (expected vMAJOR.MINOR.PATCH)"
-          }
-          echo "tag=$tag" >> $env:GITHUB_OUTPUT
-          echo "version=$ver" >> $env:GITHUB_OUTPUT
-
-      - name: Stamp AppVersion.cs and build CatCursor.exe
-        shell: pwsh
-        run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = "${{ needs.resolve.outputs.version }}"
           $path = "src/AppVersion.cs"
           $content = Get-Content $path -Raw -Encoding UTF8
           $content = $content -replace 'public const string Current = "[^"]+";', "public const string Current = `"$v`";"
           Set-Content $path $content -Encoding UTF8 -NoNewline
           .\build.ps1
 
-      - name: Package portable ZIP bundle
+      - name: Package portable Windows ZIP
         shell: pwsh
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
+          $tag = "${{ needs.resolve.outputs.tag }}"
           $stage = "dist/CatCursor-$tag-win64"
           New-Item -ItemType Directory -Force -Path "$stage/skins" | Out-Null
           Copy-Item "CatCursor.exe" "$stage/"
           Copy-Item "playground.html" "$stage/"
           Copy-Item "skins/README.md" "$stage/skins/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/CatCursor-$tag-win64.zip" -Force
+          Copy-Item "CatCursor.exe" "dist/CatCursor.exe"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist/CatCursor.exe
+            dist/CatCursor-*-win64.zip
+
+  build-macos:
+    needs: resolve
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Universal macOS App (.dmg + .zip)
+        run: bash macos/build_macos.sh "${{ needs.resolve.outputs.version }}"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: |
+            dist/CatCursor-*-macos-universal.dmg
+            dist/CatCursor-*-macos-universal.zip
+
+  publish-release:
+    needs: [resolve, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release-assets
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-artifacts
+          path: release-assets
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $zip = "dist/CatCursor-$tag-win64.zip"
-          gh release create $tag CatCursor.exe $zip --title "CatCursor $tag" --generate-notes
+          TAG="${{ needs.resolve.outputs.tag }}"
+          ls -lh release-assets/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "CatCursor $TAG" --generate-notes
+          fi

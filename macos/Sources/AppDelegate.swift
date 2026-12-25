@@ -1,0 +1,795 @@
+import Cocoa
+import ApplicationServices
+import UniformTypeIdentifiers
+
+// MARK: - Overlay View
+
+final class CatCanvasView: NSView {
+    var drawHandler: ((CGContext, CGRect) -> Void)?
+
+    override var isOpaque: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clear(bounds)
+        drawHandler?(ctx, bounds)
+    }
+}
+
+// MARK: - Main App Delegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let canvasPx: CGFloat = 220
+
+    private var panel: NSPanel!
+    private var canvasView: CatCanvasView!
+    private var statusItem: NSStatusItem!
+    private var tickTimer: Timer?
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private let volumeWatcher = VolumeWatcher()
+
+    // State & Settings
+    private var isChinese: Bool = true
+    private var skin: CatSkin = .black
+    private var customSkin: CustomSkinPack?
+    private var discoveredSkins: [CustomSkinEntry] = []
+    private var savedCustomSkinName: String?
+    private var followMode: FollowMode = .instantLock
+    private var scale: CGFloat = 0.78
+    private var soundEnabled: Bool = true
+    private var keyboardEnabled: Bool = true
+    private var paused: Bool = false
+    private var availableRelease: ReleaseInfo?
+    private var updateCheckRunning: Bool = false
+
+    // Physics & Animation
+    private var lastTime: TimeInterval = CACurrentMediaTime()
+    private var catX: CGFloat = 0
+    private var catY: CGFloat = 0
+    private var targetX: CGFloat = 0
+    private var targetY: CGFloat = 0
+    private var facingX: CGFloat = 1
+    private var facingAccumX: CGFloat = 0
+    private var anchorOnLeft: Bool = false
+    private var anchorAbove: Bool = false
+    private var anchorOffsetX: CGFloat = 28
+    private var anchorOffsetY: CGFloat = -45
+    private var mouseSpeedSmooth: CGFloat = 0
+    private var rollAngle: CGFloat = 0
+    private var rollVel: CGFloat = 0
+    private var state: CatState = .idle
+    private var stateTime: CGFloat = 0
+    private var globalTime: CGFloat = 0
+    private var idleSeconds: CGFloat = 0
+    private var overrideDuration: CGFloat = 0
+    private var meowBubbleTimer: CGFloat = 0
+    private var lastVolumeScalar: Float = 0.5
+    private var tickCount: Int = 0
+
+    // Interaction counters
+    private var leftDown: Bool = false
+    private var dragAccumDist: CGFloat = 0
+    private var typingHand: Int = 0
+    private var typingCombo: Int = 0
+    private var typingStrokeCount: Int = 0
+    private var typingComboDecay: CGFloat = 0
+    private var typingLiftTimer: CGFloat = 0
+
+    // Shake detection
+    private struct ShakeFlip {
+        let time: TimeInterval
+        let dist: CGFloat
+    }
+    private var shakeFlips: [ShakeFlip] = []
+    private var lastMouseX: CGFloat = 0
+    private var lastMoveDir: Int = 0
+    private var lastShakeTime: TimeInterval = 0
+
+    private func T(_ zh: String, _ en: String) -> String {
+        isChinese ? zh : en
+    }
+
+    // MARK: - Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        ensureSkinsFolderWithReadme()
+        loadSettings()
+        discoveredSkins = CustomSkinPack.discover(in: skinsDirURL())
+
+        let mouse = NSEvent.mouseLocation
+        anchorOffsetX = 36 * scale
+        anchorOffsetY = -58 * scale
+        targetX = mouse.x
+        targetY = mouse.y
+        lastMouseX = mouse.x
+        catX = mouse.x + anchorOffsetX
+        catY = mouse.y + anchorOffsetY
+
+        setupOverlayPanel()
+        setupStatusBar()
+        setupInputMonitors()
+
+        volumeWatcher.onVolumeChanged = { [weak self] vol in
+            DispatchQueue.main.async {
+                guard let self = self, !self.paused else { return }
+                self.lastVolumeScalar = vol
+                self.idleSeconds = 0
+                self.triggerState(.meow, duration: 1.15)
+                self.meowBubbleTimer = 1.25
+                if self.soundEnabled {
+                    CatSound.shared.playMeow(volumeScalar: vol, customWavURL: self.customSkin?.customMeowWavURL)
+                }
+            }
+        }
+
+        // Restore previously chosen custom skin
+        if let savedName = savedCustomSkinName,
+           let match = discoveredSkins.first(where: { $0.name.caseInsensitiveCompare(savedName) == .orderedSame }) {
+            selectCustomSkin(match, silent: true)
+        }
+
+        lastTime = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 90.0, repeats: true) { [weak self] _ in
+            self?.onTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+
+        // Silent update check 6 seconds after launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.checkForUpdates(silent: true)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        tickTimer?.invalidate()
+        if let g = globalMonitor { NSEvent.removeMonitor(g) }
+        if let l = localMonitor { NSEvent.removeMonitor(l) }
+    }
+
+    private func setupOverlayPanel() {
+        let rect = NSRect(x: catX - canvasPx * 0.5, y: catY - canvasPx * 0.42, width: canvasPx, height: canvasPx)
+        let p = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.ignoresMouseEvents = true
+        p.level = .statusBar
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        p.hidesOnDeactivate = false
+
+        let view = CatCanvasView(frame: NSRect(x: 0, y: 0, width: canvasPx, height: canvasPx))
+        view.drawHandler = { [weak self] ctx, bounds in
+            self?.render(in: ctx, bounds: bounds)
+        }
+        p.contentView = view
+        p.orderFrontRegardless()
+
+        self.panel = p
+        self.canvasView = view
+    }
+
+    private func setupInputMonitors() {
+        let mask: NSEvent.EventTypeMask = [
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown
+        ]
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] ev in
+            self?.handleEvent(ev)
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] ev in
+            self?.handleEvent(ev)
+            return ev
+        }
+    }
+
+    private func handleEvent(_ ev: NSEvent) {
+        guard !paused else { return }
+        switch ev.type {
+        case .leftMouseDown:
+            leftDown = true
+            dragAccumDist = 0
+            if state != .spinAndFall {
+                idleSeconds = 0
+                triggerState(.leftPaw, duration: 0.55)
+            }
+        case .leftMouseUp:
+            leftDown = false
+            dragAccumDist = 0
+        case .rightMouseDown:
+            if state != .spinAndFall {
+                idleSeconds = 0
+                triggerState(.rightPaw, duration: 0.58)
+            }
+        case .otherMouseDown:
+            if state != .spinAndFall {
+                idleSeconds = 0
+                triggerState(.bothPaws, duration: 0.72)
+            }
+        case .scrollWheel:
+            let dy = ev.scrollingDeltaY
+            if abs(dy) > 0.1 && state != .spinAndFall {
+                idleSeconds = 0
+                rollVel = dy > 0 ? 540 : -540
+                triggerState(.roll, duration: 0.55)
+            }
+        case .keyDown:
+            guard keyboardEnabled, state != .spinAndFall, state != .meow else { return }
+            let mods = ev.modifierFlags.intersection([.command, .control, .option])
+            if !mods.isEmpty { return } // Ignore shortcuts like Cmd+C / Cmd+Shift+4
+            let kc = ev.keyCode
+            if kc == 53 || (kc >= 96 && kc <= 122) { return } // Esc / F-keys
+
+            idleSeconds = 0
+            typingStrokeCount += 1
+            typingCombo = min(99, typingCombo + 1)
+            typingComboDecay = 1.2
+            typingLiftTimer = 2.5
+
+            if kc == 36 || kc == 76 { // Return / Enter
+                typingHand = 2
+                triggerState(.typing, duration: 0.32)
+            } else if kc == 51 || kc == 117 { // Backspace / Forward Delete
+                typingHand = 3
+                triggerState(.typing, duration: 0.28)
+            } else {
+                typingHand = (typingHand == 0) ? 1 : 0
+                triggerState(.typing, duration: 0.24)
+            }
+        default:
+            break
+        }
+    }
+
+    private func triggerState(_ next: CatState, duration: CGFloat) {
+        state = next
+        stateTime = 0
+        overrideDuration = duration
+    }
+
+    // MARK: - Main Loop
+
+    private func onTick() {
+        guard !paused else { return }
+        let now = CACurrentMediaTime()
+        let rawDt = now - lastTime
+        lastTime = now
+        let dt = CGFloat(max(0.001, min(0.05, rawDt)))
+
+        globalTime += dt
+        stateTime += dt
+        tickCount += 1
+
+        if meowBubbleTimer > 0 { meowBubbleTimer -= dt }
+        if overrideDuration > 0 { overrideDuration -= dt }
+        if typingComboDecay > 0 {
+            typingComboDecay -= dt
+            if typingComboDecay <= 0 { typingCombo = 0 }
+        }
+        if typingLiftTimer > 0 { typingLiftTimer -= dt }
+
+        if tickCount % 18 == 0 {
+            volumeWatcher.poll()
+        }
+
+        // 1. Mouse tracking
+        let cur = NSEvent.mouseLocation
+        let dxMove = cur.x - lastMouseX
+        let frameDx = cur.x - targetX
+        let frameDy = cur.y - targetY
+        let moveDelta = hypot(frameDx, frameDy)
+        let instantSpeed = moveDelta / dt
+        let speedBlend = 1 - exp(-14 * dt)
+        mouseSpeedSmooth += (instantSpeed - mouseSpeedSmooth) * speedBlend
+
+        if moveDelta > 0.8 {
+            if state == .sleep || state == .lieDown {
+                triggerState(.wakeUp, duration: 0.32)
+            }
+            idleSeconds = 0
+            if moveDelta > 4.0 {
+                typingLiftTimer = 0
+                if state == .typing { overrideDuration = 0 }
+            }
+        } else {
+            idleSeconds += dt
+        }
+
+        if leftDown && moveDelta > 0.5 {
+            dragAccumDist += moveDelta
+        }
+
+        // Horizontal facing with 8px hysteresis
+        if abs(frameDx) > 0.5 {
+            if (frameDx > 0 && facingAccumX < 0) || (frameDx < 0 && facingAccumX > 0) {
+                facingAccumX = 0
+            }
+            facingAccumX += frameDx
+            if facingAccumX > 8 {
+                facingX = 1
+                facingAccumX = 8
+            } else if facingAccumX < -8 {
+                facingX = -1
+                facingAccumX = -8
+            }
+        }
+
+        // Shake detection (gentle purr vs hard dizzy tumble)
+        if abs(dxMove) >= 12 {
+            let dir = dxMove > 0 ? 1 : -1
+            if lastMoveDir != 0 && dir != lastMoveDir {
+                shakeFlips.append(ShakeFlip(time: now, dist: abs(dxMove)))
+            }
+            lastMoveDir = dir
+            lastMouseX = cur.x
+        }
+        shakeFlips.removeAll { now - $0.time > 0.65 }
+        if shakeFlips.count >= 4 && (now - lastShakeTime) > 1.2 {
+            let totalDist = shakeFlips.reduce(CGFloat(0)) { $0 + $1.dist }
+            let avgDist = totalDist / CGFloat(shakeFlips.count)
+            shakeFlips.removeAll()
+            lastShakeTime = now
+            idleSeconds = 0
+            if avgDist > 75 || totalDist > 520 {
+                triggerState(.spinAndFall, duration: 2.0)
+            } else {
+                triggerState(.purr, duration: 1.45)
+                if soundEnabled { CatSound.shared.playPurr() }
+            }
+        }
+
+        targetX = cur.x
+        targetY = cur.y
+
+        // 2. Smart positioning (bottom-right of cursor; auto-flip near right edge, Dock, or IME typing)
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cur) }) ?? NSScreen.main
+        let work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let baseOffsetX: CGFloat = 36 * scale
+        let belowOffsetY: CGFloat = -58 * scale
+        let aboveOffsetY: CGFloat = 36 * scale
+        let imeLiftOffsetY: CGFloat = 88 * scale
+        let catHalfW: CGFloat = 38 * scale
+        let catTop: CGFloat = 42 * scale
+        let catBottom: CGFloat = 36 * scale
+
+        if !anchorOnLeft && (targetX + baseOffsetX + catHalfW > work.maxX) {
+            anchorOnLeft = true
+        } else if anchorOnLeft && (targetX + baseOffsetX + catHalfW + 28 * scale < work.maxX) {
+            anchorOnLeft = false
+        }
+
+        if !anchorAbove && (targetY + belowOffsetY - catBottom < work.minY) {
+            anchorAbove = true
+        } else if anchorAbove && (targetY + belowOffsetY - catBottom - 28 * scale > work.minY) {
+            anchorAbove = false
+        }
+
+        let liftForIme = (typingLiftTimer > 0) && (targetY + imeLiftOffsetY + catTop <= work.maxY)
+        let desiredX = anchorOnLeft ? -baseOffsetX : baseOffsetX
+        let desiredY = liftForIme ? imeLiftOffsetY : (anchorAbove ? aboveOffsetY : belowOffsetY)
+        let flipBlend = 1 - exp(-28 * dt)
+        anchorOffsetX += (desiredX - anchorOffsetX) * flipBlend
+        anchorOffsetY += (desiredY - anchorOffsetY) * flipBlend
+        if abs(desiredX - anchorOffsetX) < 0.5 { anchorOffsetX = desiredX }
+        if abs(desiredY - anchorOffsetY) < 0.5 { anchorOffsetY = desiredY }
+
+        var goalX = targetX + anchorOffsetX
+        var goalY = targetY + anchorOffsetY
+        goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, goalX))
+        goalY = max(work.minY + catBottom, min(work.maxY - catTop, goalY))
+
+        let dx = goalX - catX
+        let dy = goalY - catY
+        let dist = hypot(dx, dy)
+
+        if followMode == .instantLock {
+            catX = goalX
+            catY = goalY
+        } else if state != .sleep && state != .lieDown {
+            let k: CGFloat = (followMode == .snappy) ? 24 : 10.5
+            let alpha = 1 - exp(-k * dt)
+            if dist < 0.6 {
+                catX = goalX
+                catY = goalY
+            } else {
+                catX += dx * alpha
+                catY += dy * alpha
+            }
+        }
+
+        // 3. Roll decay
+        if state == .roll {
+            rollAngle = (rollAngle + rollVel * dt).truncatingRemainder(dividingBy: 360)
+            rollVel *= pow(0.06, dt)
+        }
+
+        // 4. Automatic state transitions
+        if overrideDuration <= 0 {
+            let motion = (followMode == .instantLock) ? mouseSpeedSmooth : max(mouseSpeedSmooth, dist * 4.5)
+            if leftDown && dragAccumDist > 12 {
+                state = .drag
+            } else if motion > 520 {
+                state = .run
+            } else if motion > 45 {
+                state = .walk
+            } else if idleSeconds > 12.0 {
+                state = .sleep
+            } else if idleSeconds > 9.5 {
+                state = .lieDown
+            } else if idleSeconds > 7.8 {
+                state = .stretch
+            } else {
+                state = .idle
+            }
+        }
+
+        let origin = NSPoint(x: round(catX - canvasPx * 0.5), y: round(catY - canvasPx * 0.42))
+        if panel.frame.origin != origin {
+            panel.setFrameOrigin(origin)
+        }
+        canvasView.needsDisplay = true
+    }
+
+    private func render(in ctx: CGContext, bounds: CGRect) {
+        let cx = bounds.width * 0.5
+        let cy = bounds.height * 0.42
+        if let custom = customSkin {
+            custom.render(
+                in: ctx, cx: cx, cy: cy, scale: scale,
+                state: state, st: stateTime, gt: globalTime,
+                facingX: facingX, rollAngle: rollAngle,
+                showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
+                typingHand: typingHand, typingCombo: typingCombo, typingStrokeCount: typingStrokeCount
+            )
+        } else {
+            CatRenderer.drawCat(
+                in: ctx, cx: cx, cy: cy, scale: scale,
+                skin: skin, state: state, st: stateTime, gt: globalTime,
+                facingX: facingX, rollAngle: rollAngle,
+                showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
+                typingHand: typingHand, typingCombo: typingCombo
+            )
+        }
+    }
+
+    // MARK: - Menu Bar UI (Bilingual CN/EN)
+
+    private func setupStatusBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        updateStatusIcon()
+        rebuildMenu()
+    }
+
+    private func updateStatusIcon() {
+        statusItem.button?.image = CatRenderer.createMenuBarIcon(skin: skin, customFrame: customSkin?.fallback?.frames.first)
+        statusItem.button?.toolTip = T("桌面小猫光标（右键或点击打开菜单）", "Cat Cursor (Click for menu)")
+    }
+
+    private func rebuildMenu() {
+        discoveredSkins = CustomSkinPack.discover(in: skinsDirURL())
+        let menu = NSMenu()
+
+        let miBlack = makeItem(T("黑猫", "Black Cat"), checked: customSkin == nil && skin == .black) { [weak self] in self?.setBuiltInSkin(.black) }
+        let miOrange = makeItem(T("橘猫", "Orange Cat"), checked: customSkin == nil && skin == .orange) { [weak self] in self?.setBuiltInSkin(.orange) }
+        menu.addItem(miBlack)
+        menu.addItem(miOrange)
+
+        // Custom Skins Submenu
+        let customRoot = NSMenuItem(title: T("自定义皮肤 (GIF / PNG / ZIP)", "Custom Skins (GIF / PNG / ZIP)"), action: nil, keyEquivalent: "")
+        let customSub = NSMenu()
+        if discoveredSkins.isEmpty {
+            let empty = NSMenuItem(title: T("(暂无自定义皮肤 — 将 .zip / GIF / PNG 放入 skins 目录)", "(No custom skins yet — drop .zip / GIF / PNG in skins)"), action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            customSub.addItem(empty)
+        } else {
+            for entry in discoveredSkins {
+                let tag = entry.isFolder ? T(" [皮肤包]", " [Pack]") : (entry.isZip ? " [ZIP]" : "")
+                let active = customSkin != nil && customSkin!.name.caseInsensitiveCompare(entry.name) == .orderedSame
+                customSub.addItem(makeItem(entry.name + tag, checked: active) { [weak self] in
+                    self?.selectCustomSkin(entry, silent: false)
+                })
+            }
+        }
+        customSub.addItem(.separator())
+        customSub.addItem(makeItem(T("导入皮肤 (.zip / GIF / PNG)...", "Import Skin (.zip / GIF / PNG)...")) { [weak self] in self?.importSkinDialog() })
+        customSub.addItem(makeItem(T("打开皮肤目录...", "Open Skins Folder...")) { [weak self] in self?.openSkinsFolder() })
+        customSub.addItem(makeItem(T("刷新皮肤列表", "Reload Skins")) { [weak self] in self?.rebuildMenu() })
+        customRoot.submenu = customSub
+        menu.addItem(customRoot)
+
+        menu.addItem(.separator())
+
+        // Follow Feel
+        let followRoot = NSMenuItem(title: T("跟随手感", "Follow Feel"), action: nil, keyEquivalent: "")
+        let followSub = NSMenu()
+        followSub.addItem(makeItem(T("零延迟紧跟 (Instant)", "Instant Lock (0-Lag)"), checked: followMode == .instantLock) { [weak self] in self?.setFollowMode(.instantLock) })
+        followSub.addItem(makeItem(T("顺滑快跟 (Snappy)", "Snappy Follow"), checked: followMode == .snappy) { [weak self] in self?.setFollowMode(.snappy) })
+        followSub.addItem(makeItem(T("小跑追逐 (Chase)", "Playful Chase"), checked: followMode == .chase) { [weak self] in self?.setFollowMode(.chase) })
+        followRoot.submenu = followSub
+        menu.addItem(followRoot)
+
+        // Size
+        let sizeRoot = NSMenuItem(title: T("小猫大小", "Size"), action: nil, keyEquivalent: "")
+        let sizeSub = NSMenu()
+        sizeSub.addItem(makeItem(T("迷你 (62%)", "Compact (62%)"), checked: abs(scale - 0.62) < 0.01) { [weak self] in self?.setScale(0.62) })
+        sizeSub.addItem(makeItem(T("小号 (78%)", "Small (78%)"), checked: abs(scale - 0.78) < 0.01) { [weak self] in self?.setScale(0.78) })
+        sizeSub.addItem(makeItem(T("中号 (100%)", "Medium (100%)"), checked: abs(scale - 1.0) < 0.01) { [weak self] in self?.setScale(1.0) })
+        sizeSub.addItem(makeItem(T("大号 (125%)", "Large (125%)"), checked: abs(scale - 1.25) < 0.01) { [weak self] in self?.setScale(1.25) })
+        sizeRoot.submenu = sizeSub
+        menu.addItem(sizeRoot)
+
+        // Trigger Pose
+        let poseRoot = NSMenuItem(title: T("预览动作", "Trigger Pose"), action: nil, keyEquivalent: "")
+        let poseSub = NSMenu()
+        poseSub.addItem(makeItem(T("喵叫！(Meow)", "Meow!")) { [weak self] in
+            guard let self = self else { return }
+            self.triggerState(.meow, duration: 1.25); self.meowBubbleTimer = 1.25
+            if self.soundEnabled { CatSound.shared.playMeow(volumeScalar: self.lastVolumeScalar, customWavURL: self.customSkin?.customMeowWavURL) }
+        })
+        poseSub.addItem(makeItem(T("轻晃呼噜 (Purr)", "Purr & Turn")) { [weak self] in
+            self?.triggerState(.purr, duration: 1.6)
+            if self?.soundEnabled == true { CatSound.shared.playPurr() }
+        })
+        poseSub.addItem(makeItem(T("猛晃晕倒 (Dizzy)", "Spin & Fall")) { [weak self] in self?.triggerState(.spinAndFall, duration: 2.2) })
+        poseSub.addItem(makeItem(T("滚轮翻滚 (Roll)", "Roll")) { [weak self] in self?.rollVel = 520; self?.triggerState(.roll, duration: 1.3) })
+        poseSub.addItem(makeItem(T("伸懒腰 (Stretch)", "Stretch")) { [weak self] in self?.triggerState(.stretch, duration: 1.6) })
+        poseSub.addItem(makeItem(T("打字拍爪 (Bongo)", "Typing (Bongo)")) { [weak self] in
+            guard let self = self else { return }
+            self.typingStrokeCount += 1; self.typingHand = (self.typingHand + 1) % 2; self.typingCombo = 10
+            self.triggerState(.typing, duration: 1.2)
+        })
+        poseSub.addItem(makeItem(T("睡觉 (Sleep)", "Sleep")) { [weak self] in self?.idleSeconds = 20; self?.triggerState(.sleep, duration: 0) })
+        poseRoot.submenu = poseSub
+        menu.addItem(poseRoot)
+
+        menu.addItem(makeItem(T("打字联动拍爪", "Keyboard Bongo Paws"), checked: keyboardEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.keyboardEnabled.toggle(); self.saveSettings(); self.rebuildMenu()
+        })
+        menu.addItem(makeItem(T("喵叫与呼噜音效", "Meow & Purr Sound"), checked: soundEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.soundEnabled.toggle(); self.saveSettings(); self.rebuildMenu()
+        })
+
+        menu.addItem(.separator())
+
+        let trusted = AXIsProcessTrusted()
+        let permTitle = trusted
+            ? T("辅助功能权限：已开启 ✓", "Accessibility: Granted ✓")
+            : T("开启全局点击/打字监听权限...", "Enable Click & Typing Permission...")
+        menu.addItem(makeItem(permTitle) { [weak self] in self?.openAccessibilitySettings() })
+
+        menu.addItem(makeItem(T("暂停 / 隐藏小猫", "Pause / Hide Cat"), checked: paused) { [weak self] in
+            guard let self = self else { return }
+            self.paused.toggle()
+            if self.paused { self.panel.orderOut(nil) } else { self.panel.orderFrontRegardless() }
+            self.rebuildMenu()
+        })
+
+        // Language
+        let langRoot = NSMenuItem(title: T("语言 / Language", "Language / 语言"), action: nil, keyEquivalent: "")
+        let langSub = NSMenu()
+        langSub.addItem(makeItem("简体中文", checked: isChinese) { [weak self] in self?.setLanguage(chinese: true) })
+        langSub.addItem(makeItem("English", checked: !isChinese) { [weak self] in self?.setLanguage(chinese: false) })
+        langRoot.submenu = langSub
+        menu.addItem(langRoot)
+
+        // Update check
+        let updateTitle: String
+        if let rel = availableRelease {
+            updateTitle = T("发现新版本 \(rel.tagName) — 前往下载", "Update Available (\(rel.tagName))...")
+        } else {
+            updateTitle = T("检查更新 (v\(AppVersion.current))...", "Check for Updates (v\(AppVersion.current))...")
+        }
+        menu.addItem(makeItem(updateTitle) { [weak self] in self?.checkForUpdates(silent: false) })
+
+        menu.addItem(.separator())
+        menu.addItem(makeItem(T("退出", "Exit")) { NSApplication.shared.terminate(nil) })
+
+        statusItem.menu = menu
+    }
+
+    private func makeItem(_ title: String, checked: Bool = false, action: @escaping () -> Void) -> NSMenuItem {
+        let box = MenuActionBox(action)
+        let item = NSMenuItem(title: title, action: #selector(MenuActionBox.invoke), keyEquivalent: "")
+        item.target = box
+        item.representedObject = box
+        item.state = checked ? .on : .off
+        return item
+    }
+
+    // MARK: - Actions & Settings
+
+    private func setBuiltInSkin(_ s: CatSkin) {
+        customSkin = nil
+        savedCustomSkinName = nil
+        skin = s
+        saveSettings()
+        updateStatusIcon()
+        rebuildMenu()
+    }
+
+    private func selectCustomSkin(_ entry: CustomSkinEntry, silent: Bool) {
+        guard let loaded = CustomSkinPack.load(entry: entry) else { return }
+        customSkin = loaded
+        savedCustomSkinName = loaded.name
+        updateStatusIcon()
+        rebuildMenu()
+        if !silent {
+            saveSettings()
+            triggerState(.meow, duration: 0.9)
+            meowBubbleTimer = 0.9
+            if soundEnabled { CatSound.shared.playMeow(volumeScalar: lastVolumeScalar, customWavURL: loaded.customMeowWavURL) }
+        }
+    }
+
+    private func setFollowMode(_ m: FollowMode) {
+        followMode = m
+        saveSettings()
+        rebuildMenu()
+    }
+
+    private func setScale(_ sc: CGFloat) {
+        scale = sc
+        saveSettings()
+        rebuildMenu()
+    }
+
+    private func setLanguage(chinese: Bool) {
+        isChinese = chinese
+        saveSettings()
+        updateStatusIcon()
+        rebuildMenu()
+    }
+
+    private func skinsDirURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("CatCursor/skins", isDirectory: true)
+    }
+
+    private func ensureSkinsFolderWithReadme() {
+        let dir = skinsDirURL()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let readme = dir.appendingPathComponent("README.md")
+        if !FileManager.default.fileExists(atPath: readme.path) {
+            let bundled = Bundle.main.url(forResource: "README", withExtension: "md")
+            if let bundled = bundled, let data = try? Data(contentsOf: bundled) {
+                try? data.write(to: readme)
+            } else {
+                let fallback = "# CatCursor 自定义皮肤目录\n\n直接把透明底 .gif / .png 或 .zip 皮肤包放到此目录，然后在菜单栏点击「自定义皮肤 → 刷新皮肤列表」即可切换。\n"
+                try? fallback.write(to: readme, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    private func openSkinsFolder() {
+        ensureSkinsFolderWithReadme()
+        NSWorkspace.shared.open(skinsDirURL())
+    }
+
+    private func importSkinDialog() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let openPanel = NSOpenPanel()
+        openPanel.title = T("选择皮肤压缩包或图片", "Choose Skin Pack (.zip) or Image (GIF / PNG)")
+        openPanel.canChooseFiles = true
+        openPanel.canChooseDirectories = false
+        openPanel.allowsMultipleSelection = false
+        if #available(macOS 11.0, *) {
+            openPanel.allowedContentTypes = [.zip, .gif, .png]
+        } else {
+            openPanel.allowedFileTypes = ["zip", "gif", "png"]
+        }
+        guard openPanel.runModal() == .OK, let src = openPanel.url else { return }
+
+        ensureSkinsFolderWithReadme()
+        let dest = skinsDirURL().appendingPathComponent(src.lastPathComponent)
+        if src.standardizedFileURL != dest.standardizedFileURL {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: src, to: dest)
+        }
+        rebuildMenu()
+        let importedName = dest.deletingPathExtension().lastPathComponent
+        if let entry = discoveredSkins.first(where: { $0.name.caseInsensitiveCompare(importedName) == .orderedSame }) {
+            selectCustomSkin(entry, silent: false)
+        }
+    }
+
+    private func openAccessibilitySettings() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func checkForUpdates(silent: Bool) {
+        if updateCheckRunning { return }
+        updateCheckRunning = true
+        Updater.checkLatest { [weak self] res in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.updateCheckRunning = false
+                if !res.success {
+                    if silent { return }
+                    let alert = NSAlert()
+                    alert.messageText = "CatCursor"
+                    alert.informativeText = res.isNotFound
+                        ? self.T("暂未找到已发布的版本（404）。", "No published GitHub release found yet (404).")
+                        : self.T("检查更新失败：\n\(res.errorMessage ?? "")", "Update check failed:\n\(res.errorMessage ?? "")")
+                    alert.runModal()
+                    return
+                }
+                if !res.hasUpdate {
+                    self.availableRelease = nil
+                    self.rebuildMenu()
+                    if !silent {
+                        let alert = NSAlert()
+                        alert.messageText = "CatCursor"
+                        alert.informativeText = self.T("当前已是最新版本（v\(AppVersion.current)）。", "You are already on the latest version (v\(AppVersion.current)).")
+                        alert.runModal()
+                    }
+                    return
+                }
+                self.availableRelease = res.latest
+                self.rebuildMenu()
+                if silent { return }
+                guard let latest = res.latest else { return }
+                let alert = NSAlert()
+                alert.messageText = self.T("发现新版本 \(latest.tagName)", "New Version Available: \(latest.tagName)")
+                let notes = latest.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                let shortNotes = notes.count > 360 ? String(notes.prefix(360)) + "..." : notes
+                alert.informativeText = self.T(
+                    "当前版本：v\(AppVersion.current)\n\n\(shortNotes)\n\n是否前往下载最新版 macOS 安装包？",
+                    "Current: v\(AppVersion.current)\n\n\(shortNotes)\n\nOpen the macOS download link now?"
+                )
+                alert.addButton(withTitle: self.T("前往下载", "Download"))
+                alert.addButton(withTitle: self.T("稍后再说", "Later"))
+                if alert.runModal() == .alertFirstButtonReturn {
+                    let target = latest.dmgDownloadURL ?? latest.htmlURL
+                    if let url = URL(string: target) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadSettings() {
+        let d = UserDefaults.standard
+        if let lang = d.string(forKey: "lang") { isChinese = (lang != "en") }
+        if d.object(forKey: "sound") != nil { soundEnabled = d.bool(forKey: "sound") }
+        if d.object(forKey: "keyboard") != nil { keyboardEnabled = d.bool(forKey: "keyboard") }
+        let sc = d.double(forKey: "scale")
+        if sc >= 0.5 && sc <= 1.5 { scale = CGFloat(sc) }
+        if let fm = d.string(forKey: "follow"), let parsed = FollowMode(rawValue: fm) { followMode = parsed }
+        if let sk = d.string(forKey: "skin") {
+            if sk == "orange" { skin = .orange; savedCustomSkinName = nil }
+            else if sk == "black" { skin = .black; savedCustomSkinName = nil }
+            else if sk.hasPrefix("custom:") { savedCustomSkinName = String(sk.dropFirst(7)) }
+        }
+    }
+
+    private func saveSettings() {
+        let d = UserDefaults.standard
+        let skinVal = (customSkin != nil) ? ("custom:" + customSkin!.name) : skin.rawValue
+        d.set(skinVal, forKey: "skin")
+        d.set(Double(scale), forKey: "scale")
+        d.set(followMode.rawValue, forKey: "follow")
+        d.set(soundEnabled, forKey: "sound")
+        d.set(keyboardEnabled, forKey: "keyboard")
+        d.set(isChinese ? "zh" : "en", forKey: "lang")
+    }
+}
+
+private final class MenuActionBox: NSObject {
+    let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func invoke() { handler() }
+}

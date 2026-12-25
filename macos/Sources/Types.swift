@@ -1,0 +1,32 @@
+import Foundation
+
+enum CatSkin: String {
+    case black
+    case orange
+}
+
+enum CatState {
+    case idle
+    case walk
+    case run
+    case loading
+    case lieDown
+    case sleep
+    case wakeUp
+    case leftPaw
+    case rightPaw
+    case bothPaws
+    case drag
+    case roll
+    case meow
+    case purr
+    case spinAndFall
+    case stretch
+    case typing
+}
+
+enum FollowMode: String {
+    case instantLock = "InstantLock"
+    case snappy = "Snappy"
+    case chase = "Chase"
+}

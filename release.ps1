@@ -17,18 +17,25 @@ if ($ver -notmatch '^\d+\.\d+\.\d+$') {
 }
 $tag = "v$ver"
 
-# 1. Stamp version into src/AppVersion.cs
-$verFile = Join-Path $PSScriptRoot "src\AppVersion.cs"
-$content = Get-Content $verFile -Raw -Encoding UTF8
+# 1. Stamp version into Windows & macOS AppVersion files
+$winVerFile = Join-Path $PSScriptRoot "src\AppVersion.cs"
+$content = Get-Content $winVerFile -Raw -Encoding UTF8
 $updated = $content -replace 'public const string Current = "[^"]+";', "public const string Current = `"$ver`";"
-Set-Content -Path $verFile -Value $updated -Encoding UTF8 -NoNewline
+Set-Content -Path $winVerFile -Value $updated -Encoding UTF8 -NoNewline
 
-# 2. Local compile verification
+$macVerFile = Join-Path $PSScriptRoot "macos\Sources\AppVersion.swift"
+if (Test-Path $macVerFile) {
+    $mc = Get-Content $macVerFile -Raw -Encoding UTF8
+    $mu = $mc -replace 'static let current = "[^"]+"', "static let current = `"$ver`""
+    Set-Content -Path $macVerFile -Value $mu -Encoding UTF8 -NoNewline
+}
+
+# 2. Local Windows compile verification
 & (Join-Path $PSScriptRoot "build.ps1")
 if ($LASTEXITCODE -ne 0) { throw "Local build failed" }
 
-# 3. Commit version bump + tag + push
-git add "src/AppVersion.cs"
+# 3. Commit version bump + tag + push (triggers GitHub Actions for Windows + macOS)
+git add "src/AppVersion.cs" "macos/Sources/AppVersion.swift"
 $staged = git diff --cached --name-only
 if ($staged) {
     git commit -m "chore(release): bump version to $tag"
