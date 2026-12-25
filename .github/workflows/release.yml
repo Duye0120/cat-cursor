@@ -76,7 +76,7 @@ jobs:
 
   build-macos:
     needs: resolve
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
