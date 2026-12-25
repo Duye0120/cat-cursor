@@ -11,19 +11,19 @@ namespace CatCursorApp
     [DataContract]
     internal class GhReleaseDto
     {
-        [DataMember(Name = "tag_name")] public string TagName;
-        [DataMember(Name = "body")] public string Body;
-        [DataMember(Name = "html_url")] public string HtmlUrl;
-        [DataMember(Name = "assets")] public GhAssetDto[] Assets;
+        [DataMember(Name = "tag_name")] public string TagName { get; set; }
+        [DataMember(Name = "body")] public string Body { get; set; }
+        [DataMember(Name = "html_url")] public string HtmlUrl { get; set; }
+        [DataMember(Name = "assets")] public GhAssetDto[] Assets { get; set; }
     }
 
     [DataContract]
     internal class GhAssetDto
     {
-        [DataMember(Name = "name")] public string Name;
-        [DataMember(Name = "browser_download_url")] public string BrowserDownloadUrl;
-        [DataMember(Name = "url")] public string ApiUrl;
-        [DataMember(Name = "size")] public long Size;
+        [DataMember(Name = "name")] public string Name { get; set; }
+        [DataMember(Name = "browser_download_url")] public string BrowserDownloadUrl { get; set; }
+        [DataMember(Name = "url")] public string ApiUrl { get; set; }
+        [DataMember(Name = "size")] public long Size { get; set; }
     }
 
     internal class ReleaseInfo
