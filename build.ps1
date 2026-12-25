@@ -19,6 +19,7 @@ Get-Process -Name "CatCursor" -ErrorAction SilentlyContinue | Stop-Process -Forc
     /r:System.Windows.Forms.dll `
     /r:System.IO.Compression.dll `
     /r:System.IO.Compression.FileSystem.dll `
+    /r:System.Web.Extensions.dll `
     $srcFiles
 
 if ($LASTEXITCODE -ne 0) {

@@ -1,0 +1,64 @@
+name: Build and Release CatCursor
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v')
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid semantic version tag: $tag (expected vMAJOR.MINOR.PATCH)"
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Stamp AppVersion.cs and build CatCursor.exe
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $path = "src/AppVersion.cs"
+          $content = Get-Content $path -Raw -Encoding UTF8
+          $content = $content -replace 'public const string Current = "[^"]+";', "public const string Current = `"$v`";"
+          Set-Content $path $content -Encoding UTF8 -NoNewline
+          .\build.ps1
+
+      - name: Package portable ZIP bundle
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $stage = "dist/CatCursor-$tag-win64"
+          New-Item -ItemType Directory -Force -Path "$stage/skins" | Out-Null
+          Copy-Item "CatCursor.exe" "$stage/"
+          Copy-Item "playground.html" "$stage/"
+          Copy-Item "skins/README.md" "$stage/skins/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/CatCursor-$tag-win64.zip" -Force
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $zip = "dist/CatCursor-$tag-win64.zip"
+          gh release create $tag CatCursor.exe $zip --title "CatCursor $tag" --generate-notes

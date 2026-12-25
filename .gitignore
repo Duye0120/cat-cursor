@@ -1,6 +1,9 @@
-# Compiled binary & local runtime settings
+# Compiled binary, updater staging & local runtime settings
 CatCursor.exe
+CatCursor.exe.new
+CatCursor.exe.bak
 catcursor.ini
+dist/
 *.pdb
 
 # Local preview / temp captures

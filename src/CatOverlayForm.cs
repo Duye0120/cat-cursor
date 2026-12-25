@@ -104,7 +104,10 @@ namespace CatCursorApp
         private int _lastWinX = int.MinValue, _lastWinY = int.MinValue;
 
         private bool _isChinese = true;
-        private ToolStripMenuItem _miBlack, _miOrange, _miSound, _miKeyboard, _miPause, _miStartup;
+        private string _githubToken = null;
+        private volatile bool _updateCheckRunning = false;
+        private ReleaseInfo _availableRelease = null;
+        private ToolStripMenuItem _miBlack, _miOrange, _miSound, _miKeyboard, _miPause, _miStartup, _miUpdate;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
         private ToolStripMenuItem _miFollowLock, _miFollowSnappy, _miFollowChase;
 
@@ -209,6 +212,9 @@ namespace CatCursorApp
             _tickTimer.Interval = 8;
             _tickTimer.Tick += OnTick;
             _tickTimer.Start();
+
+            // Non-blocking silent update check a few seconds after launch
+            StartDelayedUpdateCheck();
         }
 
         protected override CreateParams CreateParams

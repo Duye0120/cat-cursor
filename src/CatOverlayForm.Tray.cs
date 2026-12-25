@@ -50,6 +50,10 @@ namespace CatCursorApp
                         else if (string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Black; _savedCustomSkinName = null; }
                         else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) { _savedCustomSkinName = v.Substring(7).Trim(); }
                     }
+                    else if (k == "github_token")
+                    {
+                        _githubToken = string.IsNullOrEmpty(v) ? null : v;
+                    }
                 }
             }
             catch { }
@@ -67,6 +71,10 @@ namespace CatCursorApp
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
                     "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
+                if (!string.IsNullOrEmpty(_githubToken))
+                {
+                    content += "github_token=" + _githubToken + "\r\n";
+                }
                 File.WriteAllText(GetSettingsPath(), content, new System.Text.UTF8Encoding(false));
             }
             catch { }
@@ -194,9 +202,191 @@ namespace CatCursorApp
             langMenu.DropDownItems.Add(miEn);
             menu.Items.Add(langMenu);
 
+            _miUpdate = new ToolStripMenuItem(GetUpdateMenuLabel(), null, delegate { CheckForUpdates(false); });
+            menu.Items.Add(_miUpdate);
+
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(T("退出", "Exit"), null, delegate { Close(); });
             return menu;
+        }
+
+        private string GetUpdateMenuLabel()
+        {
+            if (_availableRelease != null && !string.IsNullOrEmpty(_availableRelease.TagName))
+            {
+                return T("发现新版本 " + _availableRelease.TagName + " — 点击更新", "Update Available (" + _availableRelease.TagName + ")...");
+            }
+            return T("检查更新 (v" + AppVersion.Current + ")...", "Check for Updates (v" + AppVersion.Current + ")...");
+        }
+
+        private void StartDelayedUpdateCheck()
+        {
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    System.Threading.Thread.Sleep(6000);
+                    if (!IsDisposed) CheckForUpdates(true);
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void CheckForUpdates(bool silent)
+        {
+            if (_updateCheckRunning)
+            {
+                if (!silent)
+                {
+                    MessageBox.Show(
+                        T("正在检查更新，请稍候...", "Already checking for updates, please wait..."),
+                        "CatCursor",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return;
+            }
+
+            _updateCheckRunning = true;
+            System.Threading.Thread worker = new System.Threading.Thread(delegate()
+            {
+                UpdateCheckResult result = Updater.CheckLatest(_githubToken);
+                _updateCheckRunning = false;
+                if (IsDisposed || !IsHandleCreated) return;
+
+                try
+                {
+                    BeginInvoke((Action)delegate()
+                    {
+                        HandleUpdateCheckResult(result, silent);
+                    });
+                }
+                catch { }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void HandleUpdateCheckResult(UpdateCheckResult result, bool silent)
+        {
+            if (IsDisposed) return;
+
+            if (!result.Success)
+            {
+                if (silent) return;
+                string msg;
+                if (result.IsNotFound)
+                {
+                    msg = T(
+                        "未找到已发布的版本（404）。\r\n\r\n如果仓库尚未发布 Release，或当前为私有仓库，请先发布版本或将仓库设为公开（或在 catcursor.ini 中配置 github_token）。",
+                        "No published GitHub release found (404).\r\n\r\nMake sure a Release is published and the repo is public (or set github_token in catcursor.ini).");
+                }
+                else
+                {
+                    msg = T("检查更新失败：\r\n", "Failed to check for updates:\r\n") + result.ErrorMessage;
+                }
+                MessageBox.Show(msg, "CatCursor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!result.HasUpdate)
+            {
+                _availableRelease = null;
+                if (_miUpdate != null) _miUpdate.Text = GetUpdateMenuLabel();
+                if (!silent)
+                {
+                    MessageBox.Show(
+                        T("当前已是最新版本（v" + AppVersion.Current + "）。", "You are already on the latest version (v" + AppVersion.Current + ")."),
+                        "CatCursor",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return;
+            }
+
+            _availableRelease = result.Latest;
+            if (_miUpdate != null) _miUpdate.Text = GetUpdateMenuLabel();
+
+            if (silent)
+            {
+                try
+                {
+                    _tray.ShowBalloonTip(
+                        4500,
+                        T("CatCursor 发现新版本 " + result.Latest.TagName, "CatCursor Update Available: " + result.Latest.TagName),
+                        T("右键托盘图标点击「发现新版本」即可一键升级。", "Right-click the tray icon and click Update Available to upgrade."),
+                        ToolTipIcon.Info);
+                }
+                catch { }
+                return;
+            }
+
+            string notes = (result.Latest.Notes ?? "").Trim();
+            if (notes.Length > 360) notes = notes.Substring(0, 360) + "...";
+            string prompt = T(
+                "发现新版本：" + result.Latest.TagName + "（当前 v" + AppVersion.Current + "）\r\n" +
+                (notes.Length > 0 ? ("\r\n更新内容：\r\n" + notes + "\r\n") : "") +
+                "\r\n是否立即下载并自动更新重启？（你的皮肤和配置会完整保留）",
+                "New version available: " + result.Latest.TagName + " (current v" + AppVersion.Current + ")\r\n" +
+                (notes.Length > 0 ? ("\r\nRelease notes:\r\n" + notes + "\r\n") : "") +
+                "\r\nDownload, replace, and restart now? (Your skins and settings are preserved.)");
+
+            DialogResult ans = MessageBox.Show(prompt, "CatCursor", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (ans != DialogResult.Yes) return;
+
+            StartDownloadAndInstall(result.Latest);
+        }
+
+        private void StartDownloadAndInstall(ReleaseInfo release)
+        {
+            if (_updateCheckRunning) return;
+            _updateCheckRunning = true;
+            if (_miUpdate != null) _miUpdate.Text = T("正在下载更新...", "Downloading update...");
+
+            System.Threading.Thread dl = new System.Threading.Thread(delegate()
+            {
+                string err;
+                string staged = Updater.DownloadAndStageExe(release, _githubToken, out err);
+                _updateCheckRunning = false;
+                if (IsDisposed || !IsHandleCreated) return;
+
+                try
+                {
+                    BeginInvoke((Action)delegate()
+                    {
+                        if (string.IsNullOrEmpty(staged))
+                        {
+                            if (_miUpdate != null) _miUpdate.Text = GetUpdateMenuLabel();
+                            MessageBox.Show(
+                                T("下载更新失败：\r\n", "Failed to download update:\r\n") + err,
+                                "CatCursor",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Error);
+                            return;
+                        }
+
+                        try
+                        {
+                            Updater.LaunchSwapAndRestart(staged);
+                            Close();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (_miUpdate != null) _miUpdate.Text = GetUpdateMenuLabel();
+                            MessageBox.Show(
+                                T("启动更新程序失败：\r\n", "Failed to launch updater:\r\n") + ex.Message,
+                                "CatCursor",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Error);
+                        }
+                    });
+                }
+                catch { }
+            });
+            dl.IsBackground = true;
+            dl.Start();
         }
 
         private string GetSkinsDir()
