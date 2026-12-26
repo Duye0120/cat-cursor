@@ -41,8 +41,9 @@ namespace CatCursorApp
                     else if (k == "follow")
                     {
                         if (string.Equals(v, "Snappy", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Snappy;
+                        else if (string.Equals(v, "InstantLock", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.InstantLock;
                         else if (string.Equals(v, "Chase", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Chase;
-                        else _followMode = FollowMode.InstantLock;
+                        else _followMode = FollowMode.YarnChase;
                     }
                     else if (k == "skin")
                     {
@@ -138,15 +139,18 @@ namespace CatCursorApp
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem followMenu = new ToolStripMenuItem(T("跟随手感", "Follow Feel"));
-            _miFollowLock = new ToolStripMenuItem(T("零延迟紧跟 (Instant)", "Instant Lock (0-Lag)"), null, delegate { SetFollowMode(FollowMode.InstantLock); });
-            _miFollowSnappy = new ToolStripMenuItem(T("顺滑快跟 (Snappy)", "Snappy Follow"), null, delegate { SetFollowMode(FollowMode.Snappy); });
-            _miFollowChase = new ToolStripMenuItem(T("小跑追逐 (Chase)", "Playful Chase"), null, delegate { SetFollowMode(FollowMode.Chase); });
-            _miFollowLock.Checked = (_followMode == FollowMode.InstantLock);
+            _miFollowYarn = new ToolStripMenuItem(T("逗毛线球追逐 (Yarn Play)", "Yarn-Ball Play (Default)"), null, delegate { SetFollowMode(FollowMode.YarnChase); });
+            _miFollowSnappy = new ToolStripMenuItem(T("敏捷扑抓 (Snappy)", "Snappy Pounce"), null, delegate { SetFollowMode(FollowMode.Snappy); });
+            _miFollowChase = new ToolStripMenuItem(T("慵懒漫步 (Lazy Stroll)", "Lazy Stroll"), null, delegate { SetFollowMode(FollowMode.Chase); });
+            _miFollowLock = new ToolStripMenuItem(T("零延迟紧跟 (Instant Lock)", "Instant Lock (0-Lag)"), null, delegate { SetFollowMode(FollowMode.InstantLock); });
+            _miFollowYarn.Checked = (_followMode == FollowMode.YarnChase);
             _miFollowSnappy.Checked = (_followMode == FollowMode.Snappy);
             _miFollowChase.Checked = (_followMode == FollowMode.Chase);
-            followMenu.DropDownItems.Add(_miFollowLock);
+            _miFollowLock.Checked = (_followMode == FollowMode.InstantLock);
+            followMenu.DropDownItems.Add(_miFollowYarn);
             followMenu.DropDownItems.Add(_miFollowSnappy);
             followMenu.DropDownItems.Add(_miFollowChase);
+            followMenu.DropDownItems.Add(_miFollowLock);
             menu.Items.Add(followMenu);
 
             ToolStripMenuItem sizeMenu = new ToolStripMenuItem(T("小猫大小", "Size"));
@@ -700,9 +704,10 @@ namespace CatCursorApp
         {
             _followMode = mode;
             _forceRender = true;
-            _miFollowLock.Checked = (mode == FollowMode.InstantLock);
-            _miFollowSnappy.Checked = (mode == FollowMode.Snappy);
-            _miFollowChase.Checked = (mode == FollowMode.Chase);
+            if (_miFollowYarn != null) _miFollowYarn.Checked = (mode == FollowMode.YarnChase);
+            if (_miFollowSnappy != null) _miFollowSnappy.Checked = (mode == FollowMode.Snappy);
+            if (_miFollowChase != null) _miFollowChase.Checked = (mode == FollowMode.Chase);
+            if (_miFollowLock != null) _miFollowLock.Checked = (mode == FollowMode.InstantLock);
             SaveSettings();
         }
 

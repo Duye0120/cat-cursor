@@ -31,7 +31,7 @@ namespace CatCursorApp
         private List<CustomSkinEntry> _discoveredSkins = new List<CustomSkinEntry>();
         private ToolStripMenuItem _miCustomSkinsRoot;
         private CatState _state = CatState.Idle;
-        private FollowMode _followMode = FollowMode.InstantLock;
+        private FollowMode _followMode = FollowMode.YarnChase;
         private float _scale = 0.78f;
         private bool _soundEnabled = true;
         private bool _keyboardEnabled = true;
@@ -41,6 +41,12 @@ namespace CatCursorApp
         private readonly Stopwatch _clock = new Stopwatch();
         private double _lastClockSec = 0.0;
         private float _catX, _catY;
+        private float _catVx = 0f, _catVy = 0f;
+        private float _approachDirX = 0.56f, _approachDirY = 0.83f; // persistent unit vector from cursor -> cat (prevents 0-dist flip jitter)
+        private bool _isChasing = false;
+        private float _lungeAmount = 0f;
+        private float _lungeDirX = 0f, _lungeDirY = 0f;
+        private float _lookTargetX = 0f, _lookTargetY = 0f;
         private float _targetX, _targetY;
         private float _facingX = 1f, _facingY = 0f;
         private float _facingAccumX = 0f;
@@ -51,6 +57,7 @@ namespace CatCursorApp
         private float _anchorOffsetX = 36f;
         private float _anchorOffsetY = 58f;
         private float _mouseSpeedSmooth = 0f;
+        private float _catSpeedSmooth = 0f;
         private float _walkPhase = 0f;
         private float _rollAngle = 0f;
         private float _rollVel = 0f;
@@ -115,7 +122,7 @@ namespace CatCursorApp
         private ToolStripMenuItem _miBlack, _miOrange, _miTuxedo, _miCalico, _miSiamese, _miSmoke;
         private ToolStripMenuItem _miSound, _miKeyboard, _miShowBones, _miPause, _miStartup, _miUpdate;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
-        private ToolStripMenuItem _miFollowLock, _miFollowSnappy, _miFollowChase;
+        private ToolStripMenuItem _miFollowYarn, _miFollowSnappy, _miFollowLock, _miFollowChase;
 
         private string T(string zh, string en) { return _isChinese ? zh : en; }
 
@@ -363,6 +370,23 @@ namespace CatCursorApp
             Interlocked.Increment(ref _pendingVolumeEvent);
         }
 
+        private static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+        private void StartPlayfulBatLunge(float amount)
+        {
+            if (_followMode == FollowMode.InstantLock) return;
+            float dx = _targetX - _catX;
+            float dy = _targetY - _catY;
+            float d = (float)Math.Sqrt(dx * dx + dy * dy);
+            if (d > 6f)
+            {
+                _lungeDirX = dx / d;
+                _lungeDirY = dy / d;
+                _lungeAmount = Math.Min(amount, Math.Max(0f, d - 18f * _scale));
+                _targetYawDeg = (float)(Math.Atan2(dx, dy) * 180.0 / Math.PI);
+            }
+        }
+
         private void TriggerState(CatState next, float duration)
         {
             _state = next;
@@ -412,13 +436,16 @@ namespace CatCursorApp
 
             if (moveDelta > 0.8f)
             {
-                _walkPhase += moveDelta * 0.085f;
+                if (_followMode == FollowMode.InstantLock)
+                {
+                    _walkPhase += moveDelta * 0.085f;
+                }
                 if (_state == CatState.Sleep || _state == CatState.LieDown)
                 {
-                    TriggerState(CatState.WakeUp, 0.65f);
+                    TriggerState(CatState.WakeUp, 0.55f);
                 }
                 _idleSeconds = 0f;
-                // Moving the mouse immediately ends typing IME lift so the cat returns cleanly to bottom-right
+                // Moving the mouse immediately ends typing IME lift
                 if (moveDelta > 4.0f)
                 {
                     _typingLiftTimer = 0f;
@@ -430,49 +457,27 @@ namespace CatCursorApp
                 if (_leftDown) _dragAccumDist += (int)moveDelta;
                 if (Math.Abs(frameDx) > 0.5f)
                 {
-                    // Hysteresis: require >= 8px net horizontal travel to flip facing (zero jitter)
                     if ((frameDx > 0f && _facingAccumX < 0f) || (frameDx < 0f && _facingAccumX > 0f))
                     {
                         _facingAccumX = 0f;
                     }
                     _facingAccumX += frameDx;
-                    if (_facingAccumX >= 8f)
-                    {
-                        _facingX = 1f;
-                        _facingAccumX = 8f;
-                    }
-                    else if (_facingAccumX <= -8f)
-                    {
-                        _facingX = -1f;
-                        _facingAccumX = -8f;
-                    }
+                    if (_facingAccumX >= 8f) { _facingX = 1f; _facingAccumX = 8f; }
+                    else if (_facingAccumX <= -8f) { _facingX = -1f; _facingAccumX = -8f; }
                 }
                 if (moveDelta > 1.5f)
                 {
                     _facingY = Math.Max(-1f, Math.Min(1f, frameDy / moveDelta));
                 }
-                if (moveDelta > 2.2f)
+                if (_followMode == FollowMode.InstantLock && moveDelta > 2.2f)
                 {
-                    // Continuous 360-degree heading: 0=Down/Front(S), +90=Right(E), -90=Left(W), +-180=Up/Back(N)
                     _targetYawDeg = (float)(Math.Atan2(frameDx, frameDy) * 180.0 / Math.PI);
                 }
             }
             else
             {
                 _idleSeconds += dt;
-                // When sitting calmly, gently turn back toward viewer (cute 3/4 front view)
-                if (_idleSeconds > 1.1f && _overrideDuration <= 0f)
-                {
-                    _targetYawDeg = (_facingX >= 0f) ? 20f : -20f;
-                }
             }
-
-            // Smooth shortest-angle yaw interpolation
-            float yawDiff = ((_targetYawDeg - _yawDeg + 540f) % 360f) - 180f;
-            float yawBlend = 1f - (float)Math.Exp(-13.5 * dt);
-            _yawDeg += yawDiff * yawBlend;
-            if (_yawDeg > 180f) _yawDeg -= 360f;
-            if (_yawDeg < -180f) _yawDeg += 360f;
 
             // Shake detection (gentle vs hard)
             long nowTick = Environment.TickCount;
@@ -537,20 +542,23 @@ namespace CatCursorApp
                 TriggerState(CatState.Roll, 0.55f);
             }
 
-            // 4. Process Mouse Clicks (full GIF playback window + immediate re-trigger on rapid clicks)
+            // 4. Process Mouse Clicks -> kitten turns toward cursor ("yarn ball") and lunges playfully to bat it!
             if (Interlocked.Exchange(ref _pendingMiddleClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                StartPlayfulBatLunge(12f * _scale);
                 TriggerState(CatState.BothPaws, 0.72f);
             }
             else if (Interlocked.Exchange(ref _pendingRightClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                StartPlayfulBatLunge(9.5f * _scale);
                 TriggerState(CatState.RightPaw, 0.58f);
             }
             else if (Interlocked.Exchange(ref _pendingLeftClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                StartPlayfulBatLunge(9.5f * _scale);
                 TriggerState(CatState.LeftPaw, 0.55f);
             }
 
@@ -590,89 +598,189 @@ namespace CatCursorApp
                 _forceRender = true;
             }
 
-            // 5. Cat at cursor's bottom-right (so mouse sits cleanly at cat's top-left);
-            //    auto-flip to cursor's bottom-left when no room on right, and perch cleanly above taskbar at bottom.
+            // 5. Living Kitten Yarn-Ball Play Physics vs Instant Lock
             Rectangle workArea = Screen.FromPoint(new Point(cur.x, cur.y)).WorkingArea;
-            float baseOffsetX = 36f * _scale;
-            float belowOffsetY = 58f * _scale;
-            float aboveOffsetY = -36f * _scale;
             float catHalfW = 38f * _scale;
             float catTop = 42f * _scale;
             float catBottom = 36f * _scale;
+            float prevCatX = _catX, prevCatY = _catY;
 
-            if (!_anchorOnLeft && (_targetX + baseOffsetX + catHalfW > workArea.Right))
+            // Decay playful click-bat lunge
+            if (_lungeAmount > 0.05f)
             {
-                _anchorOnLeft = true;
-            }
-            else if (_anchorOnLeft && (_targetX + baseOffsetX + catHalfW + 28f * _scale < workArea.Right))
-            {
-                _anchorOnLeft = false;
-            }
-
-            if (!_anchorAbove && (_targetY + belowOffsetY + catBottom > workArea.Bottom))
-            {
-                _anchorAbove = true;
-            }
-            else if (_anchorAbove && (_targetY + belowOffsetY + catBottom + 28f * _scale < workArea.Bottom))
-            {
-                _anchorAbove = false;
+                _lungeAmount *= (float)Math.Exp(-14.0 * dt);
+                if (_lungeAmount < 0.05f) _lungeAmount = 0f;
             }
 
-            // While typing, hop high enough to clear the full Win11 IME candidate pill even when cursor sits inside it
             float imeLiftOffsetY = -88f * _scale;
             bool liftForIme = (_typingLiftTimer > 0f) && (_targetY + imeLiftOffsetY - catTop >= workArea.Top);
-            float desiredOffsetX = _anchorOnLeft ? -baseOffsetX : baseOffsetX;
-            float desiredOffsetY = liftForIme ? imeLiftOffsetY : (_anchorAbove ? aboveOffsetY : belowOffsetY);
-            float flipBlend = 1f - (float)Math.Exp(-28.0 * dt);
-            _anchorOffsetX += (desiredOffsetX - _anchorOffsetX) * flipBlend;
-            _anchorOffsetY += (desiredOffsetY - _anchorOffsetY) * flipBlend;
-            if (Math.Abs(desiredOffsetX - _anchorOffsetX) < 0.5f) _anchorOffsetX = desiredOffsetX;
-            if (Math.Abs(desiredOffsetY - _anchorOffsetY) < 0.5f) _anchorOffsetY = desiredOffsetY;
-
-            float goalX = _targetX + _anchorOffsetX;
-            float goalY = _targetY + _anchorOffsetY;
-            if (goalX - catHalfW < workArea.Left)
-            {
-                goalX = workArea.Left + catHalfW;
-            }
-            if (goalX + catHalfW > workArea.Right)
-            {
-                goalX = workArea.Right - catHalfW;
-            }
-            if (goalY - catTop < workArea.Top)
-            {
-                goalY = workArea.Top + catTop;
-            }
-            if (goalY + catBottom > workArea.Bottom)
-            {
-                goalY = workArea.Bottom - catBottom;
-            }
-
-            float dx = goalX - _catX;
-            float dy = goalY - _catY;
-            float dist = (float)Math.Sqrt(dx * dx + dy * dy);
 
             if (_followMode == FollowMode.InstantLock)
             {
-                // 0-lag cursor lock: moves on the exact same frame as the mouse
-                _catX = goalX;
-                _catY = goalY;
-            }
-            else if (_state != CatState.Sleep && _state != CatState.LieDown)
-            {
-                float k = (_followMode == FollowMode.Snappy) ? 24.0f : 10.5f;
-                float alpha = 1f - (float)Math.Exp(-k * dt);
-                if (dist < 0.6f)
+                float baseOffsetX = 36f * _scale;
+                float belowOffsetY = 58f * _scale;
+                float aboveOffsetY = -36f * _scale;
+                if (!_anchorOnLeft && (_targetX + baseOffsetX + catHalfW > workArea.Right)) _anchorOnLeft = true;
+                else if (_anchorOnLeft && (_targetX + baseOffsetX + catHalfW + 28f * _scale < workArea.Right)) _anchorOnLeft = false;
+                if (!_anchorAbove && (_targetY + belowOffsetY + catBottom > workArea.Bottom)) _anchorAbove = true;
+                else if (_anchorAbove && (_targetY + belowOffsetY + catBottom + 28f * _scale < workArea.Bottom)) _anchorAbove = false;
+
+                float desiredOffsetX = _anchorOnLeft ? -baseOffsetX : baseOffsetX;
+                float desiredOffsetY = liftForIme ? imeLiftOffsetY : (_anchorAbove ? aboveOffsetY : belowOffsetY);
+                float flipBlend = 1f - (float)Math.Exp(-28.0 * dt);
+                _anchorOffsetX += (desiredOffsetX - _anchorOffsetX) * flipBlend;
+                _anchorOffsetY += (desiredOffsetY - _anchorOffsetY) * flipBlend;
+                _catX = Clamp(_targetX + _anchorOffsetX, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                _catY = Clamp(_targetY + _anchorOffsetY, workArea.Top + catTop, workArea.Bottom - catBottom);
+                _catVx = 0f; _catVy = 0f;
+                if (_idleSeconds > 1.1f && _overrideDuration <= 0f)
                 {
-                    _catX = goalX;
-                    _catY = goalY;
+                    _targetYawDeg = (_facingX >= 0f) ? 20f : -20f;
+                }
+            }
+            else if (liftForIme)
+            {
+                // While typing, hop cleanly above the IME candidate pill so keyboard Bongo Paws stay 100% visible
+                float imeGoalX = Clamp(_targetX + 34f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                float imeGoalY = Clamp(_targetY + imeLiftOffsetY, workArea.Top + catTop, workArea.Bottom - catBottom);
+                float aIme = 1f - (float)Math.Exp(-22.0 * dt);
+                _catX += (imeGoalX - _catX) * aIme;
+                _catY += (imeGoalY - _catY) * aIme;
+                _catVx *= 0.7f; _catVy *= 0.7f;
+                _targetYawDeg = 12f;
+            }
+            else
+            {
+                // === YARN-BALL PLAY PHYSICS (Treat mouse pointer as a yarn ball!) ===
+                float fromMouseX = _catX - _targetX;
+                float fromMouseY = _catY - _targetY;
+                float distToMouse = (float)Math.Sqrt(fromMouseX * fromMouseX + fromMouseY * fromMouseY);
+
+                // Only update approach angle outside inner deadzone (prevents 180-deg flip jitter when cursor pokes cat)
+                if (distToMouse > 16f * _scale)
+                {
+                    _approachDirX = fromMouseX / distToMouse;
+                    _approachDirY = fromMouseY / distToMouse;
+                }
+
+                // Personal play ring around the "yarn ball" cursor (never covers click tip!)
+                float playRadius = (_leftDown && _dragAccumDist > 12) ? (40f * _scale) : (52f * _scale);
+                float startChaseDist = playRadius + 24f * _scale;
+                float stopChaseDist = playRadius + 5f * _scale;
+                float pokeBackDist = playRadius * 0.68f;
+
+                if (distToMouse > startChaseDist) _isChasing = true;
+                else if (distToMouse <= stopChaseDist) _isChasing = false;
+
+                // Can still chase unless fast asleep & mouse hasn't pulled far away
+                bool canMove = (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
+
+                if (canMove && (_isChasing || distToMouse < pokeBackDist))
+                {
+                    // Target point on the play ring right beside the cursor (along cat's natural side!)
+                    float goalX = Clamp(_targetX + _approachDirX * playRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    float goalY = Clamp(_targetY + _approachDirY * playRadius, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    float gx = goalX - _catX;
+                    float gy = goalY - _catY;
+                    float gDist = (float)Math.Sqrt(gx * gx + gy * gy);
+
+                    if (gDist > 1.2f)
+                    {
+                        float maxSpeed, accel, dragRate;
+                        if (_followMode == FollowMode.Snappy)
+                        {
+                            maxSpeed = Math.Min(1850f, 340f + gDist * 7.2f);
+                            accel = 20.0f;
+                            dragRate = 16.0f;
+                        }
+                        else if (_followMode == FollowMode.Chase)
+                        {
+                            // Lazy cozy stroll
+                            maxSpeed = Math.Min(920f, 165f + gDist * 3.0f);
+                            accel = 9.0f;
+                            dragRate = 10.0f;
+                        }
+                        else
+                        {
+                            // Default: YarnChase — lively, bouncy, responsive kitten stalking & sprinting!
+                            maxSpeed = Math.Min(1550f, 250f + gDist * 5.4f);
+                            accel = 15.0f;
+                            dragRate = 13.0f;
+                        }
+
+                        float desiredVx = (gx / gDist) * maxSpeed;
+                        float desiredVy = (gy / gDist) * maxSpeed;
+                        float vBlend = 1f - (float)Math.Exp(-accel * dt);
+                        _catVx += (desiredVx - _catVx) * vBlend;
+                        _catVy += (desiredVy - _catVy) * vBlend;
+                        if (gDist < 12f)
+                        {
+                            float damp = (float)Math.Exp(-dragRate * dt);
+                            _catVx *= damp;
+                            _catVy *= damp;
+                        }
+                    }
                 }
                 else
                 {
-                    _catX += dx * alpha;
-                    _catY += dy * alpha;
+                    // Playful braking skid to a smooth stop right beside the yarn ball!
+                    float brake = (float)Math.Exp(-14.5 * dt);
+                    _catVx *= brake;
+                    _catVy *= brake;
+                    if (_catVx * _catVx + _catVy * _catVy < 16f) { _catVx = 0f; _catVy = 0f; }
+                }
+
+                _catX = Clamp(_catX + _catVx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                _catY = Clamp(_catY + _catVy * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+
+                // Compute kitten heading: face movement while running/walking; face the cursor ("yarn ball") when crouched/stopped!
+                float toMouseX = _targetX - _catX;
+                float toMouseY = _targetY - _catY;
+                float catSpeed = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
+                if (catSpeed > 55f)
+                {
+                    _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                    if (Math.Abs(_catVx) > 25f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+                }
+                else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
+                {
+                    // Stare intently at the yarn ball cursor! (Bias slightly toward front 3/4 so face stays adorable)
+                    float cursorYaw = (float)(Math.Atan2(toMouseX, toMouseY) * 180.0 / Math.PI);
+                    // Keep cursor-watching angle comfortable (-125..+125 deg) so you enjoy watching its eyes track the mouse
+                    if (cursorYaw > 125f) cursorYaw = 125f;
+                    if (cursorYaw < -125f) cursorYaw = -125f;
+                    _targetYawDeg = cursorYaw;
+                    if (Math.Abs(toMouseX) > 10f) _facingX = (toMouseX >= 0f) ? 1f : -1f;
                 }
             }
+
+            // Real physical travel distance -> stride-coupled paws (ZERO foot sliding!)
+            float catStep = (float)Math.Sqrt((_catX - prevCatX) * (_catX - prevCatX) + (_catY - prevCatY) * (_catY - prevCatY));
+            float catInstSpeed = catStep / dt;
+            _catSpeedSmooth += (catInstSpeed - _catSpeedSmooth) * (1f - (float)Math.Exp(-14.0 * dt));
+            if (_followMode != FollowMode.InstantLock && catStep > 0.25f)
+            {
+                _walkPhase += catStep * 0.095f;
+            }
+
+            // Smooth shortest-angle yaw interpolation
+            float yawDiff = ((_targetYawDeg - _yawDeg + 540f) % 360f) - 180f;
+            float yawBlend = 1f - (float)Math.Exp(-13.5 * dt);
+            _yawDeg += yawDiff * yawBlend;
+            if (_yawDeg > 180f) _yawDeg -= 360f;
+            if (_yawDeg < -180f) _yawDeg += 360f;
+
+            // Head & Eye tracking locked onto the "yarn ball" cursor in cat-local perspective!
+            float lookVecX = _targetX - _catX;
+            float lookVecY = _targetY - _catY;
+            float lookD = (float)Math.Sqrt(lookVecX * lookVecX + lookVecY * lookVecY) + 1e-4f;
+            float worldCursorAngle = (float)Math.Atan2(lookVecX, lookVecY);
+            float relAngle = (float)Math.Atan2(Math.Sin(worldCursorAngle - _yawDeg * Math.PI / 180.0), Math.Cos(worldCursorAngle - _yawDeg * Math.PI / 180.0));
+            float desiredLookX = Clamp(relAngle / 1.05f, -1f, 1f);
+            float desiredLookY = Clamp((lookVecY / Math.Max(45f, lookD)) * 0.85f, -1f, 1f);
+            float lookBlend = 1f - (float)Math.Exp(-16.0 * dt);
+            _lookTargetX += (desiredLookX - _lookTargetX) * lookBlend;
+            _lookTargetY += (desiredLookY - _lookTargetY) * lookBlend;
 
             // 6. Roll rotation integration
             if (_state == CatState.Roll)
@@ -681,7 +789,7 @@ namespace CatCursorApp
                 _rollVel *= (float)Math.Pow(0.06, dt);
             }
 
-            // 7. Automatic state transitions driven by real mouse velocity (so 0-lag mode still walks/runs!)
+            // 7. Automatic state transitions (driven by real cat speed in YarnChase, mouse speed in InstantLock!)
             if (_overrideDuration <= 0f)
             {
                 bool systemBusy = false;
@@ -695,7 +803,7 @@ namespace CatCursorApp
                     }
                 }
 
-                float motionMetric = (_followMode == FollowMode.InstantLock) ? _mouseSpeedSmooth : Math.Max(_mouseSpeedSmooth, dist * 4.5f);
+                float motionMetric = (_followMode == FollowMode.InstantLock) ? _mouseSpeedSmooth : _catSpeedSmooth;
 
                 if (systemBusy)
                 {
@@ -705,23 +813,23 @@ namespace CatCursorApp
                 {
                     _state = CatState.Drag;
                 }
-                else if (motionMetric > 520f)
+                else if (motionMetric > 430f)
                 {
                     _state = CatState.Run;
                 }
-                else if (motionMetric > 45f)
+                else if (motionMetric > 28f)
                 {
                     _state = CatState.Walk;
                 }
-                else if (_idleSeconds > 11.5f)
+                else if (_idleSeconds > 12.0f)
                 {
                     _state = CatState.Sleep;
                 }
-                else if (_idleSeconds > 9.8f)
+                else if (_idleSeconds > 10.2f)
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
-                else if (_idleSeconds > 2.6f)
+                else if (_idleSeconds > 2.8f)
                 {
                     _state = CatState.Sit;
                 }
@@ -736,7 +844,7 @@ namespace CatCursorApp
             {
                 Pose3D targetPose = CatRig3D.EvaluateClip(
                     _state, _stateTime, _globalTime, _walkPhase, _rollAngle,
-                    _facingX * 0.45f, _facingY * 0.35f,
+                    _lookTargetX, _lookTargetY,
                     _meowBubbleTimer > 0f, _lastVolumeScalar,
                     _typingHand, _typingCombo);
                 float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall)
@@ -745,10 +853,9 @@ namespace CatCursorApp
                 _blendedPose = Pose3D.Lerp(_blendedPose, targetPose, poseAlpha);
             }
 
-            // Adaptive timer & render throttle:
-            // Active / moving / animating -> 8ms (~120 FPS); calm idle/sleep -> 16ms poll, 12.5 FPS render (~0% CPU)
-            int winX = (int)Math.Round(_catX - CanvasPx * 0.5f);
-            int winY = (int)Math.Round(_catY - CanvasPx * 0.58f);
+            // Adaptive timer & render throttle (apply playful click-bat lunge offset toward the cursor!)
+            int winX = (int)Math.Round(_catX + _lungeDirX * _lungeAmount - CanvasPx * 0.5f);
+            int winY = (int)Math.Round(_catY + _lungeDirY * _lungeAmount - CanvasPx * 0.58f);
             bool moved = (winX != _lastWinX || winY != _lastWinY);
             bool calmState = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown)
                              && _meowBubbleTimer <= 0f

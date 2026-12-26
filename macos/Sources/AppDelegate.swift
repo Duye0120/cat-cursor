@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var customSkin: CustomSkinPack?
     private var discoveredSkins: [CustomSkinEntry] = []
     private var savedCustomSkinName: String?
-    private var followMode: FollowMode = .instantLock
+    private var followMode: FollowMode = .yarnChase
     private var scale: CGFloat = 0.78
     private var soundEnabled: Bool = true
     private var keyboardEnabled: Bool = true
@@ -52,6 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTime: TimeInterval = CACurrentMediaTime()
     private var catX: CGFloat = 0
     private var catY: CGFloat = 0
+    private var catVx: CGFloat = 0
+    private var catVy: CGFloat = 0
+    private var approachDirX: CGFloat = 0.56
+    private var approachDirY: CGFloat = -0.83
+    private var isChasing: Bool = false
+    private var lungeAmount: CGFloat = 0
+    private var lungeDirX: CGFloat = 0
+    private var lungeDirY: CGFloat = 0
+    private var lookTargetX: Float = 0
+    private var lookTargetY: Float = 0
+    private var catSpeedSmooth: CGFloat = 0
     private var targetX: CGFloat = 0
     private var targetY: CGFloat = 0
     private var facingX: CGFloat = 1
@@ -248,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dragAccumDist = 0
             if state != .spinAndFall {
                 idleSeconds = 0
+                startPlayfulBatLunge(9.5 * scale)
                 triggerState(.leftPaw, duration: 0.55)
             }
         case .leftMouseUp:
@@ -256,11 +268,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .rightMouseDown:
             if state != .spinAndFall {
                 idleSeconds = 0
+                startPlayfulBatLunge(9.5 * scale)
                 triggerState(.rightPaw, duration: 0.58)
             }
         case .otherMouseDown:
             if state != .spinAndFall {
                 idleSeconds = 0
+                startPlayfulBatLunge(12.0 * scale)
                 triggerState(.bothPaws, duration: 0.72)
             }
         case .scrollWheel:
@@ -295,6 +309,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         default:
             break
+        }
+    }
+
+    private func startPlayfulBatLunge(_ amount: CGFloat) {
+        guard followMode != .instantLock else { return }
+        let dx = targetX - catX
+        let dy = targetY - catY
+        let d = hypot(dx, dy)
+        if d > 6 {
+            lungeDirX = dx / d
+            lungeDirY = dy / d
+            lungeAmount = min(amount, max(0, d - 18 * scale))
+            targetYawDeg = atan2(dx, -dy) * 180 / .pi
         }
     }
 
@@ -340,9 +367,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseSpeedSmooth += (instantSpeed - mouseSpeedSmooth) * speedBlend
 
         if moveDelta > 0.8 {
-            walkPhase += Float(moveDelta) * 0.085
+            if followMode == .instantLock {
+                walkPhase += Float(moveDelta) * 0.085
+            }
             if state == .sleep || state == .lieDown {
-                triggerState(.wakeUp, duration: 0.65)
+                triggerState(.wakeUp, duration: 0.55)
             }
             idleSeconds = 0
             if moveDelta > 4.0 {
@@ -357,31 +386,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dragAccumDist += moveDelta
         }
 
-        // Horizontal facing with 8px hysteresis + continuous 360-degree 2.5D yaw
         if abs(frameDx) > 0.5 {
             if (frameDx > 0 && facingAccumX < 0) || (frameDx < 0 && facingAccumX > 0) {
                 facingAccumX = 0
             }
             facingAccumX += frameDx
-            if facingAccumX > 8 {
-                facingX = 1
-                facingAccumX = 8
-            } else if facingAccumX < -8 {
-                facingX = -1
-                facingAccumX = -8
-            }
+            if facingAccumX > 8 { facingX = 1; facingAccumX = 8 }
+            else if facingAccumX < -8 { facingX = -1; facingAccumX = -8 }
         }
-        if moveDelta > 2.2 {
-            // Cocoa y is up: moving down (frameDy < 0) -> 0 deg (Front/S), right -> +90, up -> +-180 (Back/N), left -> -90
+        if followMode == .instantLock && moveDelta > 2.2 {
             targetYawDeg = atan2(frameDx, -frameDy) * 180 / .pi
-        } else if idleSeconds > 1.1 && overrideDuration <= 0 {
-            targetYawDeg = (facingX >= 0) ? 20 : -20
         }
-        let yawDiff = (targetYawDeg - yawDeg + 540).truncatingRemainder(dividingBy: 360) - 180
-        let yawBlend = 1 - exp(-13.5 * dt)
-        yawDeg += yawDiff * yawBlend
-        if yawDeg > 180 { yawDeg -= 360 }
-        if yawDeg < -180 { yawDeg += 360 }
 
         // Shake detection (gentle purr vs hard dizzy tumble)
         if abs(dxMove) >= 12 {
@@ -410,62 +425,141 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         targetX = cur.x
         targetY = cur.y
 
-        // 2. Smart positioning (bottom-right of cursor; auto-flip near right edge, Dock, or IME typing)
+        // 2. Living Kitten Yarn-Ball Play Physics vs Instant Lock
         let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cur) }) ?? NSScreen.main
         let work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let baseOffsetX: CGFloat = 36 * scale
-        let belowOffsetY: CGFloat = -58 * scale
-        let aboveOffsetY: CGFloat = 36 * scale
-        let imeLiftOffsetY: CGFloat = 88 * scale
         let catHalfW: CGFloat = 38 * scale
         let catTop: CGFloat = 42 * scale
         let catBottom: CGFloat = 36 * scale
+        let prevCatX = catX, prevCatY = catY
 
-        if !anchorOnLeft && (targetX + baseOffsetX + catHalfW > work.maxX) {
-            anchorOnLeft = true
-        } else if anchorOnLeft && (targetX + baseOffsetX + catHalfW + 28 * scale < work.maxX) {
-            anchorOnLeft = false
+        if lungeAmount > 0.05 {
+            lungeAmount *= exp(-14 * dt)
+            if lungeAmount < 0.05 { lungeAmount = 0 }
         }
 
-        if !anchorAbove && (targetY + belowOffsetY - catBottom < work.minY) {
-            anchorAbove = true
-        } else if anchorAbove && (targetY + belowOffsetY - catBottom - 28 * scale > work.minY) {
-            anchorAbove = false
-        }
-
+        let imeLiftOffsetY: CGFloat = 88 * scale
         let liftForIme = (typingLiftTimer > 0) && (targetY + imeLiftOffsetY + catTop <= work.maxY)
-        let desiredX = anchorOnLeft ? -baseOffsetX : baseOffsetX
-        let desiredY = liftForIme ? imeLiftOffsetY : (anchorAbove ? aboveOffsetY : belowOffsetY)
-        let flipBlend = 1 - exp(-28 * dt)
-        anchorOffsetX += (desiredX - anchorOffsetX) * flipBlend
-        anchorOffsetY += (desiredY - anchorOffsetY) * flipBlend
-        if abs(desiredX - anchorOffsetX) < 0.5 { anchorOffsetX = desiredX }
-        if abs(desiredY - anchorOffsetY) < 0.5 { anchorOffsetY = desiredY }
-
-        var goalX = targetX + anchorOffsetX
-        var goalY = targetY + anchorOffsetY
-        goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, goalX))
-        goalY = max(work.minY + catBottom, min(work.maxY - catTop, goalY))
-
-        let dx = goalX - catX
-        let dy = goalY - catY
-        let dist = hypot(dx, dy)
 
         if followMode == .instantLock {
-            catX = goalX
-            catY = goalY
-        } else if state != .sleep && state != .lieDown {
-            let k: CGFloat = (followMode == .snappy) ? 24 : 10.5
-            let alpha = 1 - exp(-k * dt)
-            if dist < 0.6 {
-                catX = goalX
-                catY = goalY
+            let baseOffsetX: CGFloat = 36 * scale
+            let belowOffsetY: CGFloat = -58 * scale
+            let aboveOffsetY: CGFloat = 36 * scale
+            if !anchorOnLeft && (targetX + baseOffsetX + catHalfW > work.maxX) { anchorOnLeft = true }
+            else if anchorOnLeft && (targetX + baseOffsetX + catHalfW + 28 * scale < work.maxX) { anchorOnLeft = false }
+            if !anchorAbove && (targetY + belowOffsetY - catBottom < work.minY) { anchorAbove = true }
+            else if anchorAbove && (targetY + belowOffsetY - catBottom - 28 * scale > work.minY) { anchorAbove = false }
+
+            let desiredX = anchorOnLeft ? -baseOffsetX : baseOffsetX
+            let desiredY = liftForIme ? imeLiftOffsetY : (anchorAbove ? aboveOffsetY : belowOffsetY)
+            let flipBlend = 1 - exp(-28 * dt)
+            anchorOffsetX += (desiredX - anchorOffsetX) * flipBlend
+            anchorOffsetY += (desiredY - anchorOffsetY) * flipBlend
+            catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + anchorOffsetX))
+            catY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + anchorOffsetY))
+            catVx = 0; catVy = 0
+            if idleSeconds > 1.1 && overrideDuration <= 0 {
+                targetYawDeg = (facingX >= 0) ? 20 : -20
+            }
+        } else if liftForIme {
+            let imeGoalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + 34 * scale))
+            let imeGoalY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + imeLiftOffsetY))
+            let aIme = 1 - exp(-22 * dt)
+            catX += (imeGoalX - catX) * aIme
+            catY += (imeGoalY - catY) * aIme
+            catVx *= 0.7; catVy *= 0.7
+            targetYawDeg = 12
+        } else {
+            // === YARN-BALL PLAY PHYSICS (Treat mouse pointer as a yarn ball!) ===
+            let fromMouseX = catX - targetX
+            let fromMouseY = catY - targetY
+            let distToMouse = hypot(fromMouseX, fromMouseY)
+
+            if distToMouse > 16 * scale {
+                approachDirX = fromMouseX / distToMouse
+                approachDirY = fromMouseY / distToMouse
+            }
+
+            let playRadius: CGFloat = (leftDown && dragAccumDist > 12) ? (40 * scale) : (52 * scale)
+            let startChaseDist = playRadius + 24 * scale
+            let stopChaseDist = playRadius + 5 * scale
+            let pokeBackDist = playRadius * 0.68
+
+            if distToMouse > startChaseDist { isChasing = true }
+            else if distToMouse <= stopChaseDist { isChasing = false }
+
+            let canMove = (state != .spinAndFall) && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
+
+            if canMove && (isChasing || distToMouse < pokeBackDist) {
+                let goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + approachDirX * playRadius))
+                let goalY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + approachDirY * playRadius))
+                let gx = goalX - catX
+                let gy = goalY - catY
+                let gDist = hypot(gx, gy)
+
+                if gDist > 1.2 {
+                    let maxSpeed: CGFloat, accel: CGFloat, dragRate: CGFloat
+                    if followMode == .snappy {
+                        maxSpeed = min(1850, 340 + gDist * 7.2); accel = 20; dragRate = 16
+                    } else if followMode == .chase {
+                        maxSpeed = min(920, 165 + gDist * 3.0); accel = 9; dragRate = 10
+                    } else {
+                        maxSpeed = min(1550, 250 + gDist * 5.4); accel = 15; dragRate = 13
+                    }
+                    let vBlend = 1 - exp(-accel * dt)
+                    catVx += ((gx / gDist) * maxSpeed - catVx) * vBlend
+                    catVy += ((gy / gDist) * maxSpeed - catVy) * vBlend
+                    if gDist < 12 {
+                        let damp = exp(-dragRate * dt)
+                        catVx *= damp; catVy *= damp
+                    }
+                }
             } else {
-                catX += dx * alpha
-                catY += dy * alpha
+                let brake = exp(-14.5 * dt)
+                catVx *= brake; catVy *= brake
+                if catVx * catVx + catVy * catVy < 16 { catVx = 0; catVy = 0 }
+            }
+
+            catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
+            catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
+
+            let toMouseX = targetX - catX
+            let toMouseY = targetY - catY
+            let catSpeed = hypot(catVx, catVy)
+            if catSpeed > 55 {
+                targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
+                if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
+            } else if distToMouse > 12 && state != .sleep && state != .lieDown {
+                var cursorYaw = atan2(toMouseX, -toMouseY) * 180 / .pi
+                cursorYaw = max(-125, min(125, cursorYaw))
+                targetYawDeg = cursorYaw
+                if abs(toMouseX) > 10 { facingX = (toMouseX >= 0) ? 1 : -1 }
             }
         }
+
+        let catStep = hypot(catX - prevCatX, catY - prevCatY)
+        catSpeedSmooth += (catStep / dt - catSpeedSmooth) * (1 - exp(-14 * dt))
+        if followMode != .instantLock && catStep > 0.25 {
+            walkPhase += Float(catStep) * 0.095
+        }
+
+        let yawDiff = (targetYawDeg - yawDeg + 540).truncatingRemainder(dividingBy: 360) - 180
+        yawDeg += yawDiff * (1 - exp(-13.5 * dt))
+        if yawDeg > 180 { yawDeg -= 360 }
+        if yawDeg < -180 { yawDeg += 360 }
+
+        // Head & Eye tracking locked onto the "yarn ball" cursor
+        let lookVecX = Float(targetX - catX)
+        let lookVecY = Float(-(targetY - catY)) // screen-down positive
+        let lookD = hypotf(lookVecX, lookVecY) + 1e-4
+        let worldAngle = atan2f(lookVecX, lookVecY)
+        let yawRad = Float(yawDeg) * .pi / 180
+        let relAngle = atan2f(sinf(worldAngle - yawRad), cosf(worldAngle - yawRad))
+        let desiredLookX = max(-1, min(1, relAngle / 1.05))
+        let desiredLookY = max(-1, min(1, (lookVecY / max(45, lookD)) * 0.85))
+        let lookBlend = 1 - expf(-16 * Float(dt))
+        lookTargetX += (desiredLookX - lookTargetX) * lookBlend
+        lookTargetY += (desiredLookY - lookTargetY) * lookBlend
 
         // 3. Roll decay
         if state == .roll {
@@ -475,18 +569,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 4. Automatic state transitions
         if overrideDuration <= 0 {
-            let motion = (followMode == .instantLock) ? mouseSpeedSmooth : max(mouseSpeedSmooth, dist * 4.5)
+            let motion = (followMode == .instantLock) ? mouseSpeedSmooth : catSpeedSmooth
             if leftDown && dragAccumDist > 12 {
                 state = .drag
-            } else if motion > 520 {
+            } else if motion > 430 {
                 state = .run
-            } else if motion > 45 {
+            } else if motion > 28 {
                 state = .walk
-            } else if idleSeconds > 11.5 {
+            } else if idleSeconds > 12.0 {
                 state = .sleep
-            } else if idleSeconds > 9.8 {
+            } else if idleSeconds > 10.2 {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
-            } else if idleSeconds > 2.6 {
+            } else if idleSeconds > 2.8 {
                 state = .sit
             } else {
                 state = .idle
@@ -500,8 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 globalTime: Float(globalTime),
                 walkPhase: walkPhase,
                 rollAngleDeg: Float(rollAngle),
-                lookX: Float(facingX) * 0.45,
-                lookY: 0,
+                lookX: lookTargetX,
+                lookY: lookTargetY,
                 showMeowBubble: meowBubbleTimer > 0,
                 volumeScalar: lastVolumeScalar,
                 typingHand: typingHand,
@@ -512,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             blendedPose = Pose3D.lerp(blendedPose, targetPose, poseAlpha)
         }
 
-        let origin = NSPoint(x: round(catX - canvasPx * 0.5), y: round(catY - canvasPx * 0.42))
+        let origin = NSPoint(x: round(catX + lungeDirX * lungeAmount - canvasPx * 0.5), y: round(catY + lungeDirY * lungeAmount - canvasPx * 0.42))
         if panel.frame.origin != origin {
             panel.setFrameOrigin(origin)
         }
@@ -595,9 +689,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Follow Feel
         let followRoot = NSMenuItem(title: T("跟随手感", "Follow Feel"), action: nil, keyEquivalent: "")
         let followSub = NSMenu()
-        followSub.addItem(makeItem(T("零延迟紧跟 (Instant)", "Instant Lock (0-Lag)"), checked: followMode == .instantLock) { [weak self] in self?.setFollowMode(.instantLock) })
-        followSub.addItem(makeItem(T("顺滑快跟 (Snappy)", "Snappy Follow"), checked: followMode == .snappy) { [weak self] in self?.setFollowMode(.snappy) })
-        followSub.addItem(makeItem(T("小跑追逐 (Chase)", "Playful Chase"), checked: followMode == .chase) { [weak self] in self?.setFollowMode(.chase) })
+        followSub.addItem(makeItem(T("逗毛线球追逐 (Yarn Play)", "Yarn-Ball Play (Default)"), checked: followMode == .yarnChase) { [weak self] in self?.setFollowMode(.yarnChase) })
+        followSub.addItem(makeItem(T("敏捷扑抓 (Snappy)", "Snappy Pounce"), checked: followMode == .snappy) { [weak self] in self?.setFollowMode(.snappy) })
+        followSub.addItem(makeItem(T("慵懒漫步 (Lazy Stroll)", "Lazy Stroll"), checked: followMode == .chase) { [weak self] in self?.setFollowMode(.chase) })
+        followSub.addItem(makeItem(T("零延迟紧跟 (Instant Lock)", "Instant Lock (0-Lag)"), checked: followMode == .instantLock) { [weak self] in self?.setFollowMode(.instantLock) })
         followRoot.submenu = followSub
         menu.addItem(followRoot)
 

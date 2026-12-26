@@ -36,8 +36,9 @@ namespace CatCursorApp
 
     public enum FollowMode
     {
-        InstantLock = 0,
+        YarnChase = 0,
         Snappy = 1,
-        Chase = 2
+        InstantLock = 2,
+        Chase = 3
     }
 }

@@ -31,7 +31,8 @@ enum CatState {
 }
 
 enum FollowMode: String {
-    case instantLock = "InstantLock"
+    case yarnChase = "YarnChase"
     case snappy = "Snappy"
+    case instantLock = "InstantLock"
     case chase = "Chase"
 }
