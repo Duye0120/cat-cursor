@@ -7,6 +7,7 @@ enum CatSkin: String, CaseIterable {
     case calico
     case siamese
     case smoke
+    case darkTabby
 }
 
 enum CatState {
@@ -28,6 +29,7 @@ enum CatState {
     case spinAndFall
     case stretch
     case typing
+    case tired
 }
 
 enum FollowMode: String {

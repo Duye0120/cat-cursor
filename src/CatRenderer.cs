@@ -69,21 +69,27 @@ namespace CatCursorApp
                 sg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 sg.Clear(Color.FromArgb(255, 238, 238, 236));
 
-                // Row 0: All 6 sculpted 3D cat coats!
+                // Row 0: Bespoke real-life Siamese & Chonky Dark Tabby showcase (front + side + sleep) + other coats!
                 CatSkin[] coats = new CatSkin[]
                 {
-                    CatSkin.Black, CatSkin.Orange, CatSkin.Tuxedo,
-                    CatSkin.Calico, CatSkin.Siamese, CatSkin.Smoke
+                    CatSkin.Siamese, CatSkin.Siamese, CatSkin.DarkTabby,
+                    CatSkin.DarkTabby, CatSkin.Black, CatSkin.Orange
                 };
+                CatState[] cStates = new CatState[]
+                {
+                    CatState.Sit, CatState.Walk, CatState.Sit,
+                    CatState.Walk, CatState.Sit, CatState.Walk
+                };
+                float[] cYaws = new float[] { -18f, 68f, -18f, 52f, 18f, 35f };
                 string[] coatNames = new string[]
                 {
-                    "Midnight (Black)", "Marmalade (Orange)", "Tuxedo",
-                    "Calico", "Siamese", "Smoke Tabby"
+                    "Siamese (Sit)", "Siamese (Side)", "Dark Tabby (Sit)",
+                    "Dark Tabby (Side)", "Midnight (Black)", "Marmalade (Orange)"
                 };
                 for (int c = 0; c < 6; c++)
                 {
-                    Pose3D pose = CatRig3D.EvaluateClip(c % 2 == 0 ? CatState.Walk : CatState.Sit, 0.35f, 0.4f, 1.2f, 0f, 0.1f, 0f, false, 0.5f, 0, 0);
-                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.54f, 1.05f, coats[c], pose, c % 2 == 0 ? 35f : -22f, false);
+                    Pose3D pose = CatRig3D.EvaluateClip(cStates[c], 0.35f, 0.4f, 1.2f, 0f, 0.1f, 0f, false, 0.5f, 0, 0);
+                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.54f, 1.05f, coats[c], pose, cYaws[c], false);
                     sg.DrawImageUnscaled(cellBmp, c * cellW, 0);
                     sg.DrawString(coatNames[c], labelFont, labelBrush, new RectangleF(c * cellW, cellW - 8, cellW, 24), sf);
                 }
@@ -197,7 +203,26 @@ namespace CatCursorApp
                 }
             }
 
-            if (state == CatState.Sleep)
+            if (state == CatState.Tired)
+            {
+                float dropPhase = (gt * 0.95f) % 1f;
+                int a = (int)(230 * (float)Math.Sin(dropPhase * Math.PI));
+                if (a > 12)
+                {
+                    float dx = cx + 22f * s;
+                    float dy = cy - 30f * s + dropPhase * 12f * s;
+                    float dr = 4.2f * s;
+                    using (GraphicsPath gp = new GraphicsPath())
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(a, 118, 198, 250)))
+                    {
+                        gp.AddBezier(dx, dy - dr * 1.35f, dx - dr * 1.1f, dy + dr * 0.25f, dx - dr * 0.85f, dy + dr * 1.15f, dx, dy + dr * 1.15f);
+                        gp.AddBezier(dx, dy + dr * 1.15f, dx + dr * 0.85f, dy + dr * 1.15f, dx + dr * 1.1f, dy + dr * 0.25f, dx, dy - dr * 1.35f);
+                        gp.CloseFigure();
+                        g.FillPath(br, gp);
+                    }
+                }
+            }
+            else if (state == CatState.Sleep)
             {
                 for (int i = 0; i < 3; i++)
                 {
@@ -255,28 +280,78 @@ namespace CatCursorApp
             }
         }
 
-        // Quick frame-time benchmark for CI/QA
+        // Real p50/p95/p99 frame-time benchmark comparing Hardware D3D11 GPU vs CPU fallback
         public static string RunBenchmark(int frames)
         {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+
             using (Bitmap bmp = new Bitmap(220, 220, PixelFormat.Format32bppPArgb))
             using (Graphics g = Graphics.FromImage(bmp))
+            using (GpuSdfRenderer gpu = new GpuSdfRenderer(220, 220))
             {
-                // Warmup JIT
-                Pose3D p = CatRig3D.EvaluateClip(CatState.Walk, 0.3f, 0.3f, 1.5f, 0f, 0f, 0f, false, 0.5f, 0, 0);
-                CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, CatSkin.Orange, p, 35f, false);
+                sb.AppendLine("GPU D3D11 Available: " + gpu.IsAvailable + (gpu.IsAvailable ? "" : (" (" + gpu.InitError + ")")));
 
-                Stopwatch sw = Stopwatch.StartNew();
+                if (gpu.IsAvailable)
+                {
+                    BitmapData bd = bmp.LockBits(new Rectangle(0, 0, 220, 220), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        // Warmup GPU pipeline
+                        Pose3D wp = CatRig3D.EvaluateClip(CatState.Walk, 0.3f, 0.3f, 1.5f, 0f, 0f, 0f, false, 0.5f, 0, 0);
+                        gpu.RenderToBuffer(bd.Scan0, bd.Stride, g, 110f, 128f, 0.78f, CatSkin.Siamese, wp, 22f, false);
+
+                        double[] times = new double[frames];
+                        Stopwatch sw = new Stopwatch();
+                        for (int i = 0; i < frames; i++)
+                        {
+                            Pose3D pose = CatRig3D.EvaluateClip(CatState.Walk, (i * 0.02f) % 2.2f, i * 0.02f, i * 0.3f, 0f, 0.3f, -0.2f, false, 0.5f, 0, 0);
+                            sw.Restart();
+                            gpu.RenderToBuffer(bd.Scan0, bd.Stride, g, 110f, 128f, 0.78f, (CatSkin)(i % 6), pose, (i * 12f) % 360f - 180f, false);
+                            sw.Stop();
+                            times[i] = sw.Elapsed.TotalMilliseconds;
+                        }
+                        Array.Sort(times);
+                        double avg = 0;
+                        for (int i = 0; i < frames; i++) avg += times[i];
+                        avg /= Math.Max(1, frames);
+                        sb.AppendLine(string.Format(ci, "GPU D3D11 ({0} frames): avg={1:0.00} ms | p50={2:0.00} ms | p95={3:0.00} ms | p99={4:0.00} ms ({5:0} max FPS)",
+                            frames, avg, times[frames / 2], times[(int)(frames * 0.95)], times[Math.Min(frames - 1, (int)(frames * 0.99))], 1000.0 / Math.Max(0.01, avg)));
+                    }
+                    finally
+                    {
+                        bmp.UnlockBits(bd);
+                    }
+
+                    // Also export a GPU visual check image alongside bench if requested
+                    Pose3D checkP = CatRig3D.EvaluateClip(CatState.Sit, 0.4f, 0.4f, 0f, 0f, 0.3f, -0.15f, false, 0.5f, 0, 0);
+                    BitmapData bd2 = bmp.LockBits(new Rectangle(0, 0, 220, 220), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+                    try { gpu.RenderToBuffer(bd2.Scan0, bd2.Stride, g, 110f, 128f, 1.0f, CatSkin.Siamese, checkP, 18f, false); }
+                    finally { bmp.UnlockBits(bd2); }
+                    bmp.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "gpu_verify.png"), ImageFormat.Png);
+                }
+
+                // CPU 4-thread fallback benchmark
+                Pose3D cp = CatRig3D.EvaluateClip(CatState.Walk, 0.3f, 0.3f, 1.5f, 0f, 0f, 0f, false, 0.5f, 0, 0);
+                CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, CatSkin.Orange, cp, 35f, false);
+                double[] cpuTimes = new double[frames];
+                Stopwatch csw = new Stopwatch();
                 for (int i = 0; i < frames; i++)
                 {
-                    Pose3D pose = CatRig3D.EvaluateClip(CatState.Purr, (i * 0.02f) % 2.2f, i * 0.02f, i * 0.25f, 0f, 0f, 0f, false, 0.5f, 0, 0);
+                    Pose3D pose = CatRig3D.EvaluateClip(CatState.Walk, (i * 0.02f) % 2.2f, i * 0.02f, i * 0.3f, 0f, 0.3f, -0.2f, false, 0.5f, 0, 0);
+                    csw.Restart();
                     CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, (CatSkin)(i % 6), pose, (i * 12f) % 360f - 180f, false);
+                    csw.Stop();
+                    cpuTimes[i] = csw.Elapsed.TotalMilliseconds;
                 }
-                sw.Stop();
-                double msPerFrame = sw.Elapsed.TotalMilliseconds / Math.Max(1, frames);
-                return string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "Rendered {0} 3D SDF frames in {1:0.1} ms ({2:0.2} ms/frame, {3:0} max FPS)",
-                    frames, sw.Elapsed.TotalMilliseconds, msPerFrame, 1000.0 / Math.Max(0.01, msPerFrame));
+                Array.Sort(cpuTimes);
+                double cavg = 0;
+                for (int i = 0; i < frames; i++) cavg += cpuTimes[i];
+                cavg /= Math.Max(1, frames);
+                sb.AppendLine(string.Format(ci, "CPU Fallback ({0} frames): avg={1:0.00} ms | p50={2:0.00} ms | p95={3:0.00} ms | p99={4:0.00} ms ({5:0} max FPS)",
+                    frames, cavg, cpuTimes[frames / 2], cpuTimes[(int)(frames * 0.95)], cpuTimes[Math.Min(frames - 1, (int)(frames * 0.99))], 1000.0 / Math.Max(0.01, cavg)));
             }
+            return sb.ToString();
         }
     }
 }

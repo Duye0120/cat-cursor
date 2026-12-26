@@ -98,7 +98,7 @@ namespace CatCursorApp
         public float ShadowAlpha, ShadowScale;
 
         // 3D VFX intensities
-        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxPhase;
+        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxPhase;
 
         public static Pose3D Rest()
         {
@@ -194,6 +194,7 @@ namespace CatCursorApp
             r.FxPurr = L(a.FxPurr, b.FxPurr, t);
             r.FxMeow = L(a.FxMeow, b.FxMeow, t);
             r.FxLoud = L(a.FxLoud, b.FxLoud, t);
+            r.FxSweat = L(a.FxSweat, b.FxSweat, t);
             r.FxPhase = b.FxPhase;
             return r;
         }
@@ -239,15 +240,19 @@ namespace CatCursorApp
                 case CatState.Idle:
                 {
                     float br = (float)Math.Sin(globalTime * 2.5f);
+                    float attn = Math.Min(1f, (float)Math.Sqrt(lookX * lookX + lookY * lookY));
                     p.ChestY += br * 1.1f;
                     p.HeadY += br * 1.3f;
-                    p.HeadPitch = 0.05f * (float)Math.Sin(globalTime * 1.4f);
-                    p.HeadYaw = Clamp(lookX * 0.32f, -0.45f, 0.45f);
-                    p.TailLift = 0.72f + 0.12f * (float)Math.Sin(globalTime * 1.9f);
-                    p.TailSide = 0.18f * (float)Math.Sin(globalTime * 1.5f);
+                    p.HeadYaw = Clamp(lookX * 0.68f, -0.72f, 0.72f);
+                    p.HeadPitch = Clamp(lookY * 0.34f, -0.34f, 0.28f) + 0.04f * (float)Math.Sin(globalTime * 1.4f);
+                    p.HeadRoll = Clamp(-lookX * 0.15f, -0.18f, 0.18f);
+                    p.EarLPitch = 0.16f * attn;
+                    p.EarRPitch = 0.16f * attn;
+                    p.TailLift = 0.76f + 0.12f * (float)Math.Sin(globalTime * 1.9f);
+                    p.TailSide = 0.22f * (float)Math.Sin(globalTime * 1.8f);
                     p.TailCurlUp = 0.85f;
-                    p.TailWave = 0.38f;
-                    p.TailPhase = globalTime * 2.6f;
+                    p.TailWave = 0.38f + 0.18f * attn;
+                    p.TailPhase = globalTime * (2.6f + attn * 1.8f);
                     break;
                 }
 
@@ -315,14 +320,18 @@ namespace CatCursorApp
                 case CatState.Sit:
                 {
                     float br = (float)Math.Sin(globalTime * 2.1f);
+                    float attn = Math.Min(1f, (float)Math.Sqrt(lookX * lookX + lookY * lookY));
                     p.PelvisY = 13.5f;
                     p.PelvisZ = -10f;
                     p.ChestY = 29.5f + br * 0.9f;
                     p.ChestZ = 5.5f;
                     p.HeadY = 50.5f + br * 1.1f;
                     p.HeadZ = 10.5f;
-                    p.HeadYaw = Clamp(lookX * 0.42f, -0.55f, 0.55f);
-                    p.HeadPitch = Clamp(-lookY * 0.22f, -0.22f, 0.25f);
+                    p.HeadYaw = Clamp(lookX * 0.72f, -0.75f, 0.75f);
+                    p.HeadPitch = Clamp(lookY * 0.34f, -0.34f, 0.28f);
+                    p.HeadRoll = Clamp(-lookX * 0.16f, -0.18f, 0.18f);
+                    p.EarLPitch = 0.14f * attn;
+                    p.EarRPitch = 0.14f * attn;
                     p.LegFL = new LegPose(6.2f, 0f, 13.5f, 0f);
                     p.LegFR = new LegPose(-6.2f, 0f, 13.5f, 0f);
                     p.LegBL = new LegPose(10.5f, 0f, -6.5f, 0.85f);
@@ -692,7 +701,8 @@ namespace CatCursorApp
                     p.ChestZ = 7.5f;
                     p.HeadY = 48.5f;
                     p.HeadZ = 14f;
-                    p.HeadPitch = 0.22f;
+                    p.HeadYaw = Clamp(lookX * 0.62f, -0.66f, 0.66f);
+                    p.HeadPitch = Clamp(0.08f + lookY * 0.32f, -0.24f, 0.38f);
                     p.LegBL = new LegPose(10f, 0f, -7f, 0.8f);
                     p.LegBR = new LegPose(-10f, 0f, -7f, 0.8f);
 
@@ -733,6 +743,40 @@ namespace CatCursorApp
                     p.TailLift = 0.95f;
                     p.TailWave = 0.55f;
                     p.TailPhase = globalTime * 8.5f;
+                    break;
+                }
+
+                case CatState.Tired:
+                {
+                    // Flopped-down low-belly sploot panting & catching breath while still lazily eyeing the cursor!
+                    float pant = (float)Math.Sin(globalTime * 8.5f);
+                    p.PelvisY = 12.0f + pant * 0.65f;
+                    p.PelvisZ = -12.0f;
+                    p.ChestY = 15.0f + pant * 1.65f;
+                    p.ChestZ = 9.0f;
+                    p.HeadY = 26.5f + pant * 1.15f;
+                    p.HeadZ = 21.5f;
+                    p.HeadYaw = Clamp(lookX * 0.48f, -0.52f, 0.52f);
+                    p.HeadPitch = Clamp(0.18f + lookY * 0.22f - pant * 0.05f, -0.10f, 0.42f);
+                    p.HeadRoll = 0.08f * (float)Math.Sin(globalTime * 2.1f);
+                    p.EarLPitch = -0.26f;
+                    p.EarRPitch = -0.26f;
+                    p.EarLSplay = 0.26f;
+                    p.EarRSplay = 0.26f;
+                    p.LegFL = new LegPose(8.5f, 0f, 22.0f, 0.15f);
+                    p.LegFR = new LegPose(-8.5f, 0f, 22.0f, 0.15f);
+                    p.LegBL = new LegPose(10.5f, 0f, -10.5f, 0.90f);
+                    p.LegBR = new LegPose(-10.5f, 0f, -10.5f, 0.90f);
+                    p.TailLift = -0.22f;
+                    p.TailSide = 0.65f;
+                    p.TailCurlUp = 0.08f;
+                    p.TailCurlSide = 1.05f;
+                    p.TailWave = 0.14f;
+                    p.TailPhase = globalTime * 2.0f;
+                    p.EyeOpen = 0.44f;
+                    p.MouthOpen = 0.34f + Math.Max(0f, pant) * 0.42f;
+                    p.FxSweat = 1f;
+                    p.ShadowScale = 1.15f;
                     break;
                 }
             }

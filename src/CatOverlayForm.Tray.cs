@@ -31,6 +31,15 @@ namespace CatCursorApp
                     if (k == "lang") _isChinese = !string.Equals(v, "en", StringComparison.OrdinalIgnoreCase);
                     else if (k == "sound") _soundEnabled = (v != "0");
                     else if (k == "keyboard") _keyboardEnabled = (v != "0");
+                    else if (k == "fatigue") _fatigueEnabled = (v != "0");
+                    else if (k == "dual_cat") _dualCatEnabled = (v != "0");
+                    else if (k == "partner_skin")
+                    {
+                        int ps;
+                        if (int.TryParse(v, out ps) && ps >= -1 && ps <= (int)CatSkin.DarkTabby) _partnerSkinOverride = ps;
+                    }
+                    else if (k == "window_perch") _perchEnabled = (v != "0");
+                    else if (k == "autohide_fullscreen") _autoHideFullscreen = (v != "0");
                     else if (k == "scale")
                     {
                         float sc;
@@ -52,6 +61,7 @@ namespace CatCursorApp
                         else if (string.Equals(v, "calico", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Calico; _savedCustomSkinName = null; }
                         else if (string.Equals(v, "siamese", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Siamese; _savedCustomSkinName = null; }
                         else if (string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Smoke; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "darktabby", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.DarkTabby; _savedCustomSkinName = null; }
                         else if (string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Black; _savedCustomSkinName = null; }
                         else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) { _savedCustomSkinName = v.Substring(7).Trim(); }
                     }
@@ -79,6 +89,11 @@ namespace CatCursorApp
                     "follow=" + _followMode.ToString() + "\r\n" +
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
+                    "fatigue=" + (_fatigueEnabled ? "1" : "0") + "\r\n" +
+                    "dual_cat=" + (_dualCatEnabled ? "1" : "0") + "\r\n" +
+                    "partner_skin=" + _partnerSkinOverride.ToString() + "\r\n" +
+                    "window_perch=" + (_perchEnabled ? "1" : "0") + "\r\n" +
+                    "autohide_fullscreen=" + (_autoHideFullscreen ? "1" : "0") + "\r\n" +
                     "bones=" + (_showBones ? "1" : "0") + "\r\n" +
                     "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
                 if (!string.IsNullOrEmpty(_githubToken))
@@ -123,7 +138,8 @@ namespace CatCursorApp
             _miOrange = new ToolStripMenuItem(T("橘猫 (Marmalade)", "Marmalade (Orange)"), null, delegate { SetSkin(CatSkin.Orange); });
             _miTuxedo = new ToolStripMenuItem(T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"), null, delegate { SetSkin(CatSkin.Tuxedo); });
             _miCalico = new ToolStripMenuItem(T("三花猫 (Calico)", "Calico"), null, delegate { SetSkin(CatSkin.Calico); });
-            _miSiamese = new ToolStripMenuItem(T("暹罗猫 (Siamese)", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
+            _miSiamese = new ToolStripMenuItem(T("瘦长暹罗猫 (Siamese)", "Slender Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
+            _miDarkTabby = new ToolStripMenuItem(T("胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"), null, delegate { SetSkin(CatSkin.DarkTabby); });
             _miSmoke = new ToolStripMenuItem(T("银渐层蓝猫 (Smoke)", "Smoke Tabby"), null, delegate { SetSkin(CatSkin.Smoke); });
             UpdateBuiltInSkinChecks();
             menu.Items.Add(_miBlack);
@@ -131,6 +147,7 @@ namespace CatCursorApp
             menu.Items.Add(_miTuxedo);
             menu.Items.Add(_miCalico);
             menu.Items.Add(_miSiamese);
+            menu.Items.Add(_miDarkTabby);
             menu.Items.Add(_miSmoke);
 
             _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (GIF / PNG)", "Custom Skins (GIF / PNG)"));
@@ -182,9 +199,51 @@ namespace CatCursorApp
             testMenu.DropDownItems.Add(new ToolStripSeparator());
             testMenu.DropDownItems.Add(T("坐下 (Sit)", "Sit"), null, delegate { TriggerState(CatState.Sit, 3.0f); });
             testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.8f); });
+            testMenu.DropDownItems.Add(T("累了喘气歇息 (Tired / Panting)", "Tired / Catching Breath"), null, delegate { TriggerState(CatState.Tired, 4.0f); });
+            testMenu.DropDownItems.Add(T("立即去窗口顶边发呆 (Perch Now)", "Perch on Window Edge Now"), null, delegate { StartPerchNow(); });
             testMenu.DropDownItems.Add(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep"), null, delegate { _idleSeconds = 9.9f; TriggerState(CatState.LieDown, 0f); });
             testMenu.DropDownItems.Add(T("起床伸展 (Wake Up)", "Wake Up"), null, delegate { TriggerState(CatState.WakeUp, 0.9f); });
             menu.Items.Add(testMenu);
+
+            _miDualCat = new ToolStripMenuItem(T("双猫同屏陪伴 (暹罗 + 狸花)", "Dual-Cat Companion (Two Cats)"), null, delegate
+            {
+                _dualCatEnabled = !_dualCatEnabled;
+                _miDualCat.Checked = _dualCatEnabled;
+                SyncPartnerVisibility();
+                SaveSettings();
+            });
+            _miDualCat.Checked = _dualCatEnabled;
+            menu.Items.Add(_miDualCat);
+
+            _miPartnerSkinRoot = new ToolStripMenuItem(T("第二只猫花色", "Partner Cat Coat"));
+            RebuildPartnerSkinMenu();
+            menu.Items.Add(_miPartnerSkinRoot);
+
+            _miPerch = new ToolStripMenuItem(T("闲置坐到窗口顶边发呆", "Perch on Window Edge When Idle"), null, delegate
+            {
+                _perchEnabled = !_perchEnabled;
+                if (!_perchEnabled) { _perchPhase = 0; _perchHwnd = IntPtr.Zero; }
+                _miPerch.Checked = _perchEnabled;
+                SaveSettings();
+            });
+            _miPerch.Checked = _perchEnabled;
+            menu.Items.Add(_miPerch);
+
+            _miAutoHideFs = new ToolStripMenuItem(T("全屏游戏/视频自动隐身", "Auto-Hide in Fullscreen"), null, delegate
+            {
+                _autoHideFullscreen = !_autoHideFullscreen;
+                _miAutoHideFs.Checked = _autoHideFullscreen;
+                if (!_autoHideFullscreen && _hiddenForFullscreen)
+                {
+                    _hiddenForFullscreen = false;
+                    Visible = !_paused;
+                    SyncPartnerVisibility();
+                    _forceRender = true;
+                }
+                SaveSettings();
+            });
+            _miAutoHideFs.Checked = _autoHideFullscreen;
+            menu.Items.Add(_miAutoHideFs);
 
             _miKeyboard = new ToolStripMenuItem(T("打字联动拍爪", "Keyboard Bongo Paws"), null, delegate
             {
@@ -203,6 +262,16 @@ namespace CatCursorApp
             });
             _miSound.Checked = _soundEnabled;
             menu.Items.Add(_miSound);
+
+            _miFatigue = new ToolStripMenuItem(T("跑步疲劳歇息 (Stamina)", "Stamina && Rest When Tired"), null, delegate
+            {
+                _fatigueEnabled = !_fatigueEnabled;
+                if (!_fatigueEnabled) { _stamina = 1.0f; _isExhausted = false; }
+                _miFatigue.Checked = _fatigueEnabled;
+                SaveSettings();
+            });
+            _miFatigue.Checked = _fatigueEnabled;
+            menu.Items.Add(_miFatigue);
 
             _miShowBones = new ToolStripMenuItem(T("显示 3D 骨骼 (Mechanism)", "Show 3D Bones"), null, delegate
             {
@@ -225,7 +294,8 @@ namespace CatCursorApp
             {
                 _paused = !_paused;
                 _miPause.Checked = _paused;
-                Visible = !_paused;
+                Visible = !_paused && !_hiddenForFullscreen;
+                SyncPartnerVisibility();
             });
             _miPause.Checked = _paused;
             menu.Items.Add(_miPause);
@@ -659,6 +729,7 @@ namespace CatCursorApp
             if (_miTuxedo != null) _miTuxedo.Checked = builtIn && (_skin == CatSkin.Tuxedo);
             if (_miCalico != null) _miCalico.Checked = builtIn && (_skin == CatSkin.Calico);
             if (_miSiamese != null) _miSiamese.Checked = builtIn && (_skin == CatSkin.Siamese);
+            if (_miDarkTabby != null) _miDarkTabby.Checked = builtIn && (_skin == CatSkin.DarkTabby);
             if (_miSmoke != null) _miSmoke.Checked = builtIn && (_skin == CatSkin.Smoke);
         }
 
@@ -672,13 +743,41 @@ namespace CatCursorApp
                 }
                 else
                 {
-                    int next = ((int)_skin + 1) % 6;
+                    int next = ((int)_skin + 1) % 7;
                     SetSkin((CatSkin)next);
                 }
                 TriggerState(CatState.Meow, 0.9f);
                 _meowBubbleTimer = 0.9f;
                 if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
             }
+        }
+
+        private void RebuildPartnerSkinMenu()
+        {
+            if (_miPartnerSkinRoot == null) return;
+            _miPartnerSkinRoot.DropDownItems.Clear();
+            AddPartnerSkinItem(-1, T("自动配对 (暹罗 ↔ 胖狸花)", "Smart Auto-Pair (Siamese ↔ Dark Tabby)"));
+            _miPartnerSkinRoot.DropDownItems.Add(new ToolStripSeparator());
+            AddPartnerSkinItem((int)CatSkin.Siamese, T("瘦长暹罗猫 (Siamese)", "Slender Siamese"));
+            AddPartnerSkinItem((int)CatSkin.DarkTabby, T("胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"));
+            AddPartnerSkinItem((int)CatSkin.Black, T("黑猫 (Midnight)", "Midnight (Black)"));
+            AddPartnerSkinItem((int)CatSkin.Orange, T("橘猫 (Marmalade)", "Marmalade (Orange)"));
+            AddPartnerSkinItem((int)CatSkin.Tuxedo, T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"));
+            AddPartnerSkinItem((int)CatSkin.Calico, T("三花猫 (Calico)", "Calico"));
+            AddPartnerSkinItem((int)CatSkin.Smoke, T("银渐层蓝猫 (Smoke)", "Smoke Tabby"));
+        }
+
+        private void AddPartnerSkinItem(int skinVal, string label)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(label, null, delegate
+            {
+                _partnerSkinOverride = skinVal;
+                RebuildPartnerSkinMenu();
+                if (_partnerCat != null) _partnerCat.MarkDirty();
+                SaveSettings();
+            });
+            item.Checked = (_partnerSkinOverride == skinVal);
+            _miPartnerSkinRoot.DropDownItems.Add(item);
         }
 
         private void SetSkin(CatSkin s)
@@ -691,6 +790,7 @@ namespace CatCursorApp
             _savedCustomSkinName = null;
             _skin = s;
             _forceRender = true;
+            if (_partnerCat != null) _partnerCat.MarkDirty();
             UpdateBuiltInSkinChecks();
             RebuildCustomSkinsMenu();
             Icon old = _tray.Icon;
@@ -715,6 +815,7 @@ namespace CatCursorApp
         {
             _scale = sc;
             _forceRender = true;
+            if (_partnerCat != null) _partnerCat.MarkDirty();
             _miCompact.Checked = Math.Abs(sc - 0.62f) < 0.01f;
             _miSmall.Checked = Math.Abs(sc - 0.78f) < 0.01f;
             _miMedium.Checked = Math.Abs(sc - 1.0f) < 0.01f;

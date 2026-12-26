@@ -16,8 +16,17 @@ namespace CatCursorApp
     public partial class CatOverlayForm : Form
     {
         private const int CanvasPx = 220;
-        private readonly System.Windows.Forms.Timer _tickTimer;
         private readonly VolumeWatcher _volumeWatcher;
+        private GpuSdfRenderer _gpuSdf;
+        private Thread _vsyncThread;
+        private volatile bool _vsyncRunning = false;
+        private volatile bool _isCalmIdle = false;
+        private volatile bool _hiddenForFullscreen = false;
+        private int _vsyncPosted = 0;
+        private PartnerCatForm _partnerCat;
+        private IntPtr _cachedHwnd = IntPtr.Zero;
+        private IntPtr _cachedHMon = IntPtr.Zero;
+        private Rectangle _cachedWorkArea = new Rectangle(0, 0, 1920, 1080);
         private readonly NotifyIcon _tray;
         private bool _rawInputRegistered = false;
         private IntPtr _rawBuf = IntPtr.Zero;
@@ -35,7 +44,21 @@ namespace CatCursorApp
         private float _scale = 0.78f;
         private bool _soundEnabled = true;
         private bool _keyboardEnabled = true;
+        private bool _fatigueEnabled = true;
+        private bool _dualCatEnabled = false;
+        private int _partnerSkinOverride = -1; // -1 = Smart Auto-Pair (Siamese <-> DarkTabby, Black <-> Orange)
+        private bool _perchEnabled = true;
+        private bool _autoHideFullscreen = true;
         private bool _paused = false;
+        private float _stamina = 1.0f;
+        private bool _isExhausted = false;
+        private double _lastFullscreenCheckSec = -1.0;
+
+        // Window-Edge Perch choreography (0 = None, 1 = WalkingToPerch, 2 = Perched on top border / taskbar shelf)
+        private int _perchPhase = 0;
+        private float _perchX = 0f, _perchY = 0f;
+        private float _perchSitTimer = 0f;
+        private IntPtr _perchHwnd = IntPtr.Zero;
 
         // High-precision frame timing & physics
         private readonly Stopwatch _clock = new Stopwatch();
@@ -51,6 +74,9 @@ namespace CatCursorApp
         private float _settleStartAng = 0f;
         private float _settleSweepAng = 0f;
         private float _settleRadius = 52f;
+        private float _teaseTimer = 0f; // playful auto-bat when user wiggles mouse right near the cat's face
+        private float _petRubAccum = 0f; // accumulated gentle rubbing distance right on top of the cat
+        private float _petSoundCooldown = 0f;
         private float _lungeAmount = 0f;
         private float _lungeDirX = 0f, _lungeDirY = 0f;
         private float _lookTargetX = 0f, _lookTargetY = 0f;
@@ -95,6 +121,8 @@ namespace CatCursorApp
         private int _typingStrokeCount = 0;
         private float _typingComboDecay = 0f;
         private float _typingLiftTimer = 0f;
+        private float _typingGazeTimer = 0f;
+        private CaretTracker _caretTracker;
         private string _savedCustomSkinName = null;
 
         // Shake detection sliding window
@@ -127,8 +155,9 @@ namespace CatCursorApp
         private string _githubToken = null;
         private volatile bool _updateCheckRunning = false;
         private ReleaseInfo _availableRelease = null;
-        private ToolStripMenuItem _miBlack, _miOrange, _miTuxedo, _miCalico, _miSiamese, _miSmoke;
-        private ToolStripMenuItem _miSound, _miKeyboard, _miShowBones, _miPause, _miStartup, _miUpdate;
+        private ToolStripMenuItem _miBlack, _miOrange, _miTuxedo, _miCalico, _miSiamese, _miSmoke, _miDarkTabby;
+        private ToolStripMenuItem _miSound, _miKeyboard, _miFatigue, _miDualCat, _miPerch, _miAutoHideFs, _miShowBones, _miPause, _miStartup, _miUpdate;
+        private ToolStripMenuItem _miPartnerSkinRoot;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
         private ToolStripMenuItem _miFollowYarn, _miFollowSnappy, _miFollowLock, _miFollowChase;
 
@@ -181,6 +210,9 @@ namespace CatCursorApp
 
             CatSound.Init();
 
+            // Background text caret tracker (0% CPU when idle, tracks blinking '|' caret while typing)
+            _caretTracker = new CaretTracker();
+
             // Volume watcher
             _volumeWatcher = new VolumeWatcher();
             _volumeWatcher.VolumeChanged += OnSystemVolumeChanged;
@@ -225,16 +257,166 @@ namespace CatCursorApp
             }
             catch { }
 
-            // Adaptive animation loop (120 FPS active, 12.5 FPS render throttle when idle)
+            // Initialize hardware Direct3D 11 GPU SDF raymarcher (zero-stutter ~0.3ms/frame; automatic CPU fallback)
+            _gpuSdf = new GpuSdfRenderer(CanvasPx, CanvasPx);
+
+            // DWM VSync-locked animation loop (exact display refresh sync — zero WM_TIMER beat stutter!)
             _clock.Start();
             _lastClockSec = 0.0;
-            _tickTimer = new System.Windows.Forms.Timer();
-            _tickTimer.Interval = 8;
-            _tickTimer.Tick += OnTick;
-            _tickTimer.Start();
+            StartVsyncLoop();
 
             // Non-blocking silent update check a few seconds after launch
             StartDelayedUpdateCheck();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            SyncPartnerVisibility();
+        }
+
+        private void SyncPartnerVisibility()
+        {
+            bool shouldShow = _dualCatEnabled && !_paused && !_hiddenForFullscreen;
+            if (shouldShow)
+            {
+                if (_partnerCat == null || _partnerCat.IsDisposed)
+                {
+                    _partnerCat = new PartnerCatForm();
+                    _partnerCat.ResetNear(_catX, _catY, _scale);
+                }
+                if (!_partnerCat.Visible)
+                {
+                    _partnerCat.ResetNear(_catX, _catY, _scale);
+                    _partnerCat.Show();
+                }
+                _partnerCat.MarkDirty();
+            }
+            else
+            {
+                if (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+                {
+                    _partnerCat.Hide();
+                }
+            }
+        }
+
+        private bool FindWindowPerchTarget(Rectangle workArea, out float px, out float py, out IntPtr targetHwnd)
+        {
+            px = _catX;
+            py = workArea.Bottom - 26f * _scale;
+            targetHwnd = IntPtr.Zero;
+
+            float catHalfW = 38f * _scale;
+            float catTop = 42f * _scale;
+            IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
+            IntPtr fg = Native.GetForegroundWindow();
+
+            if (fg != IntPtr.Zero && fg != Handle && fg != partnerHwnd && !Native.IsShellDesktopClass(fg))
+            {
+                Native.RECT r;
+                if (Native.TryGetVisibleWindowBounds(fg, out r))
+                {
+                    int w = r.Right - r.Left;
+                    int h = r.Bottom - r.Top;
+                    // Floating window with enough headroom above its top border to perch cleanly on the frame!
+                    if (w >= 300 && h >= 160 && r.Top >= workArea.Top + (int)(catTop + 6f) && r.Top <= workArea.Bottom - (int)(85f * _scale))
+                    {
+                        float minX = Math.Max(workArea.Left + catHalfW + 10f, r.Left + 70f * _scale);
+                        float maxX = Math.Min(workArea.Right - catHalfW - 10f, r.Right - 175f * _scale); // keep clear of min/max/close buttons
+                        if (maxX > minX + 20f)
+                        {
+                            px = Clamp(_catX, minX, maxX);
+                            py = r.Top - 16f * _scale;
+                            targetHwnd = fg;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // Maximized or desktop foreground -> cozy perch right on top of the bottom taskbar shelf!
+            px = Clamp(_catX, workArea.Left + catHalfW + 40f * _scale, workArea.Right - catHalfW - 40f * _scale);
+            py = workArea.Bottom - 26f * _scale;
+            targetHwnd = IntPtr.Zero;
+            return true;
+        }
+
+        private void StartPerchNow()
+        {
+            if (_followMode == FollowMode.InstantLock) return;
+            Native.POINT cur;
+            Native.GetCursorPos(out cur);
+            Rectangle workArea = GetWorkAreaFast(cur);
+            if (FindWindowPerchTarget(workArea, out _perchX, out _perchY, out _perchHwnd))
+            {
+                _perchPhase = 1;
+                _perchSitTimer = 0f;
+                _settlingCircle = false;
+                _isChasing = false;
+                _overrideDuration = 0f;
+                _forceRender = true;
+            }
+        }
+
+        private void StartVsyncLoop()
+        {
+            _vsyncRunning = true;
+            _vsyncThread = new Thread(VsyncLoopProc);
+            _vsyncThread.IsBackground = true;
+            _vsyncThread.Priority = ThreadPriority.AboveNormal;
+            _vsyncThread.Name = "CatCursor-DwmVsync";
+            _vsyncThread.Start();
+        }
+
+        private void VsyncLoopProc()
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (_vsyncRunning)
+            {
+                double t0 = sw.Elapsed.TotalMilliseconds;
+                int hr = 0;
+                try { hr = Native.DwmFlush(); }
+                catch { hr = -1; }
+                double waitedMs = sw.Elapsed.TotalMilliseconds - t0;
+
+                if (_hiddenForFullscreen)
+                {
+                    Thread.Sleep(180);
+                }
+                else if (hr != 0 || waitedMs < 3.0)
+                {
+                    // Guard against virtual display adapters (e.g. ToDesk) where DwmFlush returns immediately without blocking!
+                    Thread.Sleep(_isCalmIdle ? 16 : 8);
+                }
+                else if (_isCalmIdle)
+                {
+                    Thread.Sleep(12);
+                }
+
+                if (!_vsyncRunning) break;
+                IntPtr hwnd = _cachedHwnd;
+                if (hwnd != IntPtr.Zero && Interlocked.CompareExchange(ref _vsyncPosted, 1, 0) == 0)
+                {
+                    Native.PostMessage(hwnd, Native.WM_APP_VSYNC, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+        }
+
+        private Rectangle GetWorkAreaFast(Native.POINT pt)
+        {
+            IntPtr hMon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
+            if (hMon != _cachedHMon || (_tickCount % 60) == 0)
+            {
+                Native.MONITORINFO mi = new Native.MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+                if (Native.GetMonitorInfo(hMon, ref mi))
+                {
+                    _cachedHMon = hMon;
+                    _cachedWorkArea = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+                }
+            }
+            return _cachedWorkArea;
         }
 
         protected override CreateParams CreateParams
@@ -255,6 +437,7 @@ namespace CatCursorApp
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            _cachedHwnd = Handle;
             RegisterRawInputDevices();
         }
 
@@ -281,6 +464,12 @@ namespace CatCursorApp
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == Native.WM_APP_VSYNC)
+            {
+                Interlocked.Exchange(ref _vsyncPosted, 0);
+                OnFrame();
+                return;
+            }
             if (m.Msg == Native.WM_INPUT && !_paused && _rawBuf != IntPtr.Zero)
             {
                 ProcessRawInput(m.LParam);
@@ -402,10 +591,38 @@ namespace CatCursorApp
             _forceRender = true;
         }
 
-        private void OnTick(object sender, EventArgs e)
+        private void OnFrame()
         {
             if (_paused) return;
             double nowSec = _clock.Elapsed.TotalSeconds;
+
+            // Fullscreen game / video auto-hide check (~every 0.40s, zero CPU/GPU while hidden)
+            if (_autoHideFullscreen && (nowSec - _lastFullscreenCheckSec >= 0.40 || _lastFullscreenCheckSec < 0.0))
+            {
+                _lastFullscreenCheckSec = nowSec;
+                IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
+                bool isFs = Native.IsForegroundFullscreen(Handle, partnerHwnd);
+                if (isFs != _hiddenForFullscreen)
+                {
+                    _hiddenForFullscreen = isFs;
+                    Visible = !isFs && !_paused;
+                    SyncPartnerVisibility();
+                    if (!isFs)
+                    {
+                        _forceRender = true;
+                        _lastClockSec = nowSec;
+                    }
+                }
+            }
+            else if (!_autoHideFullscreen && _hiddenForFullscreen)
+            {
+                _hiddenForFullscreen = false;
+                Visible = !_paused;
+                SyncPartnerVisibility();
+                _forceRender = true;
+            }
+            if (_hiddenForFullscreen) return;
+
             float dt = (float)(nowSec - _lastClockSec);
             _lastClockSec = nowSec;
             if (dt < 0.001f) dt = 0.001f;
@@ -417,6 +634,7 @@ namespace CatCursorApp
 
             if (_meowBubbleTimer > 0f) _meowBubbleTimer -= dt;
             if (_overrideDuration > 0f) _overrideDuration -= dt;
+            if (_petSoundCooldown > 0f) _petSoundCooldown -= dt;
             if (_typingComboDecay > 0f)
             {
                 _typingComboDecay -= dt;
@@ -425,6 +643,10 @@ namespace CatCursorApp
             if (_typingLiftTimer > 0f)
             {
                 _typingLiftTimer -= dt;
+            }
+            if (_typingGazeTimer > 0f)
+            {
+                _typingGazeTimer -= dt;
             }
 
             // Periodic volume poll fallback every ~160ms
@@ -454,10 +676,19 @@ namespace CatCursorApp
                 _idleSeconds = 0f;
                 _settlingCircle = false;
                 _didSettleCircle = false;
-                // Moving the mouse immediately ends typing IME lift
+                // Moving the mouse wakes cat off window perch and ends typing IME lift
                 if (moveDelta > 4.0f)
                 {
+                    if (_perchPhase != 0)
+                    {
+                        bool wasPerched = (_perchPhase == 2);
+                        _perchPhase = 0;
+                        _perchHwnd = IntPtr.Zero;
+                        if (wasPerched && _overrideDuration <= 0f) TriggerState(CatState.WakeUp, 0.35f);
+                    }
                     _typingLiftTimer = 0f;
+                    _typingGazeTimer = 0f;
+                    if (_caretTracker != null) _caretTracker.ClearCaret();
                     if (_state == CatState.Typing)
                     {
                         _overrideDuration = 0f;
@@ -508,24 +739,30 @@ namespace CatCursorApp
                 _shakeFlips.Dequeue();
             }
 
+            float preDistToCat = (float)Math.Sqrt((cur.x - _catX) * (cur.x - _catX) + (cur.y - _catY) * (cur.y - _catY));
+            bool preOnCat = (preDistToCat <= 62f * _scale);
             if (_shakeFlips.Count >= 4 && Math.Abs(nowTick - _lastShakeTriggerTick) > 1100)
             {
                 int totalDist = 0;
                 foreach (ShakeFlip f in _shakeFlips) totalDist += f.Dist;
-                if (_shakeFlips.Count >= 6 || totalDist > 520)
+                if ((!preOnCat && (_shakeFlips.Count >= 6 || totalDist > 520)) || totalDist > 820)
                 {
                     // Shake hard -> 360-degree dizzy Spin and fall!
                     _lastShakeTriggerTick = nowTick;
                     _shakeFlips.Clear();
+                    _perchPhase = 0;
                     TriggerState(CatState.SpinAndFall, 2.8f);
+                    if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.SpinAndFall, 2.6f, 0f);
                 }
                 else if (_shakeFlips.Count >= 4 && totalDist > 110)
                 {
-                    // Shake gently -> 360-degree happy Purr and turn!
+                    // Shake gently -> 360-degree happy Purr and turn (pets also restore energy!)
                     _lastShakeTriggerTick = nowTick;
                     _shakeFlips.Clear();
+                    _stamina = Math.Min(1.0f, _stamina + 0.35f);
+                    if (_isExhausted && _stamina >= 0.70f) _isExhausted = false;
                     TriggerState(CatState.Purr, 2.2f);
-                    if (_soundEnabled) CatSound.PlayPurr();
+                    if (_soundEnabled && _petSoundCooldown <= 0f) { CatSound.PlayPurr(); _petSoundCooldown = 1.8f; }
                 }
             }
 
@@ -539,6 +776,7 @@ namespace CatCursorApp
                 _idleSeconds = 0f;
                 TriggerState(CatState.Meow, 1.15f);
                 _meowBubbleTimer = 1.25f;
+                if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Meow, 1.05f, 0f);
                 if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
             }
 
@@ -547,26 +785,31 @@ namespace CatCursorApp
             if (wheel != 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                _perchPhase = 0;
                 _rollVel = (wheel > 0 ? 540f : -540f);
                 TriggerState(CatState.Roll, 0.55f);
+                if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Roll, 0.55f, -_rollVel * 0.85f);
             }
 
             // 4. Process Mouse Clicks -> kitten turns toward cursor ("yarn ball") and lunges playfully to bat it!
             if (Interlocked.Exchange(ref _pendingMiddleClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                _perchPhase = 0;
                 StartPlayfulBatLunge(12f * _scale);
                 TriggerState(CatState.BothPaws, 0.72f);
             }
             else if (Interlocked.Exchange(ref _pendingRightClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                _perchPhase = 0;
                 StartPlayfulBatLunge(9.5f * _scale);
                 TriggerState(CatState.RightPaw, 0.58f);
             }
             else if (Interlocked.Exchange(ref _pendingLeftClick, 0) > 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
+                _perchPhase = 0;
                 StartPlayfulBatLunge(9.5f * _scale);
                 TriggerState(CatState.LeftPaw, 0.55f);
             }
@@ -583,12 +826,16 @@ namespace CatCursorApp
                 _typingComboDecay = 1.2f;
                 // Lift cat cleanly above cursor + IME candidate pill while typing (drops instantly on mouse move)
                 _typingLiftTimer = 2.5f;
+                _typingGazeTimer = 6.0f;
+                if (_caretTracker != null) _caretTracker.NotifyKeystroke();
+                _perchPhase = 0;
                 if (keyEnter > 0)
                 {
                     _typingHand = 2; // Both paws slam!
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.32f;
+                    if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Typing, 0.30f, 0f);
                 }
                 else if (keyBack > 0)
                 {
@@ -596,6 +843,7 @@ namespace CatCursorApp
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.28f;
+                    if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Typing, 0.26f, 0f);
                 }
                 else
                 {
@@ -603,12 +851,13 @@ namespace CatCursorApp
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.24f;
+                    if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Typing, 0.24f, 0f);
                 }
                 _forceRender = true;
             }
 
-            // 5. Living Kitten Yarn-Ball Play Physics vs Instant Lock
-            Rectangle workArea = Screen.FromPoint(new Point(cur.x, cur.y)).WorkingArea;
+            // 5. Living Kitten Yarn-Ball Play Physics vs Instant Lock (zero-alloc cached monitor rect)
+            Rectangle workArea = GetWorkAreaFast(cur);
             float catHalfW = 38f * _scale;
             float catTop = 42f * _scale;
             float catBottom = 36f * _scale;
@@ -626,9 +875,9 @@ namespace CatCursorApp
 
             if (_followMode == FollowMode.InstantLock)
             {
-                float baseOffsetX = 36f * _scale;
-                float belowOffsetY = 58f * _scale;
-                float aboveOffsetY = -36f * _scale;
+                float baseOffsetX = 48f * _scale;
+                float belowOffsetY = 66f * _scale;
+                float aboveOffsetY = -48f * _scale;
                 if (!_anchorOnLeft && (_targetX + baseOffsetX + catHalfW > workArea.Right)) _anchorOnLeft = true;
                 else if (_anchorOnLeft && (_targetX + baseOffsetX + catHalfW + 28f * _scale < workArea.Right)) _anchorOnLeft = false;
                 if (!_anchorAbove && (_targetY + belowOffsetY + catBottom > workArea.Bottom)) _anchorAbove = true;
@@ -660,7 +909,15 @@ namespace CatCursorApp
                 _catX += (imeGoalX - _catX) * aIme;
                 _catY += (imeGoalY - _catY) * aIme;
                 _catVx *= 0.7f; _catVy *= 0.7f;
-                _targetYawDeg = 12f;
+                float cxTmp, cyTmp; long ageTmp;
+                if (_caretTracker != null && _caretTracker.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
+                {
+                    _targetYawDeg = Clamp((cxTmp - _catX) / Math.Max(150f * _scale, 1f) * 26f, -26f, 26f);
+                }
+                else
+                {
+                    _targetYawDeg = 0f;
+                }
             }
             else
             {
@@ -676,46 +933,169 @@ namespace CatCursorApp
                     _approachDirY = fromMouseY / distToMouse;
                 }
 
-                // Personal play ring around the "yarn ball" cursor (never covers click tip!)
-                float playRadius = (_leftDown && _dragAccumDist > 12) ? (40f * _scale) : (52f * _scale);
-                float startChaseDist = playRadius + 24f * _scale;
-                float stopChaseDist = playRadius + 5f * _scale;
-                float pokeBackDist = playRadius * 0.68f;
+                // Personal play ring around the "yarn ball" cursor (comfortable breathing room when chasing,
+                // while NEVER running away when user brings cursor onto the cat to pet it!)
+                float playRadius = (_leftDown && _dragAccumDist > 12) ? (58f * _scale) : (84f * _scale);
+                float startChaseDist = playRadius + 32f * _scale;
+                float stopChaseDist = playRadius + 8f * _scale;
+                float petZone = 56f * _scale;
 
                 if (distToMouse > startChaseDist) _isChasing = true;
                 else if (distToMouse <= stopChaseDist) _isChasing = false;
 
-                // Trigger cozy "circle around the mouse cursor once before sitting down" after 1.6s of calm!
-                if (!_settlingCircle && !_didSettleCircle && !_isChasing
-                    && _idleSeconds >= 1.6f && _overrideDuration <= 0f
+                bool cursorOnCat = !_isChasing && (distToMouse <= petZone);
+
+                // Direct on-cat petting! Move cursor onto the cat and gently rub -> happy Purr + hearts + stamina recovery!
+                if (cursorOnCat && _state != CatState.SpinAndFall && _state != CatState.Meow)
+                {
+                    if (moveDelta > 1.1f && moveDelta < 75f * _scale)
+                    {
+                        _petRubAccum += moveDelta;
+                        if (_petRubAccum >= 58f * _scale)
+                        {
+                            _petRubAccum = 0f;
+                            _stamina = Math.Min(1.0f, _stamina + 0.30f);
+                            if (_isExhausted && _stamina >= 0.70f) _isExhausted = false;
+                            if (_state == CatState.Purr)
+                            {
+                                _overrideDuration = Math.Max(_overrideDuration, 1.45f);
+                            }
+                            else
+                            {
+                                TriggerState(CatState.Purr, 1.9f);
+                            }
+                            if (_soundEnabled && _petSoundCooldown <= 0f)
+                            {
+                                CatSound.PlayPurr();
+                                _petSoundCooldown = 1.8f;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _petRubAccum = Math.Max(0f, _petRubAccum - dt * 80f * _scale);
+                    }
+                }
+                else
+                {
+                    _petRubAccum = Math.Max(0f, _petRubAccum - dt * 140f * _scale);
+                }
+
+                // Playful tease reaction: only in the outer play ring (outside petting zone!) so petting never gets swatted
+                if (!_isExhausted && !_isChasing && !cursorOnCat && moveDelta > 1.2f && distToMouse > petZone && distToMouse < startChaseDist && _overrideDuration <= 0f
+                    && _state != CatState.Sleep && _state != CatState.LieDown)
+                {
+                    _teaseTimer += dt;
+                    if (_teaseTimer > 1.35f)
+                    {
+                        _teaseTimer = 0f;
+                        StartPlayfulBatLunge(8.5f * _scale);
+                        TriggerState((_targetX >= _catX) ? CatState.LeftPaw : CatState.RightPaw, 0.52f);
+                    }
+                }
+                else
+                {
+                    _teaseTimer = Math.Max(0f, _teaseTimer - dt * 1.5f);
+                }
+
+                // Window-Edge Perch trigger: after 14s idle without mouse movement, wander up to perch on active window's top edge!
+                if (_perchEnabled && _perchPhase == 0 && !_isExhausted && !cursorOnCat && !_isChasing
+                    && _idleSeconds >= 14.0f && _typingLiftTimer <= 0f && _overrideDuration <= 0f
+                    && _state != CatState.SpinAndFall)
+                {
+                    if (FindWindowPerchTarget(workArea, out _perchX, out _perchY, out _perchHwnd))
+                    {
+                        float dPerch = (float)Math.Sqrt((_perchX - _catX) * (_perchX - _catX) + (_perchY - _catY) * (_perchY - _catY));
+                        _perchPhase = (dPerch > 18f * _scale) ? 1 : 2;
+                        _perchSitTimer = 0f;
+                        _settlingCircle = false;
+                    }
+                }
+
+                // Natural short step-in around the cursor before sitting down (skip if perching or cursor is resting on cat!)
+                if (_perchPhase == 0 && !_isExhausted && !cursorOnCat && !_settlingCircle && !_didSettleCircle && !_isChasing
+                    && _idleSeconds >= 1.5f && _overrideDuration <= 0f
                     && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.SpinAndFall)
                 {
                     _settlingCircle = true;
                     _settleTime = 0f;
-                    _settleRadius = Math.Max(42f * _scale, Math.Min(64f * _scale, distToMouse));
+                    _settleRadius = Math.Max(78f * _scale, Math.Min(102f * _scale, distToMouse));
                     _settleStartAng = (float)Math.Atan2(_catY - _targetY, _catX - _targetX);
-                    // Pick a cozy resting seat beside cursor (prefer bottom-right, flip cleanly near edges)
-                    float endAng = 0.92f; // ~+53 deg (bottom-right)
-                    if (_targetX + _settleRadius + catHalfW > workArea.Right) endAng = 2.22f; // bottom-left
-                    if (_targetY + _settleRadius + catBottom > workArea.Bottom) endAng = -endAng; // above taskbar
-                    float delta = (float)Math.Atan2(Math.Sin(endAng - _settleStartAng), Math.Cos(endAng - _settleStartAng));
-                    // Take the natural shortest arc to the cozy seat beside the cursor;
-                    // if already nearly there, do only a tiny cute ~75-deg step-in instead of a huge full circle!
-                    if (Math.Abs(delta) < 0.75f)
+                    // Stay naturally on the cat's own hemisphere (below/beside cursor so cat looks up/sideways at cursor cleanly!)
+                    float preferredSide = (_catX >= _targetX) ? 0.42f : 2.72f; // right-below (~24°) or left-below (~156°)
+                    if (_targetY + _settleRadius + catBottom > workArea.Bottom) preferredSide = -preferredSide;
+                    float delta = (float)Math.Atan2(Math.Sin(preferredSide - _settleStartAng), Math.Cos(preferredSide - _settleStartAng));
+                    // Always a short, brisk ~55°..110° step-in curve (never a giant marathon circle)
+                    if (Math.Abs(delta) < 0.45f)
                     {
-                        _settleSweepAng = (delta >= 0f ? 1f : -1f) * 1.15f;
+                        _settleSweepAng = (_catX >= _targetX ? 1f : -1f) * 0.72f;
                     }
                     else
                     {
-                        _settleSweepAng = delta;
+                        _settleSweepAng = Clamp(delta, -1.75f, 1.75f);
                     }
                     _catVx = 0f; _catVy = 0f;
                 }
 
-                if (_settlingCircle)
+                if (_perchPhase != 0)
                 {
-                    // Brisk natural duration proportional to arc length (0.55s..1.05s)
-                    float settleDuration = Clamp(0.45f + Math.Abs(_settleSweepAng) * 0.22f, 0.55f, 1.05f);
+                    // Periodically keep perched position anchored if the floating window moves/closes
+                    if (_perchHwnd != IntPtr.Zero && (_tickCount % 25) == 0)
+                    {
+                        Native.RECT wr;
+                        if (Native.TryGetVisibleWindowBounds(_perchHwnd, out wr)
+                            && wr.Top >= workArea.Top + (int)(catTop + 6f) && wr.Top <= workArea.Bottom - (int)(85f * _scale))
+                        {
+                            _perchY = wr.Top - 16f * _scale;
+                            _perchX = Clamp(_perchX, Math.Max(workArea.Left + catHalfW + 10f, wr.Left + 70f * _scale),
+                                                     Math.Min(workArea.Right - catHalfW - 10f, wr.Right - 175f * _scale));
+                        }
+                        else
+                        {
+                            _perchPhase = 0;
+                            _perchHwnd = IntPtr.Zero;
+                        }
+                    }
+
+                    if (_perchPhase == 1)
+                    {
+                        float pdx = _perchX - _catX;
+                        float pdy = _perchY - _catY;
+                        float pDist = (float)Math.Sqrt(pdx * pdx + pdy * pdy);
+                        if (pDist <= 8f * _scale)
+                        {
+                            _catX = _perchX;
+                            _catY = _perchY;
+                            _catVx = 0f; _catVy = 0f;
+                            _perchPhase = 2;
+                            _perchSitTimer = 0f;
+                            _targetYawDeg = 0f;
+                        }
+                        else
+                        {
+                            float spd = Math.Min(360f, 150f + pDist * 1.4f);
+                            float blendP = 1f - (float)Math.Exp(-10.0 * dt);
+                            _catVx += ((pdx / pDist) * spd - _catVx) * blendP;
+                            _catVy += ((pdy / pDist) * spd - _catVy) * blendP;
+                            _catX = Clamp(_catX + _catVx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                            _catY = Clamp(_catY + _catVy * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+                            _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                            if (Math.Abs(_catVx) > 20f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+                        }
+                    }
+                    else if (_perchPhase == 2)
+                    {
+                        _perchSitTimer += dt;
+                        float snap = 1f - (float)Math.Exp(-14.0 * dt);
+                        _catX += (_perchX - _catX) * snap;
+                        _catY += (_perchY - _catY) * snap;
+                        _catVx = 0f; _catVy = 0f;
+                        _targetYawDeg = 0f;
+                    }
+                }
+                else if (_settlingCircle)
+                {
+                    float settleDuration = Clamp(0.42f + Math.Abs(_settleSweepAng) * 0.24f, 0.50f, 0.85f);
                     _settleTime += dt;
                     float u = Clamp(_settleTime / settleDuration, 0f, 1f);
                     float ease = u * u * (3f - 2f * u);
@@ -727,14 +1107,15 @@ namespace CatCursorApp
                     _catX = orbitX;
                     _catY = orbitY;
 
-                    // Follow tangent while circling, then smoothly curve to front-facing (0 deg) in final 28% before sitting!
+                    // Turn naturally along the step-in arc, then settle comfortably facing front-3/4 toward user (with eyes still tracking cursor!)
                     float tangYaw = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
-                    if (u > 0.72f)
+                    float restYaw = Clamp((_targetX - _catX) * 0.25f, -22f, 22f);
+                    if (u > 0.62f)
                     {
-                        float k = (u - 0.72f) / 0.28f;
+                        float k = (u - 0.62f) / 0.38f;
                         k = k * k * (3f - 2f * k);
-                        float diff0 = ((0f - tangYaw + 540f) % 360f) - 180f;
-                        _targetYawDeg = tangYaw + diff0 * k;
+                        float diffR = ((restYaw - tangYaw + 540f) % 360f) - 180f;
+                        _targetYawDeg = tangYaw + diffR * k;
                     }
                     else
                     {
@@ -747,15 +1128,16 @@ namespace CatCursorApp
                         _settlingCircle = false;
                         _didSettleCircle = true;
                         _catVx = 0f; _catVy = 0f;
-                        _targetYawDeg = 0f;
+                        _targetYawDeg = restYaw;
                     }
                 }
                 else
                 {
-                    // Can still chase unless fast asleep & mouse hasn't pulled far away
-                    bool canMove = (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
+                    // Can still chase unless exhausted catching breath, dizzy, or fast asleep nearby.
+                    // Never back away when cursor comes onto the cat — let the user pet it!
+                    bool canMove = !_isExhausted && (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
 
-                    if (canMove && (_isChasing || distToMouse < pokeBackDist))
+                    if (canMove && _isChasing)
                     {
                         float goalX = Clamp(_targetX + _approachDirX * playRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
                         float goalY = Clamp(_targetY + _approachDirY * playRadius, workArea.Top + catTop, workArea.Bottom - catBottom);
@@ -783,6 +1165,12 @@ namespace CatCursorApp
                                 maxSpeed = Math.Min(1550f, 250f + gDist * 5.4f);
                                 accel = 15.0f;
                                 dragRate = 13.0f;
+                            }
+
+                            // Subtle winded slowdown right before flopping down to rest
+                            if (_fatigueEnabled && _stamina < 0.28f)
+                            {
+                                maxSpeed *= (0.74f + (_stamina / 0.28f) * 0.26f);
                             }
 
                             float desiredVx = (gx / gDist) * maxSpeed;
@@ -817,16 +1205,28 @@ namespace CatCursorApp
                         _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
                         if (Math.Abs(_catVx) > 25f) _facingX = (_catVx >= 0f) ? 1f : -1f;
                     }
+                    else if (_typingGazeTimer > 0f && _state != CatState.Sleep && _state != CatState.LieDown)
+                    {
+                        float cxTmp, cyTmp; long ageTmp;
+                        if (_caretTracker != null && _caretTracker.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
+                        {
+                            _targetYawDeg = Clamp((cxTmp - _catX) / Math.Max(150f * _scale, 1f) * 26f, -26f, 26f);
+                        }
+                    }
+                    else if (cursorOnCat)
+                    {
+                        // Relaxed front-facing posture while user hovers/pets right on top of the cat (no twitchy flips!)
+                        _targetYawDeg = Clamp(toMouseX / Math.Max(50f * _scale, 1f) * 12f, -12f, 12f);
+                    }
                     else if (_didSettleCircle && _overrideDuration <= 0f)
                     {
-                        _targetYawDeg = 0f;
+                        // Body sits comfortably facing forward toward user while head & eyes smoothly follow cursor
+                        _targetYawDeg = (_idleSeconds > 4.5f) ? 0f : Clamp(toMouseX / Math.Max(45f * _scale, 1f) * 20f, -22f, 22f);
                     }
                     else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
                     {
-                        float cursorYaw = (float)(Math.Atan2(toMouseX, toMouseY) * 180.0 / Math.PI);
-                        if (cursorYaw > 125f) cursorYaw = 125f;
-                        if (cursorYaw < -125f) cursorYaw = -125f;
-                        _targetYawDeg = cursorYaw;
+                        // Keep body gently front-facing (+-28 deg) so head + eyes visibly swivel to track cursor in all 360 deg!
+                        _targetYawDeg = Clamp(toMouseX / Math.Max(55f * _scale, 1f) * 26f, -28f, 28f);
                         if (Math.Abs(toMouseX) > 10f) _facingX = (toMouseX >= 0f) ? 1f : -1f;
                     }
                 }
@@ -841,6 +1241,55 @@ namespace CatCursorApp
                 _walkPhase += catStep * 0.095f;
             }
 
+            // Stamina & Fatigue System (running too long -> flops down panting to catch breath!)
+            if (!_fatigueEnabled || _followMode == FollowMode.InstantLock)
+            {
+                _stamina = 1.0f;
+                _isExhausted = false;
+            }
+            else if (_isExhausted)
+            {
+                _isChasing = false;
+                _settlingCircle = false;
+                _stamina = Math.Min(1.0f, _stamina + dt * 0.21f); // ~4.8s cozy breather
+                if (_stamina >= 0.96f)
+                {
+                    _isExhausted = false;
+                    TriggerState(CatState.WakeUp, 0.48f);
+                }
+            }
+            else
+            {
+                if (_catSpeedSmooth > 430f)
+                {
+                    // Sprinting drains stamina (~7.5-9s of continuous sprinting)
+                    _stamina -= dt * 0.095f + catStep / 11000f;
+                }
+                else if (_catSpeedSmooth > 65f)
+                {
+                    // Steady walking drains gently (~28-33s nonstop)
+                    _stamina -= dt * 0.030f;
+                }
+                else if (_state == CatState.Sleep || _state == CatState.LieDown)
+                {
+                    _stamina += dt * 0.42f;
+                }
+                else
+                {
+                    _stamina += dt * 0.24f;
+                }
+                _stamina = Clamp(_stamina, 0f, 1f);
+                if (_stamina <= 0f)
+                {
+                    _isExhausted = true;
+                    _isChasing = false;
+                    _settlingCircle = false;
+                    _state = CatState.Tired;
+                    _stateTime = 0f;
+                    _forceRender = true;
+                }
+            }
+
             // Smooth shortest-angle yaw interpolation
             float yawDiff = ((_targetYawDeg - _yawDeg + 540f) % 360f) - 180f;
             float yawBlend = 1f - (float)Math.Exp(-13.5 * dt);
@@ -848,19 +1297,40 @@ namespace CatCursorApp
             if (_yawDeg > 180f) _yawDeg -= 360f;
             if (_yawDeg < -180f) _yawDeg += 360f;
 
-            // Head & Eye tracking: track cursor when active/circling, look straight at the user once settled!
+            // Direct screen-space 3D Head & Eye gaze:
+            // - While typing in an app that exposes a REAL OS caret (Win32/MSAA/UIA): watch the exact '|' caret!
+            // - While typing in a pure GPU terminal with no OS caret (e.g. Rex): focus straight down on own Bongo paws (never hallucinate!)
+            // - Otherwise: watch the mouse pointer!
             float desiredLookX = 0f, desiredLookY = 0f;
-            if (!_didSettleCircle || _overrideDuration > 0f)
+            float caretX = 0f, caretY = 0f; long caretAge = 0;
+            bool hasRealCaret = (_typingGazeTimer > 0f) && (_caretTracker != null) && _caretTracker.TryGetCaret(out caretX, out caretY, out caretAge);
+            if (hasRealCaret)
             {
-                float lookVecX = _targetX - _catX;
-                float lookVecY = _targetY - _catY;
-                float lookD = (float)Math.Sqrt(lookVecX * lookVecX + lookVecY * lookVecY) + 1e-4f;
-                float worldCursorAngle = (float)Math.Atan2(lookVecX, lookVecY);
-                float relAngle = (float)Math.Atan2(Math.Sin(worldCursorAngle - _yawDeg * Math.PI / 180.0), Math.Cos(worldCursorAngle - _yawDeg * Math.PI / 180.0));
-                desiredLookX = Clamp(relAngle / 1.05f, -1f, 1f);
-                desiredLookY = Clamp((lookVecY / Math.Max(45f, lookD)) * 0.85f, -1f, 1f);
+                float headScreenY = _catY - 14f * _scale;
+                float lookVecX = caretX - _catX;
+                float lookVecY = caretY - headScreenY;
+                float range = 110f * _scale;
+                float bodyYawComp = (Math.Abs(_yawDeg) < 70f) ? (_yawDeg / 65f) * 0.32f : 0f;
+                desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
+                desiredLookY = Clamp(lookVecY / range, -1f, 1f);
             }
-            float lookBlend = 1f - (float)Math.Exp(-12.0 * dt);
+            else if (_typingLiftTimer > 0f)
+            {
+                // App (such as Rex GPU terminal) exposes no OS caret: focus neatly straight down on tapping paws
+                desiredLookX = 0f;
+                desiredLookY = 0.55f;
+            }
+            else if (_idleSeconds < 4.5f || _overrideDuration > 0f)
+            {
+                float headScreenY = _catY - 14f * _scale;
+                float lookVecX = _targetX - _catX;
+                float lookVecY = _targetY - headScreenY;
+                float range = 68f * _scale;
+                float bodyYawComp = (Math.Abs(_yawDeg) < 70f) ? (_yawDeg / 65f) * 0.32f : 0f;
+                desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
+                desiredLookY = Clamp(lookVecY / range, -1f, 1f);
+            }
+            float lookBlend = 1f - (float)Math.Exp(-22.0 * dt);
             _lookTargetX += (desiredLookX - _lookTargetX) * lookBlend;
             _lookTargetY += (desiredLookY - _lookTargetY) * lookBlend;
 
@@ -895,19 +1365,32 @@ namespace CatCursorApp
                 {
                     _state = CatState.Drag;
                 }
+                else if (_isExhausted)
+                {
+                    _state = CatState.Tired;
+                }
                 else if (motionMetric > 430f)
                 {
                     _state = CatState.Run;
                 }
-                else if (_settlingCircle || motionMetric > 28f)
+                else if (_perchPhase == 1 || _settlingCircle || motionMetric > 28f)
                 {
                     _state = CatState.Walk;
                 }
-                else if (_idleSeconds > 12.2f)
+                else if (_perchPhase == 2)
+                {
+                    if (_perchSitTimer > 7.5f) _state = CatState.Sleep;
+                    else if (_perchSitTimer > 5.8f)
+                    {
+                        if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
+                    }
+                    else _state = CatState.Sit;
+                }
+                else if (_idleSeconds > 12.2f && !_perchEnabled)
                 {
                     _state = CatState.Sleep;
                 }
-                else if (_idleSeconds > 10.4f)
+                else if (_idleSeconds > 10.4f && !_perchEnabled)
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
@@ -941,23 +1424,24 @@ namespace CatCursorApp
             bool moved = (winX != _lastWinX || winY != _lastWinY);
             bool calmState = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown)
                              && !_settlingCircle
+                             && _perchPhase != 1
                              && _meowBubbleTimer <= 0f
                              && _overrideDuration <= 0f
                              && _typingLiftTimer <= 0f
                              && !moved
                              && _idleSeconds > 3.6f;
 
-            int targetInterval = calmState ? 20 : 8;
-            if (_tickTimer.Interval != targetInterval) _tickTimer.Interval = targetInterval;
+            _isCalmIdle = calmState && (!_dualCatEnabled || _partnerCat == null || !_partnerCat.Visible || _partnerCat.IsCalm);
 
             // Only lift Z-order during active mouse dragging so we NEVER fight with IME candidate windows while typing
             if (_leftDown && _dragAccumDist > 12)
             {
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                if (_partnerCat != null && _partnerCat.Visible) _partnerCat.RaiseTopMost();
             }
 
-            // 8. Render & present (skip redundant frames during calm idle/sleep; keep animated custom GIFs smooth)
+            // 8. Render & present main cat (skip redundant frames during calm idle/sleep; keep animated custom GIFs smooth)
             double calmInterval = (_customSkin != null && _customSkin.Resolve(_state) != null && _customSkin.Resolve(_state).IsAnimated) ? 0.050 : 0.080;
             bool needRender = _forceRender || moved || (_state != _lastRenderedState) || !calmState || (nowSec - _lastRenderSec >= calmInterval);
             if (needRender)
@@ -968,6 +1452,19 @@ namespace CatCursorApp
                 _lastWinX = winX;
                 _lastWinY = winY;
                 RenderAndPresent(winX, winY);
+            }
+
+            // 9. Update & render Dual-Cat Companion (shares our D3D11 GpuSdfRenderer with zero extra GPU devices!)
+            if (_dualCatEnabled && _partnerCat != null && _partnerCat.Visible)
+            {
+                CatSkin partnerSkin = PartnerCatForm.ResolvePartnerSkin(_skin, _partnerSkinOverride);
+                _partnerCat.UpdateAndRender(
+                    dt, nowSec, _globalTime, workArea,
+                    _catX, _catY, _catVx, _catVy, _catSpeedSmooth,
+                    _state, _perchPhase != 0, liftForIme,
+                    _targetX, _targetY, moveDelta, _idleSeconds,
+                    _scale, partnerSkin, _fatigueEnabled, _soundEnabled, _showBones,
+                    _typingHand, _typingCombo, _lastVolumeScalar, _gpuSdf);
             }
         }
 
@@ -991,18 +1488,25 @@ namespace CatCursorApp
             }
             else
             {
-                CatSdfRenderer.RenderToBuffer(
-                    _dibBitsPtr,
-                    CanvasPx, CanvasPx, CanvasPx * 4,
-                    _frameGraphics,
+                bool gpuOk = (_gpuSdf != null && _gpuSdf.IsAvailable) && _gpuSdf.RenderToBuffer(
+                    _dibBitsPtr, CanvasPx * 4, _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
-                    _scale,
-                    _skin,
-                    _blendedPose,
-                    _yawDeg,
-                    _showBones);
+                    _scale, _skin, _blendedPose, _yawDeg, _showBones);
+                if (!gpuOk)
+                {
+                    CatSdfRenderer.RenderToBuffer(
+                        _dibBitsPtr,
+                        CanvasPx, CanvasPx, CanvasPx * 4,
+                        _frameGraphics,
+                        CanvasPx * 0.5f, CanvasPx * 0.58f,
+                        _scale,
+                        _skin,
+                        _blendedPose,
+                        _yawDeg,
+                        _showBones);
+                }
             }
-            _frameGraphics.Flush();
+            if (_customSkin != null) _frameGraphics.Flush();
 
             Native.SIZE size = new Native.SIZE { cx = CanvasPx, cy = CanvasPx };
             Native.POINT pointSource = new Native.POINT { x = 0, y = 0 };
@@ -1020,7 +1524,11 @@ namespace CatCursorApp
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            _tickTimer.Stop();
+            _vsyncRunning = false;
+            _cachedHwnd = IntPtr.Zero;
+            if (_partnerCat != null) { _partnerCat.Close(); _partnerCat.Dispose(); _partnerCat = null; }
+            if (_caretTracker != null) { _caretTracker.Dispose(); _caretTracker = null; }
+            if (_gpuSdf != null) { _gpuSdf.Dispose(); _gpuSdf = null; }
             if (_rawBuf != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(_rawBuf);
@@ -1062,6 +1570,11 @@ namespace CatCursorApp
             {
                 string summary = CatRenderer.RunBenchmark(40);
                 File.WriteAllText(args[1], summary);
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--test-caret")
+            {
+                File.WriteAllText(args[1], CaretTracker.ProbeOnceDiagnostic());
                 return;
             }
 

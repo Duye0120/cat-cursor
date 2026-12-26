@@ -9,7 +9,8 @@ namespace CatCursorApp
         Tuxedo = 2,
         Calico = 3,
         Siamese = 4,
-        Smoke = 5
+        Smoke = 5,
+        DarkTabby = 6
     }
 
     public enum CatState
@@ -31,7 +32,8 @@ namespace CatCursorApp
         Purr,
         SpinAndFall,
         Stretch,
-        Typing
+        Typing,
+        Tired
     }
 
     public enum FollowMode

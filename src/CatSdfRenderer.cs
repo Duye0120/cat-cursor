@@ -25,36 +25,31 @@ namespace CatCursorApp
         private static readonly float SinElev = (float)Math.Sin(ElevRad);
         private static readonly float CosElev = (float)Math.Cos(ElevRad);
 
-        // Pre-computed scene geometry for one frame (stack/struct friendly, zero GC)
-        private struct SdfScene
+        // Pre-computed scene geometry for one frame (shared by GPU D3D11 HLSL & CPU fallback)
+        public struct SdfScene
         {
             public CatSkin Skin;
             public Pose3D Pose;
 
-            // World-space joints (after root transform + baseYaw)
             public Vec3 Pelvis, Mid, Chest, Neck, Head;
             public Vec3 ShL, ElL, FtL;
             public Vec3 ShR, ElR, FtR;
             public Vec3 HipL, KnL, BkL;
             public Vec3 HipR, KnR, BkR;
 
-            // 6-segment curved tail (7 points)
             public Vec3 T0, T1, T2, T3, T4, T5, T6;
 
-            // Ears (base center -> tip)
             public Vec3 EarL0, EarL1;
             public Vec3 EarR0, EarR1;
 
-            // Head orthonormal basis in world space
             public Vec3 HeadR, HeadU, HeadF;
-
-            // Body orthonormal basis in world space (for 3D coat markings)
             public Vec3 BodyR, BodyU, BodyF;
 
-            // Bounding sphere in world space for fast empty-space rejection
             public Vec3 BoundCenter;
             public float BoundRadius;
         }
+
+        private static readonly ParallelOptions CpuParallelOpts = new ParallelOptions { MaxDegreeOfParallelism = 4 };
 
         // Fast math helpers
         private static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -142,7 +137,7 @@ namespace CatCursorApp
             return hip + dir * (l1 * cosA) + perp * (l1 * sinA);
         }
 
-        private static SdfScene BuildScene(CatSkin skin, Pose3D pose, float baseYawDeg)
+        public static SdfScene BuildScene(CatSkin skin, Pose3D pose, float baseYawDeg)
         {
             SdfScene sc = new SdfScene();
             sc.Skin = skin;
@@ -150,11 +145,14 @@ namespace CatCursorApp
             float baseYawRad = baseYawDeg * (float)Math.PI / 180f;
             float totalYaw = pose.RootYaw + baseYawRad;
 
-            Vec3 pelvisL = new Vec3(pose.PelvisX, pose.PelvisY, pose.PelvisZ);
-            Vec3 chestL = new Vec3(pose.ChestX, pose.ChestY, pose.ChestZ);
+            bool isSlender = (skin == CatSkin.Siamese);
+            bool isChonky = (skin == CatSkin.DarkTabby);
+
+            Vec3 pelvisL = new Vec3(pose.PelvisX, pose.PelvisY, pose.PelvisZ + (isSlender ? -1.0f : 0f));
+            Vec3 chestL = new Vec3(pose.ChestX, pose.ChestY, pose.ChestZ + (isSlender ? 1.0f : 0f));
             Vec3 midL = Vec3.Lerp(pelvisL, chestL, 0.5f);
-            midL.Y -= 1.2f;
-            Vec3 headL = new Vec3(pose.HeadX, pose.HeadY, pose.HeadZ);
+            midL.Y -= isChonky ? 1.8f : (isSlender ? 0.9f : 1.2f);
+            Vec3 headL = new Vec3(pose.HeadX, pose.HeadY + (isSlender ? 0.8f : 0f), pose.HeadZ + (isSlender ? 0.8f : 0f));
             Vec3 neckL = Vec3.Lerp(chestL, headL, 0.48f);
 
             sc.Pelvis = ApplyRoot(pelvisL, pose, baseYawRad);
@@ -194,7 +192,7 @@ namespace CatCursorApp
             sc.BkR = ApplyRoot(ftBRL, pose, baseYawRad);
 
             // 6-segment smooth curved tail
-            float segLen = 46f / 6f;
+            float segLen = (isSlender ? 48f : 46f) / 6f;
             Vec3 cur = pelvisL + new Vec3(0f, 3.0f, -9.5f);
             Vec3[] tArr = new Vec3[7];
             tArr[0] = ApplyRoot(cur, pose, baseYawRad);
@@ -224,14 +222,18 @@ namespace CatCursorApp
             sc.HeadR = RotateEuler(hr, pose.RootPitch, totalYaw, pose.RootRoll).Normalized();
             sc.HeadU = RotateEuler(hu, pose.RootPitch, totalYaw, pose.RootRoll).Normalized();
 
-            // Sculpted rounded-cone ears (base nestled cleanly inside skull crown -> soft pointed tip)
-            Vec3 earLDir = (sc.HeadU * 1.0f + sc.HeadR * (0.36f + pose.EarLSplay * 0.55f) + sc.HeadF * (0.14f + pose.EarLPitch * 0.65f)).Normalized();
-            sc.EarL0 = sc.Head + sc.HeadR * 10.5f + sc.HeadU * 9.5f + sc.HeadF * 1.0f;
-            sc.EarL1 = sc.EarL0 + earLDir * 17.5f;
+            // Sculpted rounded-cone ears (cute plush proportions for all coats; Siamese subtly refined, DarkTabby cozy round)
+            float earSplayBase = isSlender ? 0.38f : 0.36f;
+            float earLen = isSlender ? 18.4f : (isChonky ? 16.4f : 17.5f);
+            float earOffX = isSlender ? 9.8f : 10.5f;
+            float earOffY = isSlender ? 9.4f : 9.5f;
+            Vec3 earLDir = (sc.HeadU * 1.0f + sc.HeadR * (earSplayBase + pose.EarLSplay * 0.55f) + sc.HeadF * (0.14f + pose.EarLPitch * 0.65f)).Normalized();
+            sc.EarL0 = sc.Head + sc.HeadR * earOffX + sc.HeadU * earOffY + sc.HeadF * 1.0f;
+            sc.EarL1 = sc.EarL0 + earLDir * earLen;
 
-            Vec3 earRDir = (sc.HeadU * 1.0f - sc.HeadR * (0.36f + pose.EarRSplay * 0.55f) + sc.HeadF * (0.14f + pose.EarRPitch * 0.65f)).Normalized();
-            sc.EarR0 = sc.Head - sc.HeadR * 10.5f + sc.HeadU * 9.5f + sc.HeadF * 1.0f;
-            sc.EarR1 = sc.EarR0 + earRDir * 17.5f;
+            Vec3 earRDir = (sc.HeadU * 1.0f - sc.HeadR * (earSplayBase + pose.EarRSplay * 0.55f) + sc.HeadF * (0.14f + pose.EarRPitch * 0.65f)).Normalized();
+            sc.EarR0 = sc.Head - sc.HeadR * earOffX + sc.HeadU * earOffY + sc.HeadF * 1.0f;
+            sc.EarR1 = sc.EarR0 + earRDir * earLen;
 
             // Tight world bounding sphere for quick ray rejection
             sc.BoundCenter = new Vec3(
@@ -242,27 +244,36 @@ namespace CatCursorApp
             return sc;
         }
 
-        // Core 3D Smooth-Union Signed Distance Field
+        // Core 3D Smooth-Union Signed Distance Field (with per-breed 3D proportions!)
         private static float MapSdf(ref SdfScene sc, Vec3 p, out int matId)
         {
+            bool isSlender = (sc.Skin == CatSkin.Siamese);
+            bool isChonky = (sc.Skin == CatSkin.DarkTabby);
+            float ts = isSlender ? 0.89f : (isChonky ? 1.12f : 1.0f);
+            float ls = isSlender ? 0.90f : (isChonky ? 1.05f : 1.0f);
+            float tl = isSlender ? 0.86f : (isChonky ? 1.12f : 1.0f);
+
             // 1. Torso: pelvis -> mid -> chest -> neck blended organically
-            float dPelvis = SdRoundCone(p, sc.Pelvis, sc.Mid, 12.6f, 13.0f);
-            float dChest = SdRoundCone(p, sc.Mid, sc.Chest, 13.0f, 12.8f);
-            float dNeck = SdRoundCone(p, sc.Chest, sc.Neck, 10.8f, 9.2f);
+            float dPelvis = SdRoundCone(p, sc.Pelvis, sc.Mid, 12.6f * ts, 13.0f * ts);
+            float dChest = SdRoundCone(p, sc.Mid, sc.Chest, 13.0f * ts, 12.8f * ts);
+            float dNeck = SdRoundCone(p, sc.Chest, sc.Neck, 10.8f * ts, 9.2f * ts);
             float dBody = Smin(Smin(dPelvis, dChest, 5.5f), dNeck, 4.5f);
 
-            // 2. Sculpted 3D Head ellipsoid (cute slightly wide cat cheeks!)
+            // 2. Sculpted 3D Head (adorable soft-round Q-version: Siamese slightly petite, DarkTabby extra plush)
             Vec3 hp = p - sc.Head;
             float hlx = Vec3.Dot(hp, sc.HeadR);
             float hly = Vec3.Dot(hp, sc.HeadU);
             float hlz = Vec3.Dot(hp, sc.HeadF);
-            // Slightly puff lower cheeks for adorable plush silhouette
-            float cheek = SmoothStep(4f, -10f, hly) * 2.4f;
-            float dHead = SdEllipsoidLocal(hlx, hly, hlz, 21.8f + cheek, 17.8f, 19.0f);
+            float cheek = SmoothStep(4f, -10f, hly) * (isSlender ? 1.9f : (isChonky ? 2.9f : 2.4f));
+            float hRx = (isSlender ? 20.4f : (isChonky ? 22.4f : 21.8f)) + cheek;
+            float hRy = isSlender ? 17.2f : (isChonky ? 18.1f : 17.8f);
+            float dHead = SdEllipsoidLocal(hlx, hly, hlz, hRx, hRy, 19.0f);
 
             // 3. Sculpted 3D Ears smoothly melted into skull crown
-            float dEarL = SdRoundCone(p, sc.EarL0, sc.EarL1, 8.2f, 2.2f);
-            float dEarR = SdRoundCone(p, sc.EarR0, sc.EarR1, 8.2f, 2.2f);
+            float earR0 = isSlender ? 8.0f : (isChonky ? 8.4f : 8.2f);
+            float earR1 = isSlender ? 2.1f : (isChonky ? 2.4f : 2.2f);
+            float dEarL = SdRoundCone(p, sc.EarL0, sc.EarL1, earR0, earR1);
+            float dEarR = SdRoundCone(p, sc.EarR0, sc.EarR1, earR0, earR1);
             float dEars = Math.Min(dEarL, dEarR);
             float dHeadWithEars = Smin(dHead, dEars, 3.2f);
 
@@ -270,28 +281,28 @@ namespace CatCursorApp
 
             // 4. 4 Limbs (2-bone IK round cones + rounded paws)
             float dFL = Math.Min(
-                SdRoundCone(p, sc.ShL, sc.ElL, 5.6f, 4.5f),
-                SdRoundCone(p, sc.ElL, sc.FtL, 4.5f, 4.4f));
+                SdRoundCone(p, sc.ShL, sc.ElL, 5.6f * ls, 4.5f * ls),
+                SdRoundCone(p, sc.ElL, sc.FtL, 4.5f * ls, 4.4f * ls));
             float dFR = Math.Min(
-                SdRoundCone(p, sc.ShR, sc.ElR, 5.6f, 4.5f),
-                SdRoundCone(p, sc.ElR, sc.FtR, 4.5f, 4.4f));
+                SdRoundCone(p, sc.ShR, sc.ElR, 5.6f * ls, 4.5f * ls),
+                SdRoundCone(p, sc.ElR, sc.FtR, 4.5f * ls, 4.4f * ls));
             float dBL = Math.Min(
-                SdRoundCone(p, sc.HipL, sc.KnL, 7.2f, 5.2f),
-                SdRoundCone(p, sc.KnL, sc.BkL, 5.1f, 4.5f));
+                SdRoundCone(p, sc.HipL, sc.KnL, 7.2f * ls, 5.2f * ls),
+                SdRoundCone(p, sc.KnL, sc.BkL, 5.1f * ls, 4.5f * ls));
             float dBR = Math.Min(
-                SdRoundCone(p, sc.HipR, sc.KnR, 7.2f, 5.2f),
-                SdRoundCone(p, sc.KnR, sc.BkR, 5.1f, 4.5f));
+                SdRoundCone(p, sc.HipR, sc.KnR, 7.2f * ls, 5.2f * ls),
+                SdRoundCone(p, sc.KnR, sc.BkR, 5.1f * ls, 4.5f * ls));
 
             float dLegs = Math.Min(Math.Min(dFL, dFR), Math.Min(dBL, dBR));
             d = Smin(d, dLegs, 3.2f);
 
             // 5. 6-Segment Smooth Tapered Tail
-            float dTail = SdRoundCone(p, sc.T0, sc.T1, 4.6f, 4.2f);
-            dTail = Math.Min(dTail, SdRoundCone(p, sc.T1, sc.T2, 4.2f, 3.8f));
-            dTail = Math.Min(dTail, SdRoundCone(p, sc.T2, sc.T3, 3.8f, 3.4f));
-            dTail = Math.Min(dTail, SdRoundCone(p, sc.T3, sc.T4, 3.4f, 3.0f));
-            dTail = Math.Min(dTail, SdRoundCone(p, sc.T4, sc.T5, 3.0f, 2.7f));
-            dTail = Math.Min(dTail, SdRoundCone(p, sc.T5, sc.T6, 2.7f, 2.5f));
+            float dTail = SdRoundCone(p, sc.T0, sc.T1, 4.6f * tl, 4.2f * tl);
+            dTail = Math.Min(dTail, SdRoundCone(p, sc.T1, sc.T2, 4.2f * tl, 3.8f * tl));
+            dTail = Math.Min(dTail, SdRoundCone(p, sc.T2, sc.T3, 3.8f * tl, 3.4f * tl));
+            dTail = Math.Min(dTail, SdRoundCone(p, sc.T3, sc.T4, 3.4f * tl, 3.0f * tl));
+            dTail = Math.Min(dTail, SdRoundCone(p, sc.T4, sc.T5, 3.0f * tl, 2.7f * tl));
+            dTail = Math.Min(dTail, SdRoundCone(p, sc.T5, sc.T6, 2.7f * tl, 2.5f * tl));
             d = Smin(d, dTail, 3.0f);
 
             // 6. Optional cute collar / bow-tie for Tuxedo & Smoke!
@@ -327,9 +338,11 @@ namespace CatCursorApp
             else if (dTail <= dBody && dTail <= dLegs) matId = 4;
             else
             {
-                float dPaw = Math.Min(
-                    Math.Min(SdSphere(p, sc.FtL, 5.2f), SdSphere(p, sc.FtR, 5.2f)),
-                    Math.Min(SdSphere(p, sc.BkL, 5.2f), SdSphere(p, sc.BkR, 5.2f)));
+                float dPaw;
+                float pawR = isSlender ? 6.4f : 5.2f;
+                dPaw = Math.Min(
+                    Math.Min(SdSphere(p, sc.FtL, pawR), SdSphere(p, sc.FtR, pawR)),
+                    Math.Min(SdSphere(p, sc.BkL, pawR), SdSphere(p, sc.BkR, pawR)));
                 matId = (dPaw <= d + 1.8f) ? 3 : 0;
             }
             return d;
@@ -472,21 +485,82 @@ namespace CatCursorApp
                     break;
 
                 case CatSkin.Siamese:
-                    // Warm cream body with dark chocolate points (mask, ears, paws, tail)
-                    cr = 0.92f; cg = 0.87f; cb = 0.78f;
-                    rimR = 1.0f; rimG = 0.95f; rimB = 0.86f; rimStrength = 0.18f;
+                    // Adorable Seal-Point Siamese: warm cream fur, soft toasted mocha back saddle, warm espresso-chocolate mask/ears/paws/tail
+                    cr = 0.93f; cg = 0.88f; cb = 0.79f;
+                    rimR = 1.0f; rimG = 0.96f; rimB = 0.88f; rimStrength = 0.18f;
                     if (matId == 2 || matId == 3 || matId == 4)
                     {
-                        cr = 0.25f; cg = 0.17f; cb = 0.13f;
-                        rimR = 0.55f; rimG = 0.44f; rimB = 0.36f; rimStrength = 0.26f;
+                        cr = 0.21f; cg = 0.15f; cb = 0.12f;
+                        rimR = 0.54f; rimG = 0.43f; rimB = 0.35f; rimStrength = 0.26f;
                     }
                     else if (matId == 1)
                     {
-                        // Soft gradient facial mask
-                        float mask = SmoothStep(7f, 15.5f, hlz) * SmoothStep(15.5f, 7f, (float)Math.Sqrt(hlx * hlx + (hly + 1f) * (hly + 1f)));
-                        cr += (0.24f - cr) * mask;
-                        cg += (0.16f - cg) * mask;
-                        cb += (0.12f - cb) * mask;
+                        // Soft fuzzy espresso-chocolate mask blending gently into creamy cheeks
+                        float rFace = (float)Math.Sqrt(hlx * hlx + (hly + 0.8f) * (hly + 0.8f));
+                        float mask = SmoothStep(6.0f, 15.2f, hlz) * SmoothStep(16.2f, 6.8f, rFace);
+                        cr += (0.20f - cr) * mask;
+                        cg += (0.145f - cg) * mask;
+                        cb += (0.115f - cb) * mask;
+                    }
+                    else if (matId == 0)
+                    {
+                        // Gentle toasted warm mocha back saddle fading smoothly to creamy chest & belly
+                        float saddle = SmoothStep(-2.5f, 6.5f, bly) * SmoothStep(14.5f, 4.5f, Math.Abs(blx)) * SmoothStep(15.0f, -1.0f, blz);
+                        cr += (0.48f - cr) * saddle * 0.72f;
+                        cg += (0.40f - cg) * saddle * 0.72f;
+                        cb += (0.34f - cb) * saddle * 0.72f;
+                    }
+                    break;
+
+                case CatSkin.DarkTabby:
+                    // Chonky Black-Smoke Ghost Tabby (黑烟虎斑狸花): charcoal-smoke undercoat, obsidian tiger stripes, signature silvery chest ruff!
+                    cr = 0.19f; cg = 0.195f; cb = 0.205f;
+                    rimR = 0.60f; rimG = 0.62f; rimB = 0.65f; rimStrength = 0.34f; diffBoost = 0.24f;
+                    if (matId == 3)
+                    {
+                        // Solid velvet black paws
+                        cr = 0.048f; cg = 0.050f; cb = 0.056f;
+                    }
+                    else if (matId == 2)
+                    {
+                        // Charcoal-black ears
+                        cr = 0.082f; cg = 0.084f; cb = 0.090f;
+                    }
+                    else if (matId == 4)
+                    {
+                        // Obsidian ringed tabby tail
+                        float td = (p - sc.T0).Length();
+                        if (td > 34f || (float)Math.Sin(td * 0.78f) > 0.08f) { cr = 0.048f; cg = 0.050f; cb = 0.056f; }
+                    }
+                    else if (matId == 1)
+                    {
+                        // Subtle silvery cheek dust + dark forehead M-mark & cheek tabby stripes
+                        float cheekDust = SmoothStep(2.0f, -8.0f, hly) * SmoothStep(7.0f, 15.0f, Math.Abs(hlx)) * 0.22f;
+                        cr += 0.12f * cheekDust; cg += 0.12f * cheekDust; cb += 0.13f * cheekDust;
+                        float mStripe = (hly > 4.5f && hlz > 3.0f && Math.Abs(hlx) < 13.0f) ? SmoothStep(0.18f, 0.58f, (float)Math.Cos(hlx * 0.74f)) : 0f;
+                        float cheekStripe = (hly < 2.5f && hly > -9.0f && Math.Abs(hlx) > 8.0f) ? SmoothStep(0.15f, 0.55f, (float)Math.Sin(hly * 0.85f)) : 0f;
+                        float sAmt = Math.Max(mStripe, cheekStripe);
+                        cr += (0.048f - cr) * sAmt;
+                        cg += (0.050f - cg) * sAmt;
+                        cb += (0.056f - cb) * sAmt;
+                    }
+                    else if (matId == 0)
+                    {
+                        // Silvery smoke undercoat sheen + signature silver-white throat/chest ruff + bold obsidian tiger stripes
+                        float flankSheen = SmoothStep(5.0f, -6.0f, bly) * 0.42f;
+                        cr += 0.10f * flankSheen; cg += 0.105f * flankSheen; cb += 0.11f * flankSheen;
+                        float spine = SmoothStep(5.8f, 2.2f, Math.Abs(blx)) * SmoothStep(3.0f, 8.5f, bly);
+                        float wave = (float)Math.Sin(blz * 0.46f + Math.Abs(blx) * 0.22f + (float)Math.Sin(bly * 0.28f) * 1.0f);
+                        float ribs = SmoothStep(0.18f, 0.62f, wave) * SmoothStep(-9.5f, -0.5f, bly);
+                        float stripe = Math.Max(spine, ribs * SmoothStep(14.0f, 6.5f, blz));
+                        cr += (0.046f - cr) * stripe;
+                        cg += (0.048f - cg) * stripe;
+                        cb += (0.054f - cb) * stripe;
+                        // Signature silver-grey throat/chest tuft right under the chin!
+                        float ruff = SmoothStep(4.5f, 12.0f, blz) * SmoothStep(9.5f, 2.5f, Math.Abs(blx)) * SmoothStep(-6.5f, 1.5f, bly) * SmoothStep(7.5f, 2.5f, bly);
+                        cr += (0.64f - cr) * ruff * 0.68f;
+                        cg += (0.66f - cg) * ruff * 0.68f;
+                        cb += (0.68f - cb) * ruff * 0.68f;
                     }
                     break;
 
@@ -524,7 +598,7 @@ namespace CatCursorApp
             }
 
             // Cute soft pink inner ear on front face of ears for light/striped coats
-            if (matId == 2 && sc.Skin != CatSkin.Black && sc.Skin != CatSkin.Siamese)
+            if (matId == 2 && sc.Skin != CatSkin.Black && sc.Skin != CatSkin.Siamese && sc.Skin != CatSkin.DarkTabby)
             {
                 float frontEar = Vec3.Dot(n, sc.HeadF);
                 if (frontEar > 0.55f)
@@ -562,11 +636,10 @@ namespace CatCursorApp
                 float az = (float)Math.Atan2(hlx, hlz);
                 float el = (float)Math.Asin(Clamp(hly / hLen, -1f, 1f));
 
-                // 1. Eyes (left & right symmetrically at az = ±0.43 rad, el = 0.04 rad)
+                // 1. Eyes (adorable big round luminous eyes for every cat!)
                 float side = (az >= 0f) ? 1f : -1f;
                 float daz = az - side * 0.43f;
                 float del = el - 0.04f;
-                // Convert angular offset into local tangent pixels (radius ~21)
                 float ex = daz * 21.0f;
                 float ey = del * 18.5f;
                 float eyeR = 5.4f;
@@ -582,9 +655,10 @@ namespace CatCursorApp
 
                     if (sc.Skin == CatSkin.Black) { erR = 0.92f; erG = 0.72f; erB = 0.24f; puR = 0.04f; puG = 0.04f; puB = 0.05f; }
                     else if (sc.Skin == CatSkin.Tuxedo) { erR = 0.42f; erG = 0.84f; erB = 0.34f; puR = 0.05f; puG = 0.06f; puB = 0.07f; }
-                    else if (sc.Skin == CatSkin.Siamese) { erR = 0.34f; erG = 0.72f; erB = 0.98f; puR = 0.05f; puG = 0.09f; puB = 0.16f; }
+                    else if (sc.Skin == CatSkin.Siamese) { erR = 0.52f; erG = 0.79f; erB = 0.98f; puR = 0.04f; puG = 0.06f; puB = 0.12f; }
                     else if (sc.Skin == CatSkin.Calico) { erR = 0.40f; erG = 0.76f; erB = 0.58f; puR = 0.06f; puG = 0.06f; puB = 0.06f; }
                     else if (sc.Skin == CatSkin.Smoke) { erR = 0.95f; erG = 0.78f; erB = 0.24f; puR = 0.06f; puG = 0.06f; puB = 0.07f; }
+                    else if (sc.Skin == CatSkin.DarkTabby) { erR = 0.84f; erG = 0.87f; erB = 0.46f; puR = 0.05f; puG = 0.05f; puB = 0.06f; }
                     else { erR = 0.99f; erG = 0.95f; erB = 0.85f; puR = 0.10f; puG = 0.05f; puB = 0.02f; } // Orange
 
                     float lidR = hollow ? erR : 0.18f;
@@ -629,28 +703,30 @@ namespace CatCursorApp
                         float inside = SmoothStep(eyeR + 0.45f, eyeR - 0.45f, dEye);
                         if (inside > 0.01f)
                         {
-                            float px = ex - pose.EyeLookX * 1.4f;
-                            float py = eyScaled + pose.EyeLookY * 1.2f;
+                            float px = ex - pose.EyeLookX * 2.55f;
+                            float py = eyScaled + pose.EyeLookY * 2.15f;
                             float dP = (float)Math.Sqrt(px * px + py * py);
                             if (hollow)
                             {
-                                // Signature Black Cat glowing amber ring + dark center + subtle gleam
-                                float ring = SmoothStep(eyeR - 2.35f, eyeR - 1.45f, dEye);
-                                float hr = puR + (erR - puR) * ring;
-                                float hg = puG + (erG - puG) * ring;
-                                float hb = puB + (erB - puB) * ring;
-                                float gleam = SmoothStep(1.35f, 0.4f, (float)Math.Sqrt((px + 1.1f) * (px + 1.1f) + (py - 1.2f) * (py - 1.2f)));
-                                hr += (0.98f - hr) * gleam * 0.35f;
-                                hg += (0.86f - hg) * gleam * 0.35f;
-                                hb += (0.42f - hb) * gleam * 0.35f;
+                                // Signature Black Cat glowing amber iris with clear dark tracking pupil & crisp gleam
+                                float ring = SmoothStep(eyeR - 2.45f, eyeR - 1.50f, dEye);
+                                float pupilTrack = SmoothStep(2.55f, 1.85f, dP);
+                                float irisMask = Clamp(ring + (1f - pupilTrack) * 0.38f, 0f, 1f);
+                                float hr = puR + (erR - puR) * irisMask;
+                                float hg = puG + (erG - puG) * irisMask;
+                                float hb = puB + (erB - puB) * irisMask;
+                                float gleam = SmoothStep(1.30f, 0.35f, (float)Math.Sqrt((px + 1.0f) * (px + 1.0f) + (py - 1.15f) * (py - 1.15f)));
+                                hr += (1.0f - hr) * gleam * 0.55f;
+                                hg += (0.92f - hg) * gleam * 0.55f;
+                                hb += (0.55f - hb) * gleam * 0.55f;
                                 r += (hr - r) * inside;
                                 g += (hg - g) * inside;
                                 b += (hb - b) * inside;
                             }
                             else
                             {
-                                // Glossy sculpted eye with sclera/iris + crisp pupil + white catchlight!
-                                float pupilMask = SmoothStep(eyeR * 0.66f + 0.4f, eyeR * 0.66f - 0.4f, dP);
+                                // Glossy sculpted eye with sclera/iris + expressive tracking pupil + white catchlight!
+                                float pupilMask = SmoothStep(eyeR * 0.60f + 0.38f, eyeR * 0.60f - 0.38f, dP);
                                 float hr = erR + (puR - erR) * pupilMask;
                                 float hg = erG + (puG - erG) * pupilMask;
                                 float hb = erB + (puB - erB) * pupilMask;
@@ -694,9 +770,10 @@ namespace CatCursorApp
                     float nm = SmoothStep(1.1f, 0.72f, nd);
                     if (nm > 0.01f)
                     {
-                        float nr = (sc.Skin == CatSkin.Siamese) ? 0.16f : 0.90f;
-                        float ng = (sc.Skin == CatSkin.Siamese) ? 0.11f : 0.50f;
-                        float nb = (sc.Skin == CatSkin.Siamese) ? 0.09f : 0.54f;
+                    bool darkNose = (sc.Skin == CatSkin.Siamese || sc.Skin == CatSkin.DarkTabby);
+                    float nr = darkNose ? 0.11f : 0.90f;
+                    float ng = darkNose ? 0.09f : 0.50f;
+                    float nb = darkNose ? 0.09f : 0.54f;
                         r += (nr - r) * nm;
                         g += (ng - g) * nm;
                         b += (nb - b) * nm;
@@ -768,6 +845,18 @@ namespace CatCursorApp
             DrawFxAndBones(g, ref sc, cx, groundCy, s, showBones);
         }
 
+        public static bool HasActiveFx(Pose3D pose, bool showBones)
+        {
+            return showBones
+                || pose.FxImpactL > 0.05f
+                || pose.FxImpactR > 0.05f
+                || pose.FxHearts > 0.05f
+                || pose.FxPurr > 0.05f
+                || pose.FxStars > 0.05f
+                || pose.FxZzz > 0.05f
+                || pose.FxMeow > 0.05f;
+        }
+
         public static unsafe void RenderToBuffer(
             IntPtr scan0Ptr,
             int w, int h, int stride,
@@ -783,9 +872,13 @@ namespace CatCursorApp
             float s = scale * 0.95f;
             float groundCy = cy + 32f * scale;
             RaymarchToBuffer(scan0Ptr, w, h, stride, sc, cx, groundCy, s);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            DrawFxAndBones(g, ref sc, cx, groundCy, s, showBones);
+            if (HasActiveFx(pose, showBones))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                DrawFxAndBones(g, ref sc, cx, groundCy, s, showBones);
+                g.Flush();
+            }
         }
 
         private static unsafe void RaymarchToBuffer(
@@ -831,7 +924,7 @@ namespace CatCursorApp
             float tileSkipThreshold = outlineLimit + tileHalfDiagWorld + 1.5f;
             int tileRows = (maxY - minY + Tile) / Tile;
 
-            Parallel.For(0, tileRows, tr =>
+            Parallel.For(0, tileRows, CpuParallelOpts, tr =>
             {
                 int ty0 = minY + tr * Tile;
                 int ty1 = Math.Min(maxY, ty0 + Tile - 1);
@@ -986,7 +1079,7 @@ namespace CatCursorApp
             return new PointF(cx + w.X * s, cy - (w.Y * CosElev - w.Z * SinElev) * s);
         }
 
-        private static void DrawFxAndBones(Graphics g, ref SdfScene sc, float cx, float cy, float s, bool showBones)
+        public static void DrawFxAndBones(Graphics g, ref SdfScene sc, float cx, float cy, float s, bool showBones)
         {
             Pose3D pose = sc.Pose;
             PointF headP = Proj(sc.Head, cx, cy, s);
@@ -1028,6 +1121,50 @@ namespace CatCursorApp
                     float sy = headP.Y - 26f * s + (float)Math.Sin(ang) * 8f * s;
                     float sz = (5.2f + 1.4f * (float)Math.Sin(ang)) * s;
                     DrawFourPointStar(g, sx, sy, sz, Color.FromArgb((int)(255 * pose.FxStars), 234, 183, 60));
+                }
+            }
+
+            // 3b. Tired sweat drop & cute panting breath puffs
+            if (pose.FxSweat > 0.05f)
+            {
+                float dropPhase = (pose.FxPhase * 0.95f) % 1f;
+                float dropAlpha = pose.FxSweat * (float)Math.Sin(dropPhase * (float)Math.PI);
+                if (dropAlpha > 0.06f)
+                {
+                    float dx = headP.X + 18.5f * s;
+                    float dy = headP.Y - 12f * s + dropPhase * 13f * s;
+                    float dr = 4.2f * s;
+                    int a = (int)(235 * dropAlpha);
+                    using (GraphicsPath gp = new GraphicsPath())
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(a, 118, 198, 250)))
+                    using (Pen outline = new Pen(Color.FromArgb(a, 54, 134, 206), Math.Max(1.0f, 1.2f * s)))
+                    {
+                        gp.AddBezier(dx, dy - dr * 1.35f, dx - dr * 1.1f, dy + dr * 0.25f, dx - dr * 0.85f, dy + dr * 1.15f, dx, dy + dr * 1.15f);
+                        gp.AddBezier(dx, dy + dr * 1.15f, dx + dr * 0.85f, dy + dr * 1.15f, dx + dr * 1.1f, dy + dr * 0.25f, dx, dy - dr * 1.35f);
+                        gp.CloseFigure();
+                        g.FillPath(br, gp);
+                        g.DrawPath(outline, gp);
+                    }
+                    using (SolidBrush hi = new SolidBrush(Color.FromArgb((int)(210 * dropAlpha), 245, 252, 255)))
+                    {
+                        g.FillEllipse(hi, dx - dr * 0.35f, dy + dr * 0.05f, dr * 0.42f, dr * 0.55f);
+                    }
+                }
+                // Soft white panting "huff" puffs
+                for (int i = 0; i < 2; i++)
+                {
+                    float puffPhase = (pose.FxPhase * 1.35f + i * 0.5f) % 1f;
+                    float puffAlpha = pose.FxSweat * (float)Math.Sin(puffPhase * (float)Math.PI) * 0.72f;
+                    if (puffAlpha > 0.05f)
+                    {
+                        float px = headP.X - (14f + puffPhase * 14f) * s;
+                        float py = headP.Y + (4f - puffPhase * 9f) * s;
+                        float pr = (2.4f + puffPhase * 2.8f) * s;
+                        using (SolidBrush pbr = new SolidBrush(Color.FromArgb((int)(255 * puffAlpha), 248, 250, 255)))
+                        {
+                            g.FillEllipse(pbr, px - pr, py - pr, pr * 2f, pr * 2f);
+                        }
+                    }
                 }
             }
 

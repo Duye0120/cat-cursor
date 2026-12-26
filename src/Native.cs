@@ -217,5 +217,142 @@ namespace CatCursorApp
 
         [DllImport("kernel32.dll")]
         public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmFlush();
+
+        public const int WM_APP = 0x8000;
+        public const int WM_APP_VSYNC = WM_APP + 17;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        public const int GWL_STYLE = -16;
+        public const int WS_CAPTION = 0x00C00000;
+        public const int WS_THICKFRAME = 0x00040000;
+        public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+
+        public const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+        public const int QUNS_PRESENTATION_MODE = 4;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int pquns);
+
+        private static readonly System.Text.StringBuilder _classBuf = new System.Text.StringBuilder(128);
+
+        public static bool IsShellDesktopClass(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return true;
+            _classBuf.Length = 0;
+            if (GetClassName(hwnd, _classBuf, _classBuf.Capacity) <= 0) return false;
+            string cls = _classBuf.ToString();
+            return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd"
+                || cls == "Shell_SecondaryTrayWnd" || cls == "DV2ControlHost"
+                || cls == "Windows.UI.Core.CoreWindow" || cls == "NotifyIconOverflowWindow";
+        }
+
+        public static bool TryGetVisibleWindowBounds(IntPtr hwnd, out RECT rect)
+        {
+            rect = new RECT();
+            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+            int hr = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, Marshal.SizeOf(typeof(RECT)));
+            if (hr == 0 && (rect.Right - rect.Left) > 80 && (rect.Bottom - rect.Top) > 60)
+                return true;
+            return GetWindowRect(hwnd, out rect) && (rect.Right - rect.Left) > 80 && (rect.Bottom - rect.Top) > 60;
+        }
+
+        public static bool IsForegroundFullscreen(IntPtr ignoreHwnd1, IntPtr ignoreHwnd2)
+        {
+            try
+            {
+                int quns;
+                if (SHQueryUserNotificationState(out quns) == 0)
+                {
+                    if (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_PRESENTATION_MODE)
+                        return true;
+                }
+
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == ignoreHwnd1 || fg == ignoreHwnd2) return false;
+                if (IsShellDesktopClass(fg) || IsIconic(fg) || !IsWindowVisible(fg)) return false;
+
+                RECT r;
+                if (!GetWindowRect(fg, out r)) return false;
+
+                IntPtr hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                if (hMon == IntPtr.Zero) return false;
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (!GetMonitorInfo(hMon, ref mi)) return false;
+
+                RECT m = mi.rcMonitor;
+                bool coversMonitor = r.Left <= m.Left + 2 && r.Top <= m.Top + 2
+                                     && r.Right >= m.Right - 2 && r.Bottom >= m.Bottom - 2;
+                if (!coversMonitor) return false;
+
+                // Normal maximized desktop apps retain BOTH WS_CAPTION and WS_THICKFRAME;
+                // F11 / YouTube / Bilibili / borderless fullscreen games strip caption or thickframe (or cover exact monitor beyond taskbar)
+                int style = GetWindowLong(fg, GWL_STYLE);
+                bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+                bool hasThickFrame = (style & WS_THICKFRAME) != 0;
+                if (!hasCaption || !hasThickFrame) return true;
+
+                // If taskbar is visible (rcWork smaller than rcMonitor), a window covering ALL of rcMonitor is true fullscreen
+                bool taskbarExists = (mi.rcWork.Bottom < m.Bottom - 4) || (mi.rcWork.Top > m.Top + 4)
+                                     || (mi.rcWork.Left > m.Left + 4) || (mi.rcWork.Right < m.Right - 4);
+                return taskbarExists;
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 }

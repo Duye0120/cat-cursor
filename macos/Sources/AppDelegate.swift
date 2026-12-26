@@ -43,8 +43,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var scale: CGFloat = 0.78
     private var soundEnabled: Bool = true
     private var keyboardEnabled: Bool = true
+    private var fatigueEnabled: Bool = true
+    private var dualCatEnabled: Bool = false
+    private var partnerSkinOverride: String? = nil // nil = Smart Auto-Pair (Siamese <-> DarkTabby)
+    private var perchEnabled: Bool = true
+    private var autoHideFullscreen: Bool = true
+    private var hiddenForFullscreen: Bool = false
+    private var lastFullscreenCheck: TimeInterval = 0
     private var showBones: Bool = false
     private var paused: Bool = false
+    private var stamina: CGFloat = 1.0
+    private var isExhausted: Bool = false
+    private var partnerCat: PartnerCatController?
+    private var perchPhase: Int = 0 // 0 = None, 1 = WalkingToPerch, 2 = Perched
+    private var perchX: CGFloat = 0
+    private var perchY: CGFloat = 0
+    private var perchSitTimer: CGFloat = 0
     private var availableRelease: ReleaseInfo?
     private var updateCheckRunning: Bool = false
 
@@ -63,6 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settleStartAng: CGFloat = 0
     private var settleSweepAng: CGFloat = 0
     private var settleRadius: CGFloat = 52
+    private var teaseTimer: CGFloat = 0
+    private var petRubAccum: CGFloat = 0
+    private var petSoundCooldown: CGFloat = 0
     private var lungeAmount: CGFloat = 0
     private var lungeDirX: CGFloat = 0
     private var lungeDirY: CGFloat = 0
@@ -134,17 +151,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         catY = mouse.y + anchorOffsetY
 
         setupOverlayPanel()
+        syncPartnerVisibility()
         setupStatusBar()
         setupInputMonitors()
         registerGlobalMenuHotKey()
 
         volumeWatcher.onVolumeChanged = { [weak self] vol in
             DispatchQueue.main.async {
-                guard let self = self, !self.paused else { return }
+                guard let self = self, !self.paused, !self.hiddenForFullscreen else { return }
                 self.lastVolumeScalar = vol
                 self.idleSeconds = 0
                 self.triggerState(.meow, duration: 1.15)
                 self.meowBubbleTimer = 1.25
+                if self.partnerCat?.isVisible == true { self.partnerCat?.triggerReaction(.meow, duration: 1.05) }
                 if self.soundEnabled {
                     CatSound.shared.playMeow(volumeScalar: vol, customWavURL: self.customSkin?.customMeowWavURL)
                 }
@@ -158,9 +177,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         lastTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 90.0, repeats: true) { [weak self] _ in
+        var refreshHz: Double = 60.0
+        if #available(macOS 12.0, *), let hz = NSScreen.main?.maximumFramesPerSecond, hz >= 30 {
+            refreshHz = Double(min(hz, 120))
+        }
+        let timer = Timer(timeInterval: 1.0 / refreshHz, repeats: true) { [weak self] _ in
             self?.onTick()
         }
+        timer.tolerance = 0.001
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
 
@@ -257,12 +281,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func syncPartnerVisibility() {
+        let shouldShow = dualCatEnabled && !paused && !hiddenForFullscreen
+        if shouldShow {
+            if partnerCat == nil { partnerCat = PartnerCatController() }
+            partnerCat?.showNear(mainX: catX, mainY: catY, scale: scale)
+        } else {
+            partnerCat?.hide()
+        }
+    }
+
+    private func isFrontmostFullscreen() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier { return false }
+        if front.bundleIdentifier == "com.apple.finder" { return false }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let pid = front.processIdentifier
+        for info in list {
+            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
+                  let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let w = boundsDict["Width"], let h = boundsDict["Height"], w > 300, h > 200 else { continue }
+            for scr in NSScreen.screens {
+                if abs(w - scr.frame.width) <= 4 && abs(h - scr.frame.height) <= 4 {
+                    return true
+                }
+            }
+            break
+        }
+        return false
+    }
+
+    private func findWindowPerchTarget(work: NSRect) -> (CGFloat, CGFloat) {
+        let catHalfW: CGFloat = 38 * scale
+        let catTop: CGFloat = 42 * scale
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? work.maxY
+
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           front.bundleIdentifier != "com.apple.finder",
+           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let pid = front.processIdentifier
+            for info in list {
+                guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
+                      let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                      let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
+                      let bx = boundsDict["X"], let by = boundsDict["Y"],
+                      let bw = boundsDict["Width"], let bh = boundsDict["Height"],
+                      bw >= 300, bh >= 160 else { continue }
+                let cocoaTop = primaryMaxY - by
+                if cocoaTop <= work.maxY - (catTop + 6) && cocoaTop >= work.minY + 85 * scale {
+                    let minX = max(work.minX + catHalfW + 10, bx + 110 * scale) // clear of macOS traffic lights
+                    let maxX = min(work.maxX - catHalfW - 10, bx + bw - 70 * scale)
+                    if maxX > minX + 20 {
+                        let px = max(minX, min(maxX, catX))
+                        let py = cocoaTop + 16 * scale
+                        return (px, py)
+                    }
+                }
+                break
+            }
+        }
+        // Maximized / desktop -> cozy perch right on top of the bottom Dock shelf!
+        let px = max(work.minX + catHalfW + 40 * scale, min(work.maxX - catHalfW - 40 * scale, catX))
+        let py = work.minY + 26 * scale
+        return (px, py)
+    }
+
+    private func startPerchNow() {
+        guard followMode != .instantLock else { return }
+        let cur = NSEvent.mouseLocation
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cur) }) ?? NSScreen.main
+        let work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let (px, py) = findWindowPerchTarget(work: work)
+        perchX = px; perchY = py
+        perchPhase = 1
+        perchSitTimer = 0
+        settlingCircle = false
+        isChasing = false
+        overrideDuration = 0
+    }
+
     private func handleEvent(_ ev: NSEvent) {
-        guard !paused else { return }
+        guard !paused, !hiddenForFullscreen else { return }
         switch ev.type {
         case .leftMouseDown:
             leftDown = true
             dragAccumDist = 0
+            perchPhase = 0
             if state != .spinAndFall {
                 idleSeconds = 0
                 startPlayfulBatLunge(9.5 * scale)
@@ -272,12 +380,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             leftDown = false
             dragAccumDist = 0
         case .rightMouseDown:
+            perchPhase = 0
             if state != .spinAndFall {
                 idleSeconds = 0
                 startPlayfulBatLunge(9.5 * scale)
                 triggerState(.rightPaw, duration: 0.58)
             }
         case .otherMouseDown:
+            perchPhase = 0
             if state != .spinAndFall {
                 idleSeconds = 0
                 startPlayfulBatLunge(12.0 * scale)
@@ -287,8 +397,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dy = ev.scrollingDeltaY
             if abs(dy) > 0.1 && state != .spinAndFall {
                 idleSeconds = 0
+                perchPhase = 0
                 rollVel = dy > 0 ? 540 : -540
                 triggerState(.roll, duration: 0.55)
+                if partnerCat?.isVisible == true { partnerCat?.triggerReaction(.roll, duration: 0.55, rollVel: -rollVel * 0.85) }
             }
         case .keyDown:
             guard keyboardEnabled, state != .spinAndFall, state != .meow else { return }
@@ -298,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if kc == 53 || (kc >= 96 && kc <= 122) { return } // Esc / F-keys
 
             idleSeconds = 0
+            perchPhase = 0
             typingStrokeCount += 1
             typingCombo = min(99, typingCombo + 1)
             typingComboDecay = 1.2
@@ -306,12 +419,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if kc == 36 || kc == 76 { // Return / Enter
                 typingHand = 2
                 triggerState(.typing, duration: 0.32)
+                if partnerCat?.isVisible == true { partnerCat?.triggerReaction(.typing, duration: 0.30) }
             } else if kc == 51 || kc == 117 { // Backspace / Forward Delete
                 typingHand = 3
                 triggerState(.typing, duration: 0.28)
+                if partnerCat?.isVisible == true { partnerCat?.triggerReaction(.typing, duration: 0.26) }
             } else {
                 typingHand = (typingHand == 0) ? 1 : 0
                 triggerState(.typing, duration: 0.24)
+                if partnerCat?.isVisible == true { partnerCat?.triggerReaction(.typing, duration: 0.24) }
             }
         default:
             break
@@ -342,6 +458,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func onTick() {
         guard !paused else { return }
         let now = CACurrentMediaTime()
+
+        // Fullscreen game / video auto-hide check (~every 0.50s)
+        if autoHideFullscreen && (now - lastFullscreenCheck >= 0.50) {
+            lastFullscreenCheck = now
+            let isFs = isFrontmostFullscreen()
+            if isFs != hiddenForFullscreen {
+                hiddenForFullscreen = isFs
+                if isFs { panel.orderOut(nil) } else if !paused { panel.orderFrontRegardless() }
+                syncPartnerVisibility()
+                if !isFs { lastTime = now }
+            }
+        } else if !autoHideFullscreen && hiddenForFullscreen {
+            hiddenForFullscreen = false
+            if !paused { panel.orderFrontRegardless() }
+            syncPartnerVisibility()
+        }
+        if hiddenForFullscreen { return }
+
         let rawDt = now - lastTime
         lastTime = now
         let dt = CGFloat(max(0.001, min(0.05, rawDt)))
@@ -352,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if meowBubbleTimer > 0 { meowBubbleTimer -= dt }
         if overrideDuration > 0 { overrideDuration -= dt }
+        if petSoundCooldown > 0 { petSoundCooldown -= dt }
         if typingComboDecay > 0 {
             typingComboDecay -= dt
             if typingComboDecay <= 0 { typingCombo = 0 }
@@ -383,6 +518,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settlingCircle = false
             didSettleCircle = false
             if moveDelta > 4.0 {
+                if perchPhase != 0 {
+                    let wasPerched = (perchPhase == 2)
+                    perchPhase = 0
+                    if wasPerched && overrideDuration <= 0 { triggerState(.wakeUp, duration: 0.35) }
+                }
                 typingLiftTimer = 0
                 if state == .typing { overrideDuration = 0 }
             }
@@ -416,17 +556,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastMouseX = cur.x
         }
         shakeFlips.removeAll { now - $0.time > 0.65 }
+        let preOnCat = hypot(cur.x - catX, cur.y - catY) <= 62 * scale
         if shakeFlips.count >= 4 && (now - lastShakeTime) > 1.2 {
             let totalDist = shakeFlips.reduce(CGFloat(0)) { $0 + $1.dist }
             let avgDist = totalDist / CGFloat(shakeFlips.count)
             shakeFlips.removeAll()
             lastShakeTime = now
             idleSeconds = 0
-            if avgDist > 75 || totalDist > 520 {
+            if (!preOnCat && (avgDist > 75 || totalDist > 520)) || totalDist > 820 {
+                perchPhase = 0
                 triggerState(.spinAndFall, duration: 2.8)
+                if partnerCat?.isVisible == true { partnerCat?.triggerReaction(.spinAndFall, duration: 2.6) }
             } else {
+                stamina = min(1.0, stamina + 0.35)
+                if isExhausted && stamina >= 0.70 { isExhausted = false }
                 triggerState(.purr, duration: 2.2)
-                if soundEnabled { CatSound.shared.playPurr() }
+                if soundEnabled && petSoundCooldown <= 0 {
+                    CatSound.shared.playPurr()
+                    petSoundCooldown = 1.8
+                }
             }
         }
 
@@ -490,32 +638,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 approachDirY = fromMouseY / distToMouse
             }
 
-            let playRadius: CGFloat = (leftDown && dragAccumDist > 12) ? (40 * scale) : (52 * scale)
-            let startChaseDist = playRadius + 24 * scale
-            let stopChaseDist = playRadius + 5 * scale
-            let pokeBackDist = playRadius * 0.68
+            let playRadius: CGFloat = (leftDown && dragAccumDist > 12) ? (58 * scale) : (84 * scale)
+            let startChaseDist = playRadius + 32 * scale
+            let stopChaseDist = playRadius + 8 * scale
+            let petZone: CGFloat = 56 * scale
 
             if distToMouse > startChaseDist { isChasing = true }
             else if distToMouse <= stopChaseDist { isChasing = false }
 
-            // Trigger natural short-arc settle stroll into front-facing Sit after 1.6s of calm
-            if !settlingCircle && !didSettleCircle && !isChasing
-                && idleSeconds >= 1.6 && overrideDuration <= 0
+            let cursorOnCat = !isChasing && (distToMouse <= petZone)
+
+            // Direct on-cat petting! Move cursor onto the cat and gently rub -> happy Purr + hearts + stamina recovery!
+            if cursorOnCat && state != .spinAndFall && state != .meow {
+                if moveDelta > 1.1 && moveDelta < 75 * scale {
+                    petRubAccum += moveDelta
+                    if petRubAccum >= 58 * scale {
+                        petRubAccum = 0
+                        stamina = min(1.0, stamina + 0.30)
+                        if isExhausted && stamina >= 0.70 { isExhausted = false }
+                        if state == .purr {
+                            overrideDuration = max(overrideDuration, 1.45)
+                        } else {
+                            triggerState(.purr, duration: 1.9)
+                        }
+                        if soundEnabled && petSoundCooldown <= 0 {
+                            CatSound.shared.playPurr()
+                            petSoundCooldown = 1.8
+                        }
+                    }
+                } else {
+                    petRubAccum = max(0, petRubAccum - dt * 80 * scale)
+                }
+            } else {
+                petRubAccum = max(0, petRubAccum - dt * 140 * scale)
+            }
+
+            // Playful tease-bat only in the outer play ring (never swat while user is petting!)
+            if !isExhausted && !isChasing && !cursorOnCat && moveDelta > 1.2 && distToMouse > petZone && distToMouse < startChaseDist && overrideDuration <= 0
+                && state != .sleep && state != .lieDown {
+                teaseTimer += dt
+                if teaseTimer > 1.35 {
+                    teaseTimer = 0
+                    startPlayfulBatLunge(8.5 * scale)
+                    triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: 0.52)
+                }
+            } else {
+                teaseTimer = max(0, teaseTimer - dt * 1.5)
+            }
+
+            // Window-Edge Perch trigger: after 14s idle, walk up to perch on the active window's top edge!
+            if perchEnabled && perchPhase == 0 && !isExhausted && !cursorOnCat && !isChasing
+                && idleSeconds >= 14.0 && typingLiftTimer <= 0 && overrideDuration <= 0
+                && state != .spinAndFall {
+                let (px, py) = findWindowPerchTarget(work: work)
+                perchX = px; perchY = py
+                perchPhase = (hypot(px - catX, py - catY) > 18 * scale) ? 1 : 2
+                perchSitTimer = 0
+                settlingCircle = false
+            }
+
+            // Natural short step-in around cursor (skip if perching or cursor is resting on cat!)
+            if perchPhase == 0 && !isExhausted && !cursorOnCat && !settlingCircle && !didSettleCircle && !isChasing
+                && idleSeconds >= 1.5 && overrideDuration <= 0
                 && state != .sleep && state != .lieDown && state != .spinAndFall {
                 settlingCircle = true
                 settleTime = 0
-                settleRadius = max(42 * scale, min(64 * scale, distToMouse))
+                settleRadius = max(78 * scale, min(102 * scale, distToMouse))
                 settleStartAng = atan2(catY - targetY, catX - targetX)
-                var endAng: CGFloat = -0.92 // bottom-right in Cocoa y-up
-                if targetX + settleRadius + catHalfW > work.maxX { endAng = -2.22 }
-                if targetY - settleRadius - catBottom < work.minY { endAng = -endAng }
-                let delta = atan2(sin(endAng - settleStartAng), cos(endAng - settleStartAng))
-                settleSweepAng = (abs(delta) < 0.75) ? ((delta >= 0 ? 1 : -1) * 1.15) : delta
+                var preferredSide: CGFloat = (catX >= targetX) ? -0.42 : -2.72
+                if targetY - settleRadius - catBottom < work.minY { preferredSide = -preferredSide }
+                let delta = atan2(sin(preferredSide - settleStartAng), cos(preferredSide - settleStartAng))
+                if abs(delta) < 0.45 {
+                    settleSweepAng = (catX >= targetX ? 1 : -1) * 0.72
+                } else {
+                    settleSweepAng = max(-1.75, min(1.75, delta))
+                }
                 catVx = 0; catVy = 0
             }
 
-            if settlingCircle {
-                let settleDuration = max(0.55, min(1.05, 0.45 + abs(settleSweepAng) * 0.22))
+            if perchPhase != 0 {
+                if perchPhase == 1 {
+                    let pdx = perchX - catX
+                    let pdy = perchY - catY
+                    let pDist = hypot(pdx, pdy)
+                    if pDist <= 8 * scale {
+                        catX = perchX; catY = perchY
+                        catVx = 0; catVy = 0
+                        perchPhase = 2
+                        perchSitTimer = 0
+                        targetYawDeg = 0
+                    } else {
+                        let spd = min(360, 150 + pDist * 1.4)
+                        let blendP = 1 - exp(-10 * dt)
+                        catVx += ((pdx / pDist) * spd - catVx) * blendP
+                        catVy += ((pdy / pDist) * spd - catVy) * blendP
+                        catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
+                        catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
+                        targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
+                        if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
+                    }
+                } else {
+                    perchSitTimer += dt
+                    let snap = 1 - exp(-14 * dt)
+                    catX += (perchX - catX) * snap
+                    catY += (perchY - catY) * snap
+                    catVx = 0; catVy = 0
+                    targetYawDeg = 0
+                }
+            } else if settlingCircle {
+                let settleDuration = max(0.50, min(0.85, 0.42 + abs(settleSweepAng) * 0.24))
                 settleTime += dt
                 let u = max(0, min(1, settleTime / settleDuration))
                 let ease = u * u * (3 - 2 * u)
@@ -528,11 +759,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 catY = orbitY
 
                 let tangYaw = atan2(catVx, -catVy) * 180 / .pi
-                if u > 0.72 {
-                    var k = (u - 0.72) / 0.28
+                let restYaw = max(-22, min(22, (targetX - catX) * 0.25))
+                if u > 0.62 {
+                    var k = (u - 0.62) / 0.38
                     k = k * k * (3 - 2 * k)
-                    let diff0 = (0 - tangYaw + 540).truncatingRemainder(dividingBy: 360) - 180
-                    targetYawDeg = tangYaw + diff0 * k
+                    let diffR = (restYaw - tangYaw + 540).truncatingRemainder(dividingBy: 360) - 180
+                    targetYawDeg = tangYaw + diffR * k
                 } else {
                     targetYawDeg = tangYaw
                 }
@@ -542,12 +774,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     settlingCircle = false
                     didSettleCircle = true
                     catVx = 0; catVy = 0
-                    targetYawDeg = 0
+                    targetYawDeg = restYaw
                 }
             } else {
-                let canMove = (state != .spinAndFall) && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
+                let canMove = !isExhausted && (state != .spinAndFall) && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
 
-                if canMove && (isChasing || distToMouse < pokeBackDist) {
+                if canMove && isChasing {
                     let goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + approachDirX * playRadius))
                     let goalY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + approachDirY * playRadius))
                     let gx = goalX - catX
@@ -555,13 +787,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let gDist = hypot(gx, gy)
 
                     if gDist > 1.2 {
-                        let maxSpeed: CGFloat, accel: CGFloat, dragRate: CGFloat
+                        var maxSpeed: CGFloat
+                        let accel: CGFloat, dragRate: CGFloat
                         if followMode == .snappy {
                             maxSpeed = min(1850, 340 + gDist * 7.2); accel = 20; dragRate = 16
                         } else if followMode == .chase {
                             maxSpeed = min(920, 165 + gDist * 3.0); accel = 9; dragRate = 10
                         } else {
                             maxSpeed = min(1550, 250 + gDist * 5.4); accel = 15; dragRate = 13
+                        }
+                        if fatigueEnabled && stamina < 0.28 {
+                            maxSpeed *= (0.74 + (stamina / 0.28) * 0.26)
                         }
                         let vBlend = 1 - exp(-accel * dt)
                         catVx += ((gx / gDist) * maxSpeed - catVx) * vBlend
@@ -586,12 +822,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if catSpeed > 55 {
                     targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
                     if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
+                } else if cursorOnCat {
+                    targetYawDeg = max(-12, min(12, (toMouseX / max(50 * scale, 1)) * 12))
                 } else if didSettleCircle && overrideDuration <= 0 {
-                    targetYawDeg = 0
+                    targetYawDeg = (idleSeconds > 4.5) ? 0 : max(-22, min(22, (toMouseX / max(45 * scale, 1)) * 20))
                 } else if distToMouse > 12 && state != .sleep && state != .lieDown {
-                    var cursorYaw = atan2(toMouseX, -toMouseY) * 180 / .pi
-                    cursorYaw = max(-125, min(125, cursorYaw))
-                    targetYawDeg = cursorYaw
+                    targetYawDeg = max(-28, min(28, (toMouseX / max(55 * scale, 1)) * 26))
                     if abs(toMouseX) > 10 { facingX = (toMouseX >= 0) ? 1 : -1 }
                 }
             }
@@ -603,23 +839,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             walkPhase += Float(catStep) * 0.095
         }
 
+        // Stamina & Fatigue System (running too long -> flops down panting to catch breath!)
+        if !fatigueEnabled || followMode == .instantLock {
+            stamina = 1.0
+            isExhausted = false
+        } else if isExhausted {
+            isChasing = false
+            settlingCircle = false
+            stamina = min(1.0, stamina + dt * 0.21)
+            if stamina >= 0.96 {
+                isExhausted = false
+                triggerState(.wakeUp, duration: 0.48)
+            }
+        } else {
+            if catSpeedSmooth > 430 {
+                stamina -= dt * 0.095 + catStep / 11000.0
+            } else if catSpeedSmooth > 65 {
+                stamina -= dt * 0.030
+            } else if state == .sleep || state == .lieDown {
+                stamina += dt * 0.42
+            } else {
+                stamina += dt * 0.24
+            }
+            stamina = max(0, min(1, stamina))
+            if stamina <= 0 {
+                isExhausted = true
+                isChasing = false
+                settlingCircle = false
+                state = .tired
+                stateTime = 0
+            }
+        }
+
         let yawDiff = (targetYawDeg - yawDeg + 540).truncatingRemainder(dividingBy: 360) - 180
         yawDeg += yawDiff * (1 - exp(-13.5 * dt))
         if yawDeg > 180 { yawDeg -= 360 }
         if yawDeg < -180 { yawDeg += 360 }
 
         var desiredLookX: Float = 0, desiredLookY: Float = 0
-        if !didSettleCircle || overrideDuration > 0 {
+        if idleSeconds < 4.5 || overrideDuration > 0 {
+            let headScreenY = catY + 14 * scale // Cocoa y-up
             let lookVecX = Float(targetX - catX)
-            let lookVecY = Float(-(targetY - catY))
-            let lookD = hypotf(lookVecX, lookVecY) + 1e-4
-            let worldAngle = atan2f(lookVecX, lookVecY)
-            let yawRad = Float(yawDeg) * .pi / 180
-            let relAngle = atan2f(sinf(worldAngle - yawRad), cosf(worldAngle - yawRad))
-            desiredLookX = max(-1, min(1, relAngle / 1.05))
-            desiredLookY = max(-1, min(1, (lookVecY / max(45, lookD)) * 0.85))
+            let lookVecY = Float(-(targetY - headScreenY)) // screen-down positive
+            let range = 68.0 * Float(scale)
+            desiredLookX = max(-1, min(1, lookVecX / range))
+            desiredLookY = max(-1, min(1, lookVecY / range))
         }
-        let lookBlend = 1 - expf(-12 * Float(dt))
+        let lookBlend = 1 - expf(-22 * Float(dt))
         lookTargetX += (desiredLookX - lookTargetX) * lookBlend
         lookTargetY += (desiredLookY - lookTargetY) * lookBlend
 
@@ -634,13 +900,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let motion = (followMode == .instantLock) ? mouseSpeedSmooth : catSpeedSmooth
             if leftDown && dragAccumDist > 12 {
                 state = .drag
+            } else if isExhausted {
+                state = .tired
             } else if motion > 430 {
                 state = .run
-            } else if settlingCircle || motion > 28 {
+            } else if perchPhase == 1 || settlingCircle || motion > 28 {
                 state = .walk
-            } else if idleSeconds > 12.2 {
+            } else if perchPhase == 2 {
+                if perchSitTimer > 7.5 { state = .sleep }
+                else if perchSitTimer > 5.8 {
+                    if state != .lieDown { state = .lieDown; stateTime = 0 }
+                } else { state = .sit }
+            } else if idleSeconds > 12.2 && !perchEnabled {
                 state = .sleep
-            } else if idleSeconds > 10.4 {
+            } else if idleSeconds > 10.4 && !perchEnabled {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
             } else if didSettleCircle || idleSeconds > 3.3 {
                 state = .sit
@@ -673,6 +946,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrameOrigin(origin)
         }
         canvasView.needsDisplay = true
+
+        // Dual-Cat Companion update
+        if dualCatEnabled, let partner = partnerCat, partner.isVisible {
+            let pSkin = PartnerCatController.resolvePartnerSkin(mainSkin: skin, overrideRaw: partnerSkinOverride)
+            partner.update(
+                dt: dt, globalTime: globalTime, work: work,
+                mainX: catX, mainY: catY, mainVx: catVx, mainVy: catVy, mainSpeed: catSpeedSmooth,
+                mainState: state, mainPerched: perchPhase != 0, mainTypingLift: liftForIme,
+                mouseX: targetX, mouseY: targetY, mouseMoveDelta: moveDelta, idleSeconds: idleSeconds,
+                scale: scale, partnerSkin: pSkin, fatigueEnabled: fatigueEnabled, soundEnabled: soundEnabled,
+                showBones: showBones, typingHand: typingHand, typingCombo: typingCombo, volumeScalar: lastVolumeScalar
+            )
+        }
     }
 
     private func render(in ctx: CGContext, bounds: CGRect) {
@@ -720,7 +1006,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(makeItem(T("橘猫 (Marmalade)", "Marmalade (Orange)"), checked: customSkin == nil && skin == .orange) { [weak self] in self?.setBuiltInSkin(.orange) })
         menu.addItem(makeItem(T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"), checked: customSkin == nil && skin == .tuxedo) { [weak self] in self?.setBuiltInSkin(.tuxedo) })
         menu.addItem(makeItem(T("三花猫 (Calico)", "Calico"), checked: customSkin == nil && skin == .calico) { [weak self] in self?.setBuiltInSkin(.calico) })
-        menu.addItem(makeItem(T("暹罗猫 (Siamese)", "Siamese"), checked: customSkin == nil && skin == .siamese) { [weak self] in self?.setBuiltInSkin(.siamese) })
+        menu.addItem(makeItem(T("瘦长暹罗猫 (Siamese)", "Slender Siamese"), checked: customSkin == nil && skin == .siamese) { [weak self] in self?.setBuiltInSkin(.siamese) })
+        menu.addItem(makeItem(T("胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"), checked: customSkin == nil && skin == .darkTabby) { [weak self] in self?.setBuiltInSkin(.darkTabby) })
         menu.addItem(makeItem(T("银渐层蓝猫 (Smoke)", "Smoke Tabby"), checked: customSkin == nil && skin == .smoke) { [weak self] in self?.setBuiltInSkin(.smoke) })
 
         // Custom Skins Submenu
@@ -795,10 +1082,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         poseSub.addItem(.separator())
         poseSub.addItem(makeItem(T("坐下 (Sit)", "Sit")) { [weak self] in self?.triggerState(.sit, duration: 3.0) })
         poseSub.addItem(makeItem(T("加载中 (Loading)", "Loading")) { [weak self] in self?.triggerState(.loading, duration: 2.8) })
+        poseSub.addItem(makeItem(T("累了喘气歇息 (Tired / Panting)", "Tired / Catching Breath")) { [weak self] in self?.triggerState(.tired, duration: 4.0) })
+        poseSub.addItem(makeItem(T("立即去窗口顶边发呆 (Perch Now)", "Perch on Window Edge Now")) { [weak self] in self?.startPerchNow() })
         poseSub.addItem(makeItem(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep")) { [weak self] in self?.idleSeconds = 9.9; self?.triggerState(.lieDown, duration: 0) })
         poseSub.addItem(makeItem(T("起床伸展 (Wake Up)", "Wake Up")) { [weak self] in self?.triggerState(.wakeUp, duration: 0.9) })
         poseRoot.submenu = poseSub
         menu.addItem(poseRoot)
+
+        menu.addItem(makeItem(T("双猫同屏陪伴 (暹罗 + 狸花)", "Dual-Cat Companion (Two Cats)"), checked: dualCatEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.dualCatEnabled.toggle(); self.syncPartnerVisibility(); self.saveSettings(); self.rebuildMenu()
+        })
+
+        let partnerRoot = NSMenuItem(title: T("第二只猫花色", "Partner Cat Coat"), action: nil, keyEquivalent: "")
+        let partnerSub = NSMenu()
+        partnerSub.addItem(makeItem(T("自动配对 (暹罗 ↔ 胖狸花)", "Smart Auto-Pair (Siamese ↔ Dark Tabby)"), checked: partnerSkinOverride == nil) { [weak self] in
+            self?.partnerSkinOverride = nil; self?.saveSettings(); self?.rebuildMenu()
+        })
+        partnerSub.addItem(.separator())
+        let partnerCoats: [(CatSkin, String, String)] = [
+            (.siamese, "瘦长暹罗猫 (Siamese)", "Slender Siamese"),
+            (.darkTabby, "胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"),
+            (.black, "黑猫 (Midnight)", "Midnight (Black)"),
+            (.orange, "橘猫 (Marmalade)", "Marmalade (Orange)"),
+            (.tuxedo, "奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"),
+            (.calico, "三花猫 (Calico)", "Calico"),
+            (.smoke, "银渐层蓝猫 (Smoke)", "Smoke Tabby")
+        ]
+        for (coat, zh, en) in partnerCoats {
+            partnerSub.addItem(makeItem(T(zh, en), checked: partnerSkinOverride == coat.rawValue) { [weak self] in
+                self?.partnerSkinOverride = coat.rawValue; self?.saveSettings(); self?.rebuildMenu()
+            })
+        }
+        partnerRoot.submenu = partnerSub
+        menu.addItem(partnerRoot)
+
+        menu.addItem(makeItem(T("闲置坐到窗口顶边发呆", "Perch on Window Edge When Idle"), checked: perchEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.perchEnabled.toggle()
+            if !self.perchEnabled { self.perchPhase = 0 }
+            self.saveSettings(); self.rebuildMenu()
+        })
+
+        menu.addItem(makeItem(T("全屏游戏/视频自动隐身", "Auto-Hide in Fullscreen"), checked: autoHideFullscreen) { [weak self] in
+            guard let self = self else { return }
+            self.autoHideFullscreen.toggle()
+            if !self.autoHideFullscreen && self.hiddenForFullscreen {
+                self.hiddenForFullscreen = false
+                if !self.paused { self.panel.orderFrontRegardless() }
+                self.syncPartnerVisibility()
+            }
+            self.saveSettings(); self.rebuildMenu()
+        })
 
         menu.addItem(makeItem(T("打字联动拍爪", "Keyboard Bongo Paws"), checked: keyboardEnabled) { [weak self] in
             guard let self = self else { return }
@@ -807,6 +1142,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(makeItem(T("喵叫与呼噜音效", "Meow & Purr Sound"), checked: soundEnabled) { [weak self] in
             guard let self = self else { return }
             self.soundEnabled.toggle(); self.saveSettings(); self.rebuildMenu()
+        })
+        menu.addItem(makeItem(T("跑步疲劳歇息 (Stamina)", "Stamina & Rest When Tired"), checked: fatigueEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.fatigueEnabled.toggle()
+            if !self.fatigueEnabled { self.stamina = 1.0; self.isExhausted = false }
+            self.saveSettings(); self.rebuildMenu()
         })
         menu.addItem(makeItem(T("显示 3D 骨骼 (Mechanism)", "Show 3D Bones"), checked: showBones) { [weak self] in
             guard let self = self else { return }
@@ -824,7 +1165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(makeItem(T("暂停 / 隐藏小猫", "Pause / Hide Cat"), checked: paused) { [weak self] in
             guard let self = self else { return }
             self.paused.toggle()
-            if self.paused { self.panel.orderOut(nil) } else { self.panel.orderFrontRegardless() }
+            if self.paused { self.panel.orderOut(nil) } else if !self.hiddenForFullscreen { self.panel.orderFrontRegardless() }
+            self.syncPartnerVisibility()
             self.rebuildMenu()
         })
 
@@ -1025,6 +1367,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let lang = d.string(forKey: "lang") { isChinese = (lang != "en") }
         if d.object(forKey: "sound") != nil { soundEnabled = d.bool(forKey: "sound") }
         if d.object(forKey: "keyboard") != nil { keyboardEnabled = d.bool(forKey: "keyboard") }
+        if d.object(forKey: "fatigue") != nil { fatigueEnabled = d.bool(forKey: "fatigue") }
+        if d.object(forKey: "dual_cat") != nil { dualCatEnabled = d.bool(forKey: "dual_cat") }
+        if let ps = d.string(forKey: "partner_skin"), !ps.isEmpty { partnerSkinOverride = ps } else { partnerSkinOverride = nil }
+        if d.object(forKey: "window_perch") != nil { perchEnabled = d.bool(forKey: "window_perch") }
+        if d.object(forKey: "autohide_fullscreen") != nil { autoHideFullscreen = d.bool(forKey: "autohide_fullscreen") }
         if d.object(forKey: "bones") != nil { showBones = d.bool(forKey: "bones") }
         let sc = d.double(forKey: "scale")
         if sc >= 0.5 && sc <= 1.5 { scale = CGFloat(sc) }
@@ -1043,6 +1390,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         d.set(followMode.rawValue, forKey: "follow")
         d.set(soundEnabled, forKey: "sound")
         d.set(keyboardEnabled, forKey: "keyboard")
+        d.set(fatigueEnabled, forKey: "fatigue")
+        d.set(dualCatEnabled, forKey: "dual_cat")
+        d.set(partnerSkinOverride ?? "", forKey: "partner_skin")
+        d.set(perchEnabled, forKey: "window_perch")
+        d.set(autoHideFullscreen, forKey: "autohide_fullscreen")
         d.set(showBones, forKey: "bones")
         d.set(isChinese ? "zh" : "en", forKey: "lang")
     }

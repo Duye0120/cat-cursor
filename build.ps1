@@ -12,6 +12,7 @@ $out = Join-Path $PSScriptRoot "CatCursor.exe"
 # Stop existing instance before rebuild
 Get-Process -Name "CatCursor" -ErrorAction SilentlyContinue | Stop-Process -Force
 
+$wpfDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 & $csc /nologo /target:winexe /optimize+ /unsafe /out:$out `
     /r:System.dll `
     /r:System.Core.dll `
@@ -20,6 +21,10 @@ Get-Process -Name "CatCursor" -ErrorAction SilentlyContinue | Stop-Process -Forc
     /r:System.IO.Compression.dll `
     /r:System.IO.Compression.FileSystem.dll `
     /r:System.Runtime.Serialization.dll `
+    /r:Accessibility.dll `
+    "/r:$wpfDir\WindowsBase.dll" `
+    "/r:$wpfDir\UIAutomationClient.dll" `
+    "/r:$wpfDir\UIAutomationTypes.dll" `
     $srcFiles
 
 if ($LASTEXITCODE -ne 0) {

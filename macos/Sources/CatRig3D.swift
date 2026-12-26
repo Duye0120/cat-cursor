@@ -88,7 +88,7 @@ struct Pose3D {
 
     var fxZzz: Float = 0, fxHearts: Float = 0, fxStars: Float = 0
     var fxImpactL: Float = 0, fxImpactR: Float = 0
-    var fxPurr: Float = 0, fxMeow: Float = 0, fxLoud: Float = 1, fxPhase: Float = 0
+    var fxPurr: Float = 0, fxMeow: Float = 0, fxLoud: Float = 1, fxSweat: Float = 0, fxPhase: Float = 0
 
     static func rest() -> Pose3D { Pose3D() }
 
@@ -126,7 +126,7 @@ struct Pose3D {
 
         r.fxZzz = l(a.fxZzz, b.fxZzz, t); r.fxHearts = l(a.fxHearts, b.fxHearts, t); r.fxStars = l(a.fxStars, b.fxStars, t)
         r.fxImpactL = l(a.fxImpactL, b.fxImpactL, t); r.fxImpactR = l(a.fxImpactR, b.fxImpactR, t)
-        r.fxPurr = l(a.fxPurr, b.fxPurr, t); r.fxMeow = l(a.fxMeow, b.fxMeow, t); r.fxLoud = l(a.fxLoud, b.fxLoud, t); r.fxPhase = b.fxPhase
+        r.fxPurr = l(a.fxPurr, b.fxPurr, t); r.fxMeow = l(a.fxMeow, b.fxMeow, t); r.fxLoud = l(a.fxLoud, b.fxLoud, t); r.fxSweat = l(a.fxSweat, b.fxSweat, t); r.fxPhase = b.fxPhase
         return r
     }
 }
@@ -182,15 +182,18 @@ enum CatRig3D {
         switch state {
         case .idle:
             let br = sinf(globalTime * 2.5)
+            let attn = min(1, sqrtf(lookX * lookX + lookY * lookY))
             p.chestY += br * 1.1
             p.headY += br * 1.3
-            p.headPitch = 0.05 * sinf(globalTime * 1.4)
-            p.headYaw = clamp(lookX * 0.32, -0.45, 0.45)
-            p.tailLift = 0.72 + 0.12 * sinf(globalTime * 1.9)
-            p.tailSide = 0.18 * sinf(globalTime * 1.5)
+            p.headYaw = clamp(lookX * 0.68, -0.72, 0.72)
+            p.headPitch = clamp(lookY * 0.34, -0.34, 0.28) + 0.04 * sinf(globalTime * 1.4)
+            p.headRoll = clamp(-lookX * 0.15, -0.18, 0.18)
+            p.earLPitch = 0.16 * attn; p.earRPitch = 0.16 * attn
+            p.tailLift = 0.76 + 0.12 * sinf(globalTime * 1.9)
+            p.tailSide = 0.22 * sinf(globalTime * 1.8)
             p.tailCurlUp = 0.85
-            p.tailWave = 0.38
-            p.tailPhase = globalTime * 2.6
+            p.tailWave = 0.38 + 0.18 * attn
+            p.tailPhase = globalTime * (2.6 + attn * 1.8)
 
         case .walk:
             let ph = walkPhase
@@ -245,11 +248,14 @@ enum CatRig3D {
 
         case .sit:
             let br = sinf(globalTime * 2.1)
+            let attn = min(1, sqrtf(lookX * lookX + lookY * lookY))
             p.pelvisY = 13.5; p.pelvisZ = -10
             p.chestY = 29.5 + br * 0.9; p.chestZ = 5.5
             p.headY = 50.5 + br * 1.1; p.headZ = 10.5
-            p.headYaw = clamp(lookX * 0.42, -0.55, 0.55)
-            p.headPitch = clamp(-lookY * 0.22, -0.22, 0.25)
+            p.headYaw = clamp(lookX * 0.72, -0.75, 0.75)
+            p.headPitch = clamp(lookY * 0.34, -0.34, 0.28)
+            p.headRoll = clamp(-lookX * 0.16, -0.18, 0.18)
+            p.earLPitch = 0.14 * attn; p.earRPitch = 0.14 * attn
             p.legFL = LegPose(6.2, 0, 13.5, 0)
             p.legFR = LegPose(-6.2, 0, 13.5, 0)
             p.legBL = LegPose(10.5, 0, -6.5, 0.85)
@@ -473,6 +479,27 @@ enum CatRig3D {
             }
             if typingCombo >= 8 { p.fxHearts = min(0.85, Float(typingCombo - 7) * 0.15) }
             p.tailLift = 0.95; p.tailWave = 0.55; p.tailPhase = globalTime * 8.5
+
+        case .tired:
+            let pant = sinf(globalTime * 8.5)
+            p.pelvisY = 12.0 + pant * 0.65; p.pelvisZ = -12.0
+            p.chestY = 15.0 + pant * 1.65; p.chestZ = 9.0
+            p.headY = 26.5 + pant * 1.15; p.headZ = 21.5
+            p.headYaw = clamp(lookX * 0.48, -0.52, 0.52)
+            p.headPitch = clamp(0.18 + lookY * 0.22 - pant * 0.05, -0.10, 0.42)
+            p.headRoll = 0.08 * sinf(globalTime * 2.1)
+            p.earLPitch = -0.26; p.earRPitch = -0.26
+            p.earLSplay = 0.26; p.earRSplay = 0.26
+            p.legFL = LegPose(8.5, 0, 22.0, 0.15)
+            p.legFR = LegPose(-8.5, 0, 22.0, 0.15)
+            p.legBL = LegPose(10.5, 0, -10.5, 0.90)
+            p.legBR = LegPose(-10.5, 0, -10.5, 0.90)
+            p.tailLift = -0.22; p.tailSide = 0.65; p.tailCurlUp = 0.08; p.tailCurlSide = 1.05
+            p.tailWave = 0.14; p.tailPhase = globalTime * 2.0
+            p.eyeOpen = 0.44
+            p.mouthOpen = 0.34 + max(0, pant) * 0.42
+            p.fxSweat = 1
+            p.shadowScale = 1.15
         }
 
         if showMeowBubble && p.fxMeow < 0.1 { p.fxMeow = 1 }

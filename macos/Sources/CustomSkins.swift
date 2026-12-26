@@ -275,6 +275,7 @@ final class CustomSkinPack {
         case .spinAndFall: return (pick("dizzy", "shake_hard", "fall", "idle"), false)
         case .lieDown: return (pick("lie_down", "liedown", "sleep", "rest", "idle"), false)
         case .sleep: return (pick("sleep", "rest", "idle"), false)
+        case .tired: return (pick("tired", "pant", "rest", "sleep", "sit", "idle"), false)
         case .wakeUp: return (pick("wake_up", "wakeup", "stretch", "idle"), false)
         case .sit: return pickDirectional(dir, "sit", "idle")
         case .typing: return (pick("typing", "type", "bongo", "idle"), false)
