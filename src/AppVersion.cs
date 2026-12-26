@@ -9,7 +9,7 @@ namespace CatCursorApp
 {
     internal static class AppVersion
     {
-        public const string Current = "0.0.5";
+        public const string Current = "0.0.6";
         public const string RepoOwner = "Duye0120";
         public const string RepoName = "cat-cursor";
     }
