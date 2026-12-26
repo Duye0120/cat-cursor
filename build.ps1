@@ -12,7 +12,7 @@ $out = Join-Path $PSScriptRoot "CatCursor.exe"
 # Stop existing instance before rebuild
 Get-Process -Name "CatCursor" -ErrorAction SilentlyContinue | Stop-Process -Force
 
-& $csc /nologo /target:winexe /optimize+ /out:$out `
+& $csc /nologo /target:winexe /optimize+ /unsafe /out:$out `
     /r:System.dll `
     /r:System.Core.dll `
     /r:System.Drawing.dll `

@@ -1,8 +1,12 @@
 import Foundation
 
-enum CatSkin: String {
+enum CatSkin: String, CaseIterable {
     case black
     case orange
+    case tuxedo
+    case calico
+    case siamese
+    case smoke
 }
 
 enum CatState {

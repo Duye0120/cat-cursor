@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
     private let volumeWatcher = VolumeWatcher()
+    private let sdfRenderer = CatSdfRenderer()
 
     // State & Settings
     private var isChinese: Bool = true
@@ -42,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var scale: CGFloat = 0.78
     private var soundEnabled: Bool = true
     private var keyboardEnabled: Bool = true
+    private var showBones: Bool = false
     private var paused: Bool = false
     private var availableRelease: ReleaseInfo?
     private var updateCheckRunning: Bool = false
@@ -61,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var anchorOffsetX: CGFloat = 28
     private var anchorOffsetY: CGFloat = -45
     private var mouseSpeedSmooth: CGFloat = 0
+    private var walkPhase: Float = 0
     private var rollAngle: CGFloat = 0
     private var rollVel: CGFloat = 0
     private var state: CatState = .idle
@@ -71,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var meowBubbleTimer: CGFloat = 0
     private var lastVolumeScalar: Float = 0.5
     private var tickCount: Int = 0
+    private var blendedPose: Pose3D = Pose3D.rest()
 
     // Interaction counters
     private var leftDown: Bool = false
@@ -336,8 +340,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseSpeedSmooth += (instantSpeed - mouseSpeedSmooth) * speedBlend
 
         if moveDelta > 0.8 {
+            walkPhase += Float(moveDelta) * 0.085
             if state == .sleep || state == .lieDown {
-                triggerState(.wakeUp, duration: 0.32)
+                triggerState(.wakeUp, duration: 0.65)
             }
             idleSeconds = 0
             if moveDelta > 4.0 {
@@ -395,9 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastShakeTime = now
             idleSeconds = 0
             if avgDist > 75 || totalDist > 520 {
-                triggerState(.spinAndFall, duration: 2.0)
+                triggerState(.spinAndFall, duration: 2.8)
             } else {
-                triggerState(.purr, duration: 1.45)
+                triggerState(.purr, duration: 2.2)
                 if soundEnabled { CatSound.shared.playPurr() }
             }
         }
@@ -477,15 +482,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state = .run
             } else if motion > 45 {
                 state = .walk
-            } else if idleSeconds > 12.0 {
+            } else if idleSeconds > 11.5 {
                 state = .sleep
-            } else if idleSeconds > 9.5 {
-                state = .lieDown
-            } else if idleSeconds > 7.8 {
-                state = .stretch
+            } else if idleSeconds > 9.8 {
+                if state != .lieDown { state = .lieDown; stateTime = 0 }
+            } else if idleSeconds > 2.6 {
+                state = .sit
             } else {
                 state = .idle
             }
+        }
+
+        if customSkin == nil {
+            let targetPose = CatRig3D.evaluateClip(
+                state: state,
+                stateTime: Float(stateTime),
+                globalTime: Float(globalTime),
+                walkPhase: walkPhase,
+                rollAngleDeg: Float(rollAngle),
+                lookX: Float(facingX) * 0.45,
+                lookY: 0,
+                showMeowBubble: meowBubbleTimer > 0,
+                volumeScalar: lastVolumeScalar,
+                typingHand: typingHand,
+                typingCombo: typingCombo
+            )
+            let rate: Float = (state == .roll || state == .purr || state == .spinAndFall) ? 28.0 : 17.0
+            let poseAlpha = 1.0 - expf(-rate * Float(dt))
+            blendedPose = Pose3D.lerp(blendedPose, targetPose, poseAlpha)
         }
 
         let origin = NSPoint(x: round(catX - canvasPx * 0.5), y: round(catY - canvasPx * 0.42))
@@ -508,13 +532,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 yawDeg: yawDeg
             )
         } else {
-            CatRenderer.drawCat(
-                in: ctx, cx: cx, cy: cy, scale: scale,
-                skin: skin, state: state, st: stateTime, gt: globalTime,
-                facingX: facingX, rollAngle: rollAngle,
-                showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
-                typingHand: typingHand, typingCombo: typingCombo,
-                yawDeg: yawDeg
+            sdfRenderer.render(
+                in: ctx, bounds: bounds, scale: scale,
+                skin: skin, pose: blendedPose,
+                baseYawDeg: Float(yawDeg),
+                showBones: showBones
             )
         }
     }
@@ -538,10 +560,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         discoveredSkins = CustomSkinPack.discover(in: skinsDirURL())
         let menu = NSMenu()
 
-        let miBlack = makeItem(T("黑猫", "Black Cat"), checked: customSkin == nil && skin == .black) { [weak self] in self?.setBuiltInSkin(.black) }
-        let miOrange = makeItem(T("橘猫", "Orange Cat"), checked: customSkin == nil && skin == .orange) { [weak self] in self?.setBuiltInSkin(.orange) }
-        menu.addItem(miBlack)
-        menu.addItem(miOrange)
+        menu.addItem(makeItem(T("黑猫 (Midnight)", "Midnight (Black)"), checked: customSkin == nil && skin == .black) { [weak self] in self?.setBuiltInSkin(.black) })
+        menu.addItem(makeItem(T("橘猫 (Marmalade)", "Marmalade (Orange)"), checked: customSkin == nil && skin == .orange) { [weak self] in self?.setBuiltInSkin(.orange) })
+        menu.addItem(makeItem(T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"), checked: customSkin == nil && skin == .tuxedo) { [weak self] in self?.setBuiltInSkin(.tuxedo) })
+        menu.addItem(makeItem(T("三花猫 (Calico)", "Calico"), checked: customSkin == nil && skin == .calico) { [weak self] in self?.setBuiltInSkin(.calico) })
+        menu.addItem(makeItem(T("暹罗猫 (Siamese)", "Siamese"), checked: customSkin == nil && skin == .siamese) { [weak self] in self?.setBuiltInSkin(.siamese) })
+        menu.addItem(makeItem(T("银渐层蓝猫 (Smoke)", "Smoke Tabby"), checked: customSkin == nil && skin == .smoke) { [weak self] in self?.setBuiltInSkin(.smoke) })
 
         // Custom Skins Submenu
         let customRoot = NSMenuItem(title: T("自定义皮肤 (GIF / PNG / ZIP)", "Custom Skins (GIF / PNG / ZIP)"), action: nil, keyEquivalent: "")
@@ -590,24 +614,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Trigger Pose
         let poseRoot = NSMenuItem(title: T("预览动作", "Trigger Pose"), action: nil, keyEquivalent: "")
         let poseSub = NSMenu()
+        poseSub.addItem(makeItem(T("转圈呼噜 360° (Purr & Turn)", "Purr & Turn (360° Spin)")) { [weak self] in
+            self?.triggerState(.purr, duration: 2.2)
+            if self?.soundEnabled == true { CatSound.shared.playPurr() }
+        })
+        poseSub.addItem(makeItem(T("猛晃旋转晕倒 360° (Spin & Fall)", "Spin & Fall (360° Tumble)")) { [weak self] in self?.triggerState(.spinAndFall, duration: 2.8) })
+        poseSub.addItem(makeItem(T("滚轮翻滚 (Roll)", "Roll (Scroll)")) { [weak self] in self?.rollVel = 540; self?.triggerState(.roll, duration: 1.4) })
         poseSub.addItem(makeItem(T("喵叫！(Meow)", "Meow!")) { [weak self] in
             guard let self = self else { return }
             self.triggerState(.meow, duration: 1.25); self.meowBubbleTimer = 1.25
             if self.soundEnabled { CatSound.shared.playMeow(volumeScalar: self.lastVolumeScalar, customWavURL: self.customSkin?.customMeowWavURL) }
         })
-        poseSub.addItem(makeItem(T("轻晃呼噜 (Purr)", "Purr & Turn")) { [weak self] in
-            self?.triggerState(.purr, duration: 1.6)
-            if self?.soundEnabled == true { CatSound.shared.playPurr() }
-        })
-        poseSub.addItem(makeItem(T("猛晃晕倒 (Dizzy)", "Spin & Fall")) { [weak self] in self?.triggerState(.spinAndFall, duration: 2.2) })
-        poseSub.addItem(makeItem(T("滚轮翻滚 (Roll)", "Roll")) { [weak self] in self?.rollVel = 520; self?.triggerState(.roll, duration: 1.3) })
-        poseSub.addItem(makeItem(T("伸懒腰 (Stretch)", "Stretch")) { [weak self] in self?.triggerState(.stretch, duration: 1.6) })
+        poseSub.addItem(.separator())
+        poseSub.addItem(makeItem(T("左爪拍 (Left Paw)", "Left Paw")) { [weak self] in self?.triggerState(.leftPaw, duration: 0.55) })
+        poseSub.addItem(makeItem(T("右爪拍 (Right Paw)", "Right Paw")) { [weak self] in self?.triggerState(.rightPaw, duration: 0.58) })
+        poseSub.addItem(makeItem(T("双爪跳拍 (Both Paws)", "Both Paws")) { [weak self] in self?.triggerState(.bothPaws, duration: 0.72) })
+        poseSub.addItem(makeItem(T("伸懒腰 (Stretch)", "Stretch")) { [weak self] in self?.triggerState(.stretch, duration: 1.8) })
         poseSub.addItem(makeItem(T("打字拍爪 (Bongo)", "Typing (Bongo)")) { [weak self] in
             guard let self = self else { return }
             self.typingStrokeCount += 1; self.typingHand = (self.typingHand + 1) % 2; self.typingCombo = 10
             self.triggerState(.typing, duration: 1.2)
         })
-        poseSub.addItem(makeItem(T("睡觉 (Sleep)", "Sleep")) { [weak self] in self?.idleSeconds = 20; self?.triggerState(.sleep, duration: 0) })
+        poseSub.addItem(.separator())
+        poseSub.addItem(makeItem(T("坐下 (Sit)", "Sit")) { [weak self] in self?.triggerState(.sit, duration: 3.0) })
+        poseSub.addItem(makeItem(T("加载中 (Loading)", "Loading")) { [weak self] in self?.triggerState(.loading, duration: 2.8) })
+        poseSub.addItem(makeItem(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep")) { [weak self] in self?.idleSeconds = 9.9; self?.triggerState(.lieDown, duration: 0) })
+        poseSub.addItem(makeItem(T("起床伸展 (Wake Up)", "Wake Up")) { [weak self] in self?.triggerState(.wakeUp, duration: 0.9) })
         poseRoot.submenu = poseSub
         menu.addItem(poseRoot)
 
@@ -618,6 +650,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(makeItem(T("喵叫与呼噜音效", "Meow & Purr Sound"), checked: soundEnabled) { [weak self] in
             guard let self = self else { return }
             self.soundEnabled.toggle(); self.saveSettings(); self.rebuildMenu()
+        })
+        menu.addItem(makeItem(T("显示 3D 骨骼 (Mechanism)", "Show 3D Bones"), checked: showBones) { [weak self] in
+            guard let self = self else { return }
+            self.showBones.toggle(); self.saveSettings(); self.rebuildMenu()
         })
 
         menu.addItem(.separator())
@@ -832,12 +868,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let lang = d.string(forKey: "lang") { isChinese = (lang != "en") }
         if d.object(forKey: "sound") != nil { soundEnabled = d.bool(forKey: "sound") }
         if d.object(forKey: "keyboard") != nil { keyboardEnabled = d.bool(forKey: "keyboard") }
+        if d.object(forKey: "bones") != nil { showBones = d.bool(forKey: "bones") }
         let sc = d.double(forKey: "scale")
         if sc >= 0.5 && sc <= 1.5 { scale = CGFloat(sc) }
         if let fm = d.string(forKey: "follow"), let parsed = FollowMode(rawValue: fm) { followMode = parsed }
         if let sk = d.string(forKey: "skin") {
-            if sk == "orange" { skin = .orange; savedCustomSkinName = nil }
-            else if sk == "black" { skin = .black; savedCustomSkinName = nil }
+            if let parsed = CatSkin(rawValue: sk) { skin = parsed; savedCustomSkinName = nil }
             else if sk.hasPrefix("custom:") { savedCustomSkinName = String(sk.dropFirst(7)) }
         }
     }
@@ -850,6 +886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         d.set(followMode.rawValue, forKey: "follow")
         d.set(soundEnabled, forKey: "sound")
         d.set(keyboardEnabled, forKey: "keyboard")
+        d.set(showBones, forKey: "bones")
         d.set(isChinese ? "zh" : "en", forKey: "lang")
     }
 }

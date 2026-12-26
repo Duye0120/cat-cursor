@@ -47,8 +47,16 @@ namespace CatCursorApp
                     else if (k == "skin")
                     {
                         if (string.Equals(v, "orange", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Orange; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "tuxedo", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Tuxedo; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "calico", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Calico; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "siamese", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Siamese; _savedCustomSkinName = null; }
+                        else if (string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Smoke; _savedCustomSkinName = null; }
                         else if (string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Black; _savedCustomSkinName = null; }
                         else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) { _savedCustomSkinName = v.Substring(7).Trim(); }
+                    }
+                    else if (k == "bones")
+                    {
+                        _showBones = (v == "1");
                     }
                     else if (k == "github_token")
                     {
@@ -63,13 +71,14 @@ namespace CatCursorApp
         {
             try
             {
-                string skinVal = (_customSkin != null) ? ("custom:" + _customSkin.Name) : (_skin == CatSkin.Orange ? "orange" : "black");
+                string skinVal = (_customSkin != null) ? ("custom:" + _customSkin.Name) : _skin.ToString().ToLowerInvariant();
                 string content =
                     "skin=" + skinVal + "\r\n" +
                     "scale=" + _scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
                     "follow=" + _followMode.ToString() + "\r\n" +
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
+                    "bones=" + (_showBones ? "1" : "0") + "\r\n" +
                     "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
                 if (!string.IsNullOrEmpty(_githubToken))
                 {
@@ -109,12 +118,19 @@ namespace CatCursorApp
         {
             ContextMenuStrip menu = new ContextMenuStrip();
 
-            _miBlack = new ToolStripMenuItem(T("黑猫", "Black Cat"), null, delegate { SetSkin(CatSkin.Black); });
-            _miOrange = new ToolStripMenuItem(T("橘猫", "Orange Cat"), null, delegate { SetSkin(CatSkin.Orange); });
-            _miBlack.Checked = (_customSkin == null && _skin == CatSkin.Black);
-            _miOrange.Checked = (_customSkin == null && _skin == CatSkin.Orange);
+            _miBlack = new ToolStripMenuItem(T("黑猫 (Midnight)", "Midnight (Black)"), null, delegate { SetSkin(CatSkin.Black); });
+            _miOrange = new ToolStripMenuItem(T("橘猫 (Marmalade)", "Marmalade (Orange)"), null, delegate { SetSkin(CatSkin.Orange); });
+            _miTuxedo = new ToolStripMenuItem(T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"), null, delegate { SetSkin(CatSkin.Tuxedo); });
+            _miCalico = new ToolStripMenuItem(T("三花猫 (Calico)", "Calico"), null, delegate { SetSkin(CatSkin.Calico); });
+            _miSiamese = new ToolStripMenuItem(T("暹罗猫 (Siamese)", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
+            _miSmoke = new ToolStripMenuItem(T("银渐层蓝猫 (Smoke)", "Smoke Tabby"), null, delegate { SetSkin(CatSkin.Smoke); });
+            UpdateBuiltInSkinChecks();
             menu.Items.Add(_miBlack);
             menu.Items.Add(_miOrange);
+            menu.Items.Add(_miTuxedo);
+            menu.Items.Add(_miCalico);
+            menu.Items.Add(_miSiamese);
+            menu.Items.Add(_miSmoke);
 
             _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (GIF / PNG)", "Custom Skins (GIF / PNG)"));
             RebuildCustomSkinsMenu();
@@ -149,14 +165,21 @@ namespace CatCursorApp
             menu.Items.Add(sizeMenu);
 
             ToolStripMenuItem testMenu = new ToolStripMenuItem(T("预览动作", "Trigger Pose"));
+            testMenu.DropDownItems.Add(T("转圈呼噜 360° (Purr & Turn)", "Purr && Turn (360° Spin)"), null, delegate { TriggerState(CatState.Purr, 2.2f); if (_soundEnabled) CatSound.PlayPurr(); });
+            testMenu.DropDownItems.Add(T("猛晃旋转晕倒 360° (Spin & Fall)", "Spin && Fall (360° Tumble)"), null, delegate { TriggerState(CatState.SpinAndFall, 2.8f); });
+            testMenu.DropDownItems.Add(T("滚轮翻滚 (Roll)", "Roll (Scroll)"), null, delegate { _rollVel = 540f; TriggerState(CatState.Roll, 1.4f); });
             testMenu.DropDownItems.Add(T("喵叫！(Meow)", "Meow!"), null, delegate { TriggerState(CatState.Meow, 1.25f); _meowBubbleTimer = 1.25f; if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav()); });
-            testMenu.DropDownItems.Add(T("轻晃呼噜 (Purr)", "Purr && Turn (Shake gently)"), null, delegate { TriggerState(CatState.Purr, 1.6f); if (_soundEnabled) CatSound.PlayPurr(); });
-            testMenu.DropDownItems.Add(T("猛晃晕倒 (Dizzy)", "Spin && Fall (Shake hard)"), null, delegate { TriggerState(CatState.SpinAndFall, 2.2f); });
-            testMenu.DropDownItems.Add(T("滚轮翻滚 (Roll)", "Roll (Scroll)"), null, delegate { _rollVel = 520f; TriggerState(CatState.Roll, 1.3f); });
-            testMenu.DropDownItems.Add(T("伸懒腰 (Stretch)", "Stretch"), null, delegate { TriggerState(CatState.Stretch, 1.6f); });
+            testMenu.DropDownItems.Add(new ToolStripSeparator());
+            testMenu.DropDownItems.Add(T("左爪拍 (Left Paw)", "Left Paw"), null, delegate { TriggerState(CatState.LeftPaw, 0.55f); });
+            testMenu.DropDownItems.Add(T("右爪拍 (Right Paw)", "Right Paw"), null, delegate { TriggerState(CatState.RightPaw, 0.58f); });
+            testMenu.DropDownItems.Add(T("双爪跳拍 (Both Paws)", "Both Paws"), null, delegate { TriggerState(CatState.BothPaws, 0.72f); });
+            testMenu.DropDownItems.Add(T("伸懒腰 (Stretch)", "Stretch"), null, delegate { TriggerState(CatState.Stretch, 1.8f); });
             testMenu.DropDownItems.Add(T("打字拍爪 (Bongo)", "Typing (Bongo Paws)"), null, delegate { _typingHand = (_typingHand + 1) % 2; _typingCombo = 10; TriggerState(CatState.Typing, 1.2f); });
-            testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.4f); });
-            testMenu.DropDownItems.Add(T("睡觉 (Sleep)", "Sleep"), null, delegate { _idleSeconds = 20f; TriggerState(CatState.Sleep, 0f); });
+            testMenu.DropDownItems.Add(new ToolStripSeparator());
+            testMenu.DropDownItems.Add(T("坐下 (Sit)", "Sit"), null, delegate { TriggerState(CatState.Sit, 3.0f); });
+            testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.8f); });
+            testMenu.DropDownItems.Add(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep"), null, delegate { _idleSeconds = 9.9f; TriggerState(CatState.LieDown, 0f); });
+            testMenu.DropDownItems.Add(T("起床伸展 (Wake Up)", "Wake Up"), null, delegate { TriggerState(CatState.WakeUp, 0.9f); });
             menu.Items.Add(testMenu);
 
             _miKeyboard = new ToolStripMenuItem(T("打字联动拍爪", "Keyboard Bongo Paws"), null, delegate
@@ -176,6 +199,16 @@ namespace CatCursorApp
             });
             _miSound.Checked = _soundEnabled;
             menu.Items.Add(_miSound);
+
+            _miShowBones = new ToolStripMenuItem(T("显示 3D 骨骼 (Mechanism)", "Show 3D Bones"), null, delegate
+            {
+                _showBones = !_showBones;
+                _miShowBones.Checked = _showBones;
+                _forceRender = true;
+                SaveSettings();
+            });
+            _miShowBones.Checked = _showBones;
+            menu.Items.Add(_miShowBones);
 
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(T("打开互动测试场", "Open Interactive Playground"), null, delegate { OpenPlayground(); });
@@ -594,8 +627,7 @@ namespace CatCursorApp
                 if (_customSkin != null) _customSkin.Dispose();
                 _customSkin = loaded;
                 _savedCustomSkinName = loaded.Name;
-                _miBlack.Checked = false;
-                _miOrange.Checked = false;
+                UpdateBuiltInSkinChecks();
                 RebuildCustomSkinsMenu();
 
                 Icon old = _tray.Icon;
@@ -615,6 +647,17 @@ namespace CatCursorApp
             catch { }
         }
 
+        private void UpdateBuiltInSkinChecks()
+        {
+            bool builtIn = (_customSkin == null);
+            if (_miBlack != null) _miBlack.Checked = builtIn && (_skin == CatSkin.Black);
+            if (_miOrange != null) _miOrange.Checked = builtIn && (_skin == CatSkin.Orange);
+            if (_miTuxedo != null) _miTuxedo.Checked = builtIn && (_skin == CatSkin.Tuxedo);
+            if (_miCalico != null) _miCalico.Checked = builtIn && (_skin == CatSkin.Calico);
+            if (_miSiamese != null) _miSiamese.Checked = builtIn && (_skin == CatSkin.Siamese);
+            if (_miSmoke != null) _miSmoke.Checked = builtIn && (_skin == CatSkin.Smoke);
+        }
+
         private void OnTrayClick(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left)
@@ -625,7 +668,8 @@ namespace CatCursorApp
                 }
                 else
                 {
-                    SetSkin(_skin == CatSkin.Black ? CatSkin.Orange : CatSkin.Black);
+                    int next = ((int)_skin + 1) % 6;
+                    SetSkin((CatSkin)next);
                 }
                 TriggerState(CatState.Meow, 0.9f);
                 _meowBubbleTimer = 0.9f;
@@ -643,8 +687,7 @@ namespace CatCursorApp
             _savedCustomSkinName = null;
             _skin = s;
             _forceRender = true;
-            _miBlack.Checked = (s == CatSkin.Black);
-            _miOrange.Checked = (s == CatSkin.Orange);
+            UpdateBuiltInSkinChecks();
             RebuildCustomSkinsMenu();
             Icon old = _tray.Icon;
             _tray.Icon = CatRenderer.CreateTrayIcon(_skin);

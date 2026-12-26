@@ -5,7 +5,11 @@ namespace CatCursorApp
     public enum CatSkin
     {
         Black = 0,
-        Orange = 1
+        Orange = 1,
+        Tuxedo = 2,
+        Calico = 3,
+        Siamese = 4,
+        Smoke = 5
     }
 
     public enum CatState

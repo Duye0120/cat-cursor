@@ -51,6 +51,7 @@ namespace CatCursorApp
         private float _anchorOffsetX = 36f;
         private float _anchorOffsetY = 58f;
         private float _mouseSpeedSmooth = 0f;
+        private float _walkPhase = 0f;
         private float _rollAngle = 0f;
         private float _rollVel = 0f;
         private float _stateTime = 0f;
@@ -60,6 +61,8 @@ namespace CatCursorApp
         private float _meowBubbleTimer = 0f;
         private float _lastVolumeScalar = 0.5f;
         private int _tickCount = 0;
+        private Pose3D _blendedPose = Pose3D.Rest();
+        private bool _showBones = false;
 
         // Thread-safe event flags from WH_MOUSE_LL / VolumeWatcher
         private volatile bool _leftDown = false;
@@ -109,7 +112,8 @@ namespace CatCursorApp
         private string _githubToken = null;
         private volatile bool _updateCheckRunning = false;
         private ReleaseInfo _availableRelease = null;
-        private ToolStripMenuItem _miBlack, _miOrange, _miSound, _miKeyboard, _miPause, _miStartup, _miUpdate;
+        private ToolStripMenuItem _miBlack, _miOrange, _miTuxedo, _miCalico, _miSiamese, _miSmoke;
+        private ToolStripMenuItem _miSound, _miKeyboard, _miShowBones, _miPause, _miStartup, _miUpdate;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
         private ToolStripMenuItem _miFollowLock, _miFollowSnappy, _miFollowChase;
 
@@ -408,9 +412,10 @@ namespace CatCursorApp
 
             if (moveDelta > 0.8f)
             {
+                _walkPhase += moveDelta * 0.085f;
                 if (_state == CatState.Sleep || _state == CatState.LieDown)
                 {
-                    TriggerState(CatState.WakeUp, 0.32f);
+                    TriggerState(CatState.WakeUp, 0.65f);
                 }
                 _idleSeconds = 0f;
                 // Moving the mouse immediately ends typing IME lift so the cat returns cleanly to bottom-right
@@ -495,17 +500,17 @@ namespace CatCursorApp
                 foreach (ShakeFlip f in _shakeFlips) totalDist += f.Dist;
                 if (_shakeFlips.Count >= 6 || totalDist > 520)
                 {
-                    // Shake hard -> Spin and fall!
+                    // Shake hard -> 360-degree dizzy Spin and fall!
                     _lastShakeTriggerTick = nowTick;
                     _shakeFlips.Clear();
-                    TriggerState(CatState.SpinAndFall, 2.2f);
+                    TriggerState(CatState.SpinAndFall, 2.8f);
                 }
                 else if (_shakeFlips.Count >= 4 && totalDist > 110)
                 {
-                    // Shake gently -> Purr and turn!
+                    // Shake gently -> 360-degree happy Purr and turn!
                     _lastShakeTriggerTick = nowTick;
                     _shakeFlips.Clear();
-                    TriggerState(CatState.Purr, 1.5f);
+                    TriggerState(CatState.Purr, 2.2f);
                     if (_soundEnabled) CatSound.PlayPurr();
                 }
             }
@@ -708,17 +713,17 @@ namespace CatCursorApp
                 {
                     _state = CatState.Walk;
                 }
-                else if (_idleSeconds > 12.0f)
+                else if (_idleSeconds > 11.5f)
                 {
                     _state = CatState.Sleep;
                 }
-                else if (_idleSeconds > 9.5f)
+                else if (_idleSeconds > 9.8f)
                 {
-                    _state = CatState.LieDown;
+                    if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
-                else if (_idleSeconds > 7.8f)
+                else if (_idleSeconds > 2.6f)
                 {
-                    _state = CatState.Stretch;
+                    _state = CatState.Sit;
                 }
                 else
                 {
@@ -726,19 +731,33 @@ namespace CatCursorApp
                 }
             }
 
+            // Smooth pose cross-fading for built-in 3D SDF cat (melts between all 17 clips!)
+            if (_customSkin == null)
+            {
+                Pose3D targetPose = CatRig3D.EvaluateClip(
+                    _state, _stateTime, _globalTime, _walkPhase, _rollAngle,
+                    _facingX * 0.45f, _facingY * 0.35f,
+                    _meowBubbleTimer > 0f, _lastVolumeScalar,
+                    _typingHand, _typingCombo);
+                float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall)
+                    ? 1f - (float)Math.Exp(-28.0 * dt)
+                    : 1f - (float)Math.Exp(-17.0 * dt);
+                _blendedPose = Pose3D.Lerp(_blendedPose, targetPose, poseAlpha);
+            }
+
             // Adaptive timer & render throttle:
             // Active / moving / animating -> 8ms (~120 FPS); calm idle/sleep -> 16ms poll, 12.5 FPS render (~0% CPU)
             int winX = (int)Math.Round(_catX - CanvasPx * 0.5f);
             int winY = (int)Math.Round(_catY - CanvasPx * 0.58f);
             bool moved = (winX != _lastWinX || winY != _lastWinY);
-            bool calmState = (_state == CatState.Idle || _state == CatState.Sleep || _state == CatState.LieDown)
+            bool calmState = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown)
                              && _meowBubbleTimer <= 0f
                              && _overrideDuration <= 0f
                              && _typingLiftTimer <= 0f
                              && !moved
-                             && _idleSeconds > 0.6f;
+                             && _idleSeconds > 0.8f;
 
-            int targetInterval = calmState ? 16 : 8;
+            int targetInterval = calmState ? 20 : 12;
             if (_tickTimer.Interval != targetInterval) _tickTimer.Interval = targetInterval;
 
             // Only lift Z-order during active mouse dragging so we NEVER fight with IME candidate windows while typing
@@ -764,9 +783,9 @@ namespace CatCursorApp
 
         private void RenderAndPresent(int winX, int winY)
         {
-            _frameGraphics.Clear(Color.Transparent);
             if (_customSkin != null)
             {
+                _frameGraphics.Clear(Color.Transparent);
                 _customSkin.Render(
                     _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
@@ -782,19 +801,15 @@ namespace CatCursorApp
             }
             else
             {
-                CatRenderer.Render(
+                CatSdfRenderer.RenderToBitmap(
+                    _frameBmp,
                     _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
                     _scale,
-                    _skin, _state,
-                    _stateTime, _globalTime,
-                    _facingX, _facingY,
-                    _rollAngle,
-                    _meowBubbleTimer > 0f,
-                    _lastVolumeScalar,
-                    _typingHand,
-                    _typingCombo,
-                    _yawDeg);
+                    _skin,
+                    _blendedPose,
+                    _yawDeg,
+                    _showBones);
             }
             _frameGraphics.Flush();
 
@@ -850,6 +865,12 @@ namespace CatCursorApp
             if (args.Length >= 2 && args[0] == "--export-preview")
             {
                 CatRenderer.ExportPreviewSheet(args[1]);
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--bench")
+            {
+                string summary = CatRenderer.RunBenchmark(40);
+                File.WriteAllText(args[1], summary);
                 return;
             }
 

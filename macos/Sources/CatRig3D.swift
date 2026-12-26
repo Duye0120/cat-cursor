@@ -1,0 +1,481 @@
+import Foundation
+
+// =========================================================================
+// True 3D Procedural Skeletal Cat Rig + 17 Pose-Blended Clips (Swift)
+// Exact parity with Windows src/CatRig3D.cs
+// =========================================================================
+
+struct Vec3 {
+    var x: Float
+    var y: Float
+    var z: Float
+
+    init(_ x: Float, _ y: Float, _ z: Float) {
+        self.x = x; self.y = y; self.z = z
+    }
+
+    static func + (a: Vec3, b: Vec3) -> Vec3 { Vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+    static func - (a: Vec3, b: Vec3) -> Vec3 { Vec3(a.x - b.x, a.y - b.y, a.z - b.z) }
+    static func * (a: Vec3, s: Float) -> Vec3 { Vec3(a.x * s, a.y * s, a.z * s) }
+
+    func length() -> Float { sqrtf(x * x + y * y + z * z) }
+
+    func normalized() -> Vec3 {
+        let l = length()
+        if l < 1e-5 { return Vec3(0, 0, 1) }
+        return Vec3(x / l, y / l, z / l)
+    }
+
+    static func dot(_ a: Vec3, _ b: Vec3) -> Float { a.x * b.x + a.y * b.y + a.z * b.z }
+
+    static func cross(_ a: Vec3, _ b: Vec3) -> Vec3 {
+        Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    }
+
+    static func lerp(_ a: Vec3, _ b: Vec3, _ t: Float) -> Vec3 {
+        Vec3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+    }
+}
+
+struct LegPose {
+    var x: Float
+    var y: Float
+    var z: Float
+    var curl: Float
+
+    init(_ x: Float, _ y: Float, _ z: Float, _ curl: Float = 0) {
+        self.x = x; self.y = y; self.z = z; self.curl = curl
+    }
+
+    static func lerp(_ a: LegPose, _ b: LegPose, _ t: Float) -> LegPose {
+        LegPose(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t,
+            a.curl + (b.curl - a.curl) * t
+        )
+    }
+}
+
+struct Pose3D {
+    var rootX: Float = 0, rootY: Float = 0, rootZ: Float = 0
+    var rootYaw: Float = 0, rootPitch: Float = 0, rootRoll: Float = 0
+    var pivotY: Float = 22, squash: Float = 1
+
+    var pelvisX: Float = 0, pelvisY: Float = 22, pelvisZ: Float = -13, pelvisRoll: Float = 0
+    var chestX: Float = 0, chestY: Float = 24, chestZ: Float = 11, chestRoll: Float = 0
+    var headX: Float = 0, headY: Float = 44, headZ: Float = 18
+    var headYaw: Float = 0, headPitch: Float = 0, headRoll: Float = 0
+
+    var earLPitch: Float = 0, earLSplay: Float = 0
+    var earRPitch: Float = 0, earRSplay: Float = 0
+
+    var legFL = LegPose(8.5, 0, 14, 0)
+    var legFR = LegPose(-8.5, 0, 14, 0)
+    var legBL = LegPose(8.5, 0, -14, 0)
+    var legBR = LegPose(-8.5, 0, -14, 0)
+
+    var tailLift: Float = 0.65, tailSide: Float = 0
+    var tailCurlUp: Float = 0.75, tailCurlSide: Float = 0
+    var tailWave: Float = 0, tailPhase: Float = 0, tailGround: Float = 1
+
+    var eyeOpen: Float = 1, eyeLookX: Float = 0, eyeLookY: Float = 0
+    var eyeHappy: Float = 0, eyeDizzy: Float = 0, eyePhase: Float = 0
+    var mouthOpen: Float = 0
+
+    var spinnerAlpha: Float = 0, spinnerPhase: Float = 0
+    var shadowAlpha: Float = 1, shadowScale: Float = 1
+
+    var fxZzz: Float = 0, fxHearts: Float = 0, fxStars: Float = 0
+    var fxImpactL: Float = 0, fxImpactR: Float = 0
+    var fxPurr: Float = 0, fxMeow: Float = 0, fxLoud: Float = 1, fxPhase: Float = 0
+
+    static func rest() -> Pose3D { Pose3D() }
+
+    private static func l(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+    private static func wrapAngle(_ a: Float) -> Float { atan2f(sinf(a), cosf(a)) }
+    private static func lAng(_ a: Float, _ b: Float, _ t: Float) -> Float { a + wrapAngle(b - a) * t }
+
+    static func lerp(_ a: Pose3D, _ b: Pose3D, _ t: Float) -> Pose3D {
+        var r = Pose3D()
+        r.rootX = l(a.rootX, b.rootX, t); r.rootY = l(a.rootY, b.rootY, t); r.rootZ = l(a.rootZ, b.rootZ, t)
+        r.rootYaw = lAng(a.rootYaw, b.rootYaw, t); r.rootPitch = lAng(a.rootPitch, b.rootPitch, t); r.rootRoll = lAng(a.rootRoll, b.rootRoll, t)
+        r.pivotY = l(a.pivotY, b.pivotY, t); r.squash = l(a.squash, b.squash, t)
+
+        r.pelvisX = l(a.pelvisX, b.pelvisX, t); r.pelvisY = l(a.pelvisY, b.pelvisY, t); r.pelvisZ = l(a.pelvisZ, b.pelvisZ, t); r.pelvisRoll = l(a.pelvisRoll, b.pelvisRoll, t)
+        r.chestX = l(a.chestX, b.chestX, t); r.chestY = l(a.chestY, b.chestY, t); r.chestZ = l(a.chestZ, b.chestZ, t); r.chestRoll = l(a.chestRoll, b.chestRoll, t)
+        r.headX = l(a.headX, b.headX, t); r.headY = l(a.headY, b.headY, t); r.headZ = l(a.headZ, b.headZ, t)
+        r.headYaw = lAng(a.headYaw, b.headYaw, t); r.headPitch = l(a.headPitch, b.headPitch, t); r.headRoll = l(a.headRoll, b.headRoll, t)
+
+        r.earLPitch = l(a.earLPitch, b.earLPitch, t); r.earLSplay = l(a.earLSplay, b.earLSplay, t)
+        r.earRPitch = l(a.earRPitch, b.earRPitch, t); r.earRSplay = l(a.earRSplay, b.earRSplay, t)
+
+        r.legFL = LegPose.lerp(a.legFL, b.legFL, t); r.legFR = LegPose.lerp(a.legFR, b.legFR, t)
+        r.legBL = LegPose.lerp(a.legBL, b.legBL, t); r.legBR = LegPose.lerp(a.legBR, b.legBR, t)
+
+        r.tailLift = l(a.tailLift, b.tailLift, t); r.tailSide = l(a.tailSide, b.tailSide, t)
+        r.tailCurlUp = l(a.tailCurlUp, b.tailCurlUp, t); r.tailCurlSide = l(a.tailCurlSide, b.tailCurlSide, t)
+        r.tailWave = l(a.tailWave, b.tailWave, t); r.tailPhase = l(a.tailPhase, b.tailPhase, t); r.tailGround = l(a.tailGround, b.tailGround, t)
+
+        r.eyeOpen = l(a.eyeOpen, b.eyeOpen, t); r.eyeLookX = l(a.eyeLookX, b.eyeLookX, t); r.eyeLookY = l(a.eyeLookY, b.eyeLookY, t)
+        r.eyeHappy = l(a.eyeHappy, b.eyeHappy, t); r.eyeDizzy = l(a.eyeDizzy, b.eyeDizzy, t); r.eyePhase = b.eyePhase
+        r.mouthOpen = l(a.mouthOpen, b.mouthOpen, t)
+
+        r.spinnerAlpha = l(a.spinnerAlpha, b.spinnerAlpha, t); r.spinnerPhase = b.spinnerPhase
+        r.shadowAlpha = l(a.shadowAlpha, b.shadowAlpha, t); r.shadowScale = l(a.shadowScale, b.shadowScale, t)
+
+        r.fxZzz = l(a.fxZzz, b.fxZzz, t); r.fxHearts = l(a.fxHearts, b.fxHearts, t); r.fxStars = l(a.fxStars, b.fxStars, t)
+        r.fxImpactL = l(a.fxImpactL, b.fxImpactL, t); r.fxImpactR = l(a.fxImpactR, b.fxImpactR, t)
+        r.fxPurr = l(a.fxPurr, b.fxPurr, t); r.fxMeow = l(a.fxMeow, b.fxMeow, t); r.fxLoud = l(a.fxLoud, b.fxLoud, t); r.fxPhase = b.fxPhase
+        return r
+    }
+}
+
+enum CatRig3D {
+    private static func clamp(_ v: Float, _ lo: Float, _ hi: Float) -> Float {
+        v < lo ? lo : (v > hi ? hi : v)
+    }
+
+    private static func smoothStep(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
+        let t = clamp((x - e0) / max(1e-5, e1 - e0), 0, 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    private static func stepFoot(_ baseX: Float, _ baseZ: Float, _ phase: Float, _ strideZ: Float, _ liftY: Float) -> LegPose {
+        let s = sinf(phase)
+        let c = cosf(phase)
+        let y = max(0, c) * liftY
+        let z = baseZ + s * strideZ
+        return LegPose(baseX, y, z, y > 1 ? 0.25 : 0)
+    }
+
+    static func evaluateClip(
+        state: CatState,
+        stateTime: Float,
+        globalTime: Float,
+        walkPhase: Float,
+        rollAngleDeg: Float,
+        lookX: Float,
+        lookY: Float,
+        showMeowBubble: Bool,
+        volumeScalar: Float,
+        typingHand: Int,
+        typingCombo: Int
+    ) -> Pose3D {
+        var p = Pose3D.rest()
+        p.eyeLookX = clamp(lookX, -1, 1)
+        p.eyeLookY = clamp(lookY, -1, 1)
+        p.eyePhase = globalTime
+        p.fxPhase = globalTime
+        p.fxLoud = 0.7 + 0.5 * clamp(volumeScalar, 0, 1)
+
+        let blinkCycle = globalTime.truncatingRemainder(dividingBy: 3.6)
+        var blink: Float = 1
+        if blinkCycle > 3.44 {
+            let u = (blinkCycle - 3.44) / 0.16
+            blink = abs(1 - 2 * u)
+        }
+        p.eyeOpen = blink
+
+        let pi = Float.pi
+
+        switch state {
+        case .idle:
+            let br = sinf(globalTime * 2.5)
+            p.chestY += br * 1.1
+            p.headY += br * 1.3
+            p.headPitch = 0.05 * sinf(globalTime * 1.4)
+            p.headYaw = clamp(lookX * 0.32, -0.45, 0.45)
+            p.tailLift = 0.72 + 0.12 * sinf(globalTime * 1.9)
+            p.tailSide = 0.18 * sinf(globalTime * 1.5)
+            p.tailCurlUp = 0.85
+            p.tailWave = 0.38
+            p.tailPhase = globalTime * 2.6
+
+        case .walk:
+            let ph = walkPhase
+            let bob = abs(sinf(ph)) * 3.2
+            let sway = sinf(ph) * 0.08
+            p.rootY = bob * 0.55
+            p.pelvisY = 22 + bob * 0.45
+            p.chestY = 24 + bob * 0.65
+            p.pelvisRoll = -sway
+            p.chestRoll = sway
+            p.headY = 43.5 + bob * 0.5
+            p.headZ = 20
+            p.headPitch = 0.08 + sinf(ph * 2) * 0.05
+            p.headYaw = clamp(lookX * 0.22, -0.3, 0.3)
+
+            p.legFL = stepFoot(8.5, 14, ph, 10.5, 7.2)
+            p.legBR = stepFoot(8.5, -14, ph + 0.35, 10.0, 6.8)
+            p.legFR = stepFoot(-8.5, 14, ph + pi, 10.5, 7.2)
+            p.legBL = stepFoot(-8.5, -14, ph + pi + 0.35, 10.0, 6.8)
+
+            p.tailLift = 0.88
+            p.tailSide = sinf(ph) * 0.25
+            p.tailCurlUp = 0.95
+            p.tailWave = 0.45
+            p.tailPhase = ph * 1.2
+            p.shadowScale = 1.0 - bob * 0.02
+
+        case .run:
+            let ph = walkPhase * 1.15
+            let bound = sinf(ph)
+            let air = max(0, sinf(ph + 0.4))
+            p.rootY = air * 8.5
+            p.rootPitch = -bound * 0.22
+            p.squash = 1 + bound * 0.09
+            p.pelvisZ = -15
+            p.chestZ = 14
+            p.chestY = 23 + air * 2
+            p.headY = 39 + air * 2
+            p.headZ = 24
+            p.headPitch = 0.14
+            p.earLPitch = -0.52; p.earRPitch = -0.52
+            p.earLSplay = 0.25; p.earRSplay = 0.25
+
+            p.legFL = stepFoot(8.2, 15, ph, 15.5, 10.5)
+            p.legFR = stepFoot(-8.2, 15, ph + 0.45, 15.5, 10.5)
+            p.legBL = stepFoot(8.5, -15, ph + pi, 16.0, 10.5)
+            p.legBR = stepFoot(-8.5, -15, ph + pi + 0.45, 16.0, 10.5)
+
+            p.tailLift = 0.28; p.tailCurlUp = 0.22
+            p.tailWave = 0.65; p.tailPhase = ph * 1.5
+            p.shadowScale = 1.0 - air * 0.16
+
+        case .sit:
+            let br = sinf(globalTime * 2.1)
+            p.pelvisY = 13.5; p.pelvisZ = -10
+            p.chestY = 29.5 + br * 0.9; p.chestZ = 5.5
+            p.headY = 50.5 + br * 1.1; p.headZ = 10.5
+            p.headYaw = clamp(lookX * 0.42, -0.55, 0.55)
+            p.headPitch = clamp(-lookY * 0.22, -0.22, 0.25)
+            p.legFL = LegPose(6.2, 0, 13.5, 0)
+            p.legFR = LegPose(-6.2, 0, 13.5, 0)
+            p.legBL = LegPose(10.5, 0, -6.5, 0.85)
+            p.legBR = LegPose(-10.5, 0, -6.5, 0.85)
+            p.tailLift = -0.18; p.tailSide = 0.85
+            p.tailCurlUp = 0.18; p.tailCurlSide = 1.35
+            p.tailWave = 0.16; p.tailPhase = globalTime * 1.6
+            p.shadowScale = 0.94
+
+        case .loading:
+            let br = sinf(globalTime * 2.4)
+            p.pelvisY = 13.5; p.pelvisZ = -10
+            p.chestY = 30.0 + br * 0.8; p.chestZ = 5.5
+            p.headY = 51.0 + br * 0.9; p.headZ = 10.5
+            p.headRoll = 0.16 * sinf(globalTime * 1.7)
+            p.headPitch = -0.08
+            p.earLPitch = 0.25; p.earRPitch = 0.25
+            p.legFL = LegPose(6.2, 0, 13.5, 0)
+            p.legFR = LegPose(-6.2, 0, 13.5, 0)
+            p.legBL = LegPose(10.5, 0, -6.5, 0.85)
+            p.legBR = LegPose(-10.5, 0, -6.5, 0.85)
+            p.tailLift = 0.15; p.tailSide = 0.72; p.tailCurlSide = 1.05
+            p.tailWave = 0.22; p.tailPhase = globalTime * 2.2
+            p.spinnerAlpha = 1; p.spinnerPhase = globalTime * 6.5
+
+        case .lieDown:
+            let u = smoothStep(0, 1.6, stateTime)
+            let sitPose = evaluateClip(state: .sit, stateTime: stateTime, globalTime: globalTime, walkPhase: 0, rollAngleDeg: 0, lookX: 0, lookY: 0, showMeowBubble: false, volumeScalar: volumeScalar, typingHand: 0, typingCombo: 0)
+            var sleepPose = evaluateClip(state: .sleep, stateTime: stateTime, globalTime: globalTime, walkPhase: 0, rollAngleDeg: 0, lookX: 0, lookY: 0, showMeowBubble: false, volumeScalar: volumeScalar, typingHand: 0, typingCombo: 0)
+            sleepPose.fxZzz = 0
+            p = Pose3D.lerp(sitPose, sleepPose, u)
+            p.eyeOpen = clamp(1 - u * 1.25, 0, 1)
+
+        case .sleep:
+            let br = sinf(globalTime * 1.55)
+            p.pelvisY = 10.5 + br * 0.6; p.pelvisZ = -11
+            p.chestY = 12.2 + br * 0.9; p.chestZ = 6
+            p.headY = 17.5 + br * 0.5; p.headZ = 18.5; p.headX = 3.5
+            p.headYaw = -0.38; p.headPitch = 0.28; p.headRoll = 0.22
+            p.earLPitch = -0.22; p.earRPitch = -0.22
+            p.legFL = LegPose(7.5, 0, 14, 0.9)
+            p.legFR = LegPose(-6.5, 0, 13, 0.9)
+            p.legBL = LegPose(10.5, 0, -9, 0.95)
+            p.legBR = LegPose(-10.5, 0, -9, 0.95)
+            p.tailLift = -0.32; p.tailSide = 1.05; p.tailCurlUp = 0.05; p.tailCurlSide = 1.75; p.tailWave = 0.04
+            p.eyeOpen = 0; p.eyeHappy = 0.35; p.fxZzz = 1; p.shadowScale = 1.12
+
+        case .wakeUp:
+            let u = clamp(stateTime / 0.85, 0, 1)
+            if u < 0.55 {
+                let k = smoothStep(0, 0.55, u)
+                p.pelvisY = 13 + k * 17; p.chestY = 13 + k * 4
+                p.headY = 20 + k * 14; p.headZ = 22; p.headPitch = -0.22 * k
+                p.legFL = LegPose(7.5, 0, 14 + k * 14, 0)
+                p.legFR = LegPose(-7.5, 0, 14 + k * 14, 0)
+                p.tailLift = 0.2 + k * 1.15; p.tailCurlUp = 0.8
+                p.mouthOpen = sinf(k * pi) * 0.75
+                p.eyeHappy = 0.7 * sinf(k * pi)
+            } else {
+                let k = smoothStep(0.55, 1, u)
+                let stretchEnd = evaluateClip(state: .stretch, stateTime: 0.6, globalTime: globalTime, walkPhase: 0, rollAngleDeg: 0, lookX: 0, lookY: 0, showMeowBubble: false, volumeScalar: volumeScalar, typingHand: 0, typingCombo: 0)
+                p = Pose3D.lerp(stretchEnd, Pose3D.rest(), k)
+                p.rootY = sinf(k * pi) * 5.5
+            }
+
+        case .leftPaw, .rightPaw:
+            let isLeft = (state == .leftPaw)
+            let u = clamp(stateTime / 0.42, 0, 1)
+            let strike = sinf(min(1, u * 1.45) * pi)
+            let side: Float = isLeft ? 1 : -1
+
+            p.pelvisY = 16.5; p.pelvisZ = -11
+            p.chestY = 29 + strike * 3.5; p.chestZ = 8 + strike * 3
+            p.chestRoll = -side * strike * 0.22
+            p.headY = 48.5 + strike * 2.5; p.headZ = 15 + strike * 2
+            p.headYaw = side * strike * 0.25; p.headPitch = -strike * 0.14
+            p.earLPitch = 0.22 * strike; p.earRPitch = 0.22 * strike
+
+            let raised = LegPose(side * (10 + strike * 9), strike * 34, 14 + strike * 20, 0)
+            let imp = (u > 0.16 && u < 0.62) ? sinf((u - 0.16) / 0.46 * pi) : 0
+            if isLeft {
+                p.legFL = raised; p.legFR = LegPose(-7.5, 0, 13, 0); p.fxImpactL = imp
+            } else {
+                p.legFR = raised; p.legFL = LegPose(7.5, 0, 13, 0); p.fxImpactR = imp
+            }
+            p.legBL = LegPose(9.5, 0, -10, 0.55); p.legBR = LegPose(-9.5, 0, -10, 0.55)
+            p.tailLift = 0.85 + strike * 0.35; p.tailSide = -side * 0.35; p.tailCurlUp = 0.85
+
+        case .bothPaws:
+            let u = clamp(stateTime / 0.55, 0, 1)
+            let hop = sinf(u * pi)
+            p.rootY = hop * 11; p.squash = 1 + hop * 0.12
+            p.pelvisY = 17; p.pelvisZ = -10
+            p.chestY = 31 + hop * 4; p.chestZ = 6 + hop * 4
+            p.headY = 51 + hop * 4; p.headZ = 12 + hop * 3; p.headPitch = -hop * 0.18
+            p.earLPitch = 0.3 * hop; p.earRPitch = 0.3 * hop
+            p.legFL = LegPose(12 + hop * 9, hop * 36, 16 + hop * 16, 0)
+            p.legFR = LegPose(-12 - hop * 9, hop * 36, 16 + hop * 16, 0)
+            p.legBL = LegPose(9.5, hop * 4, -10, 0.5); p.legBR = LegPose(-9.5, hop * 4, -10, 0.5)
+            p.tailLift = 1.05; p.tailCurlUp = 0.95; p.shadowScale = 1 - hop * 0.22
+            let imp = (u > 0.18 && u < 0.68) ? sinf((u - 0.18) / 0.50 * pi) : 0
+            p.fxImpactL = imp; p.fxImpactR = imp
+
+        case .purr:
+            let u = clamp(stateTime / 2.2, 0, 1)
+            let spin = smoothStep(0.04, 0.94, u)
+            let wiggle = sinf(stateTime * 18)
+            let step = sinf(stateTime * 14)
+            p.rootYaw = spin * pi * 2
+            p.rootY = abs(step) * 3.0 * sinf(u * pi)
+            p.pelvisY = 17.5; p.chestY = 27.5 + wiggle * 0.8; p.chestRoll = wiggle * 0.10
+            p.headY = 47.5; p.headZ = 14; p.headRoll = sinf(stateTime * 6.5) * 0.18; p.headPitch = -0.10
+            p.legFL = stepFoot(7.5, 13, stateTime * 11, 5.5, 4.5)
+            p.legFR = stepFoot(-7.5, 13, stateTime * 11 + pi, 5.5, 4.5)
+            p.legBL = stepFoot(8.5, -11, stateTime * 11 + pi, 5.0, 4.0)
+            p.legBR = stepFoot(-8.5, -11, stateTime * 11, 5.0, 4.0)
+            p.tailLift = 1.25; p.tailCurlUp = 0.72; p.tailWave = 0.62; p.tailPhase = stateTime * 10
+            p.eyeHappy = 1; p.fxHearts = sinf(u * pi); p.fxPurr = sinf(u * pi)
+
+        case .spinAndFall:
+            let u = clamp(stateTime / 2.8, 0, 1)
+            p.eyeDizzy = 1
+            p.fxStars = smoothStep(0.15, 0.35, u) * (1 - smoothStep(0.84, 1, u))
+            p.earLPitch = -0.35; p.earRPitch = -0.35; p.earLSplay = 0.38; p.earRSplay = 0.38
+
+            if u < 0.34 {
+                let k = u / 0.34
+                p.rootYaw = k * pi * 3
+                p.rootY = sinf(k * pi) * 7
+                p.headRoll = sinf(k * 18) * 0.32
+                p.tailLift = 0.6; p.tailSide = 0.8; p.tailWave = 0.9; p.tailPhase = stateTime * 22
+            } else if u < 0.50 {
+                let k = smoothStep(0.34, 0.50, u)
+                p.rootYaw = pi * 3 + k * 0.6
+                p.rootRoll = k * pi
+                p.rootY = sinf(k * pi) * 14 - k * 8
+                p.pivotY = 20
+                p.legFL = LegPose(11, 6 + k * 10, 16, 0); p.legFR = LegPose(-11, 6 + k * 10, 16, 0)
+                p.legBL = LegPose(11, 6 + k * 8, -15, 0); p.legBR = LegPose(-11, 6 + k * 8, -15, 0)
+                p.tailLift = 0.4
+            } else if u < 0.82 {
+                let kick = stateTime * 11
+                let settle: Float = (u < 0.57) ? sinf((u - 0.50) / 0.07 * pi) * 0.16 : 0
+                p.rootYaw = pi * 2 - 1.05
+                p.rootRoll = pi + sinf(stateTime * 5) * 0.10
+                p.rootY = -2.5; p.pivotY = 19; p.squash = 1 - settle
+                p.headYaw = 0.65; p.headPitch = 0.12
+                p.legFL = LegPose(10, 3 + sinf(kick) * 5.0, 15, 0.25)
+                p.legFR = LegPose(-10, 3 + cosf(kick) * 5.0, 15, 0.25)
+                p.legBL = LegPose(10, 2 + cosf(kick * 0.9) * 4.5, -14, 0.3)
+                p.legBR = LegPose(-10, 2 + sinf(kick * 0.9) * 4.5, -14, 0.3)
+                p.tailLift = -0.15; p.tailCurlUp = -0.10; p.tailWave = 0.35; p.tailPhase = kick
+                p.shadowScale = 1.25
+            } else {
+                let k = smoothStep(0.82, 1.0, u)
+                p.rootYaw = pi * 3 + 0.6 * (1 - k)
+                p.rootRoll = pi + k * pi
+                p.rootY = -7.5 * (1 - k) + sinf(k * pi) * 9
+                p.pivotY = 20; p.eyeDizzy = 1 - k
+            }
+
+        case .drag, .stretch:
+            let s: Float = (state == .drag) ? 1 : sinf(clamp(stateTime / 1.8, 0, 1) * pi)
+            let pulse = 0.85 + 0.15 * sinf(globalTime * 4.5)
+            let k = max(0.25, s * pulse)
+            p.pelvisY = 22 + k * 8.5; p.pelvisZ = -15 - k * 3
+            p.chestY = 24 - k * 10.5; p.chestZ = 12 + k * 6
+            p.headY = 44 - k * 14; p.headZ = 20 + k * 8; p.headPitch = -0.22 * k
+            p.legFL = LegPose(8, 0, 15 + k * 16, 0); p.legFR = LegPose(-8, 0, 15 + k * 16, 0)
+            p.legBL = LegPose(9, 0, -16 - k * 3, 0); p.legBR = LegPose(-9, 0, -16 - k * 3, 0)
+            p.tailLift = 1.25; p.tailCurlUp = 0.65; p.tailWave = 0.35; p.tailPhase = globalTime * 3.5
+            p.shadowScale = 1.15
+
+        case .meow:
+            let u = clamp(stateTime / 1.1, 0, 1)
+            let call = sinf(min(1, u * 1.25) * pi)
+            p.pelvisY = 14.5; p.pelvisZ = -10
+            p.chestY = 30.5 + call * 3.5; p.chestZ = 6
+            p.headY = 51.5 + call * 4.5; p.headZ = 11; p.headPitch = -0.34 * call
+            p.earLPitch = 0.25 * call; p.earRPitch = 0.25 * call
+            p.legFL = LegPose(6.5, 0, 13.5, 0); p.legFR = LegPose(-6.5, 0, 13.5, 0)
+            p.legBL = LegPose(10, 0, -7, 0.8); p.legBR = LegPose(-10, 0, -7, 0.8)
+            p.tailLift = 1.1; p.tailCurlUp = 0.9; p.tailWave = 0.55; p.tailPhase = globalTime * 7
+            p.mouthOpen = clamp(call * 1.15, 0, 1)
+            p.fxMeow = showMeowBubble ? clamp(call * 1.3, 0, 1) : 0
+
+        case .roll:
+            let rad = rollAngleDeg * pi / 180
+            p.pivotY = 22; p.rootPitch = rad; p.rootY = 3.0 + abs(sinf(rad)) * 2.5
+            p.pelvisY = 19; p.pelvisZ = -6; p.chestY = 21; p.chestZ = 4
+            p.headY = 28; p.headZ = 10; p.headPitch = 0.25
+            p.earLPitch = -0.58; p.earRPitch = -0.58
+            p.legFL = LegPose(6.5, 12, 8, 0.95); p.legFR = LegPose(-6.5, 12, 8, 0.95)
+            p.legBL = LegPose(7.0, 12, -6, 0.95); p.legBR = LegPose(-7.0, 12, -6, 0.95)
+            p.tailLift = 0.95; p.tailSide = 1.25; p.tailCurlUp = 2.4; p.tailCurlSide = 1.6; p.tailGround = 0
+            p.shadowScale = 0.84
+
+        case .typing:
+            let u = clamp(stateTime / 0.22, 0, 1)
+            let strike = sinf(min(1, u * 1.6) * pi)
+            p.pelvisY = 14.5; p.pelvisZ = -10
+            p.chestY = 29; p.chestZ = 7.5
+            p.headY = 48.5; p.headZ = 14; p.headPitch = 0.22
+            p.legBL = LegPose(10, 0, -7, 0.8); p.legBR = LegPose(-10, 0, -7, 0.8)
+            if typingHand == 2 {
+                p.rootY = strike * 6.5; p.eyeHappy = 1; p.fxStars = strike * 0.85
+                p.legFL = LegPose(10, 10 + strike * 22, 22 + strike * 8, 0)
+                p.legFR = LegPose(-10, 10 + strike * 22, 22 + strike * 8, 0)
+                p.fxImpactL = strike; p.fxImpactR = strike
+            } else if typingHand == 3 {
+                let scr = sinf(globalTime * 42)
+                p.headRoll = scr * 0.14
+                p.legFL = LegPose(9.5, 14 + scr * 10, 24, 0)
+                p.legFR = LegPose(-9.5, 14 - scr * 10, 24, 0)
+            } else {
+                let leftTap = (typingHand == 0)
+                p.headRoll = (leftTap ? -0.10 : 0.10) * strike
+                p.legFL = leftTap ? LegPose(8.5, 6 + strike * 20, 20 + strike * 9, 0) : LegPose(8.5, 3, 17, 0)
+                p.legFR = !leftTap ? LegPose(-8.5, 6 + strike * 20, 20 + strike * 9, 0) : LegPose(-8.5, 3, 17, 0)
+                if leftTap { p.fxImpactL = strike * 0.85 } else { p.fxImpactR = strike * 0.85 }
+            }
+            if typingCombo >= 8 { p.fxHearts = min(0.85, Float(typingCombo - 7) * 0.15) }
+            p.tailLift = 0.95; p.tailWave = 0.55; p.tailPhase = globalTime * 8.5
+        }
+
+        if showMeowBubble && p.fxMeow < 0.1 { p.fxMeow = 1 }
+        return p
+    }
+}
