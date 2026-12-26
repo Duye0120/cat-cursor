@@ -98,6 +98,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
@@ -111,6 +113,34 @@ jobs:
           name: macos-artifacts
           path: release-assets
 
+      - name: Build release notes
+        run: |
+          TAG="${{ needs.resolve.outputs.tag }}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+          python3 - "$TAG" "$PREV_TAG" "${{ github.repository }}" <<'PY'
+          import os, re, subprocess, sys
+          tag, prev_tag, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+          section = ""
+          if os.path.exists("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"^##\s+\[?{re.escape(tag)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)", text, re.M | re.S)
+              if m:
+                  section = m.group(1).strip()
+          if not section:
+              rng = f"{prev_tag}..{tag}" if prev_tag else tag
+              raw = subprocess.check_output(
+                  ["git", "log", rng, "--no-merges", "--pretty=format:- %s (%h)"],
+                  text=True, encoding="utf-8", errors="replace"
+              )
+              lines = [l for l in raw.splitlines() if "chore(release): bump version" not in l]
+              section = "## What's Changed\n" + ("\n".join(lines) if lines else "- Maintenance release")
+          if prev_tag:
+              section += f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}\n"
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(section)
+          PY
+          cat release_notes.md
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -119,6 +149,7 @@ jobs:
           ls -lh release-assets/
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/* --title "CatCursor $TAG" --generate-notes
+            gh release create "$TAG" release-assets/* --title "CatCursor $TAG" --notes-file release_notes.md
           fi
