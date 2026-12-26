@@ -80,6 +80,14 @@ namespace CatCursorApp
                             _skin = CatSkin.Siamese; _savedCustomSkinName = null;
                         }
                     }
+                    else if (k == "accessory")
+                    {
+                        if (string.Equals(v, "BellCollar", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.BellCollar;
+                        else if (string.Equals(v, "Scarf", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.Scarf;
+                        else if (string.Equals(v, "Sunglasses", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.Sunglasses;
+                        else if (string.Equals(v, "PinkBow", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.PinkBow;
+                        else _accessory = CatAccessory.None;
+                    }
                     else if (k == "bones")
                     {
                         _showBones = (v == "1");
@@ -103,6 +111,7 @@ namespace CatCursorApp
                     "scale=" + _scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
                     "follow=" + _followMode.ToString() + "\r\n" +
                     "personality=" + _personality.ToString() + "\r\n" +
+                    "accessory=" + _accessory.ToString() + "\r\n" +
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
                     "fatigue=" + (_fatigueEnabled ? "1" : "0") + "\r\n" +
@@ -165,6 +174,20 @@ namespace CatCursorApp
             UpdateBuiltInSkinChecks();
             menu.Items.Add(_miSiamese);
             menu.Items.Add(_miDarkTabby);
+
+            ToolStripMenuItem accMenu = new ToolStripMenuItem(T("配饰换装 (3D 挂件)", "Dress Up (3D Accessories)"));
+            _miAccNone = new ToolStripMenuItem(T("无配饰 (原生态裸猫)", "None (Natural)"), null, delegate { SetAccessory(CatAccessory.None); });
+            _miAccBell = new ToolStripMenuItem(T("红项圈 + 小金铃铛", "Red Collar && Gold Bell"), null, delegate { SetAccessory(CatAccessory.BellCollar); });
+            _miAccScarf = new ToolStripMenuItem(T("薄荷绿针织围巾", "Mint Knit Scarf"), null, delegate { SetAccessory(CatAccessory.Scarf); });
+            _miAccShades = new ToolStripMenuItem(T("酷炫飞行员墨镜 (合照同款)", "Aviator Sunglasses"), null, delegate { SetAccessory(CatAccessory.Sunglasses); });
+            _miAccBow = new ToolStripMenuItem(T("樱花粉蝴蝶结", "Sakura Pink Bow"), null, delegate { SetAccessory(CatAccessory.PinkBow); });
+            UpdateAccessoryChecks();
+            accMenu.DropDownItems.Add(_miAccNone);
+            accMenu.DropDownItems.Add(_miAccBell);
+            accMenu.DropDownItems.Add(_miAccScarf);
+            accMenu.DropDownItems.Add(_miAccShades);
+            accMenu.DropDownItems.Add(_miAccBow);
+            menu.Items.Add(accMenu);
 
             _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (AI 生成 / 导入)", "Custom Skins (AI Agent / Import)"));
             RebuildCustomSkinsMenu();
@@ -231,7 +254,8 @@ namespace CatCursorApp
             testMenu.DropDownItems.Add(T("坐下 (Sit)", "Sit"), null, delegate { TriggerState(CatState.Sit, 3.0f); });
             testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.8f); });
             testMenu.DropDownItems.Add(T("累了喘气歇息 (Tired / Panting)", "Tired / Catching Breath"), null, delegate { TriggerState(CatState.Tired, 4.0f); });
-            testMenu.DropDownItems.Add(T("立即去窗口顶边发呆 (Perch Now)", "Perch on Window Edge Now"), null, delegate { StartPerchNow(); });
+            testMenu.DropDownItems.Add(T("揪后颈皮拎起晃荡 (Pick Up Demo)", "Pick Up by Scruff (Demo)"), null, delegate { _carrySwing = 0.65f; TriggerState(CatState.Carried, 2.6f); });
+            testMenu.DropDownItems.Add(T("挂窗口边沿晃尾巴偷看 (Window Peek)", "Window Edge Peek (Perch Now)"), null, delegate { StartPerchNow(); });
             testMenu.DropDownItems.Add(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep"), null, delegate { _idleSeconds = 9.9f; TriggerState(CatState.LieDown, 0f); });
             testMenu.DropDownItems.Add(T("起床伸展 (Wake Up)", "Wake Up"), null, delegate { TriggerState(CatState.WakeUp, 0.9f); });
             menu.Items.Add(testMenu);
@@ -832,6 +856,24 @@ namespace CatCursorApp
                 TrimWorkingSet();
             }
             catch { }
+        }
+
+        private void SetAccessory(CatAccessory acc)
+        {
+            _accessory = acc;
+            UpdateAccessoryChecks();
+            _forceRender = true;
+            if (_partnerCat != null && _partnerCat.Visible) _partnerCat.MarkDirty();
+            SaveSettings();
+        }
+
+        private void UpdateAccessoryChecks()
+        {
+            if (_miAccNone != null) _miAccNone.Checked = (_accessory == CatAccessory.None);
+            if (_miAccBell != null) _miAccBell.Checked = (_accessory == CatAccessory.BellCollar);
+            if (_miAccScarf != null) _miAccScarf.Checked = (_accessory == CatAccessory.Scarf);
+            if (_miAccShades != null) _miAccShades.Checked = (_accessory == CatAccessory.Sunglasses);
+            if (_miAccBow != null) _miAccBow.Checked = (_accessory == CatAccessory.PinkBow);
         }
 
         private void UpdateBuiltInSkinChecks()

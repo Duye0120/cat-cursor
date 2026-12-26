@@ -82,6 +82,7 @@ struct Pose3D {
     var eyeOpen: Float = 1, eyeLookX: Float = 0, eyeLookY: Float = 0
     var eyeHappy: Float = 0, eyeDizzy: Float = 0, eyePhase: Float = 0
     var mouthOpen: Float = 0
+    var headSquash: Float = 0
 
     var spinnerAlpha: Float = 0, spinnerPhase: Float = 0
     var shadowAlpha: Float = 1, shadowScale: Float = 1
@@ -120,6 +121,7 @@ struct Pose3D {
         r.eyeOpen = l(a.eyeOpen, b.eyeOpen, t); r.eyeLookX = l(a.eyeLookX, b.eyeLookX, t); r.eyeLookY = l(a.eyeLookY, b.eyeLookY, t)
         r.eyeHappy = l(a.eyeHappy, b.eyeHappy, t); r.eyeDizzy = l(a.eyeDizzy, b.eyeDizzy, t); r.eyePhase = b.eyePhase
         r.mouthOpen = l(a.mouthOpen, b.mouthOpen, t)
+        r.headSquash = l(a.headSquash, b.headSquash, t)
 
         r.spinnerAlpha = l(a.spinnerAlpha, b.spinnerAlpha, t); r.spinnerPhase = b.spinnerPhase
         r.shadowAlpha = l(a.shadowAlpha, b.shadowAlpha, t); r.shadowScale = l(a.shadowScale, b.shadowScale, t)
@@ -160,7 +162,10 @@ enum CatRig3D {
         showMeowBubble: Bool,
         volumeScalar: Float,
         typingHand: Int,
-        typingCombo: Int
+        typingCombo: Int,
+        headSquash: Float = 0,
+        carrySwing: Float = 0,
+        landSquash: Float = 0
     ) -> Pose3D {
         var p = Pose3D.rest()
         p.eyeLookX = clamp(lookX, -1, 1)
@@ -584,6 +589,94 @@ enum CatRig3D {
             p.fxImpactR = impact
             p.shadowScale = 1.0 - arc * 0.36
             p.shadowAlpha = 1.0 - arc * 0.40
+
+        case .carried:
+            let sw = clamp(carrySwing, -1, 1)
+            let kick = globalTime * 9.5
+            let swayRoll = sw * 0.48 + sinf(globalTime * 3.8) * 0.05
+            p.pivotY = 48
+            p.rootY = 2.0
+            p.rootRoll = swayRoll
+            p.rootPitch = -0.10
+            p.squash = 1.14
+            p.pelvisX = -sw * 4.5; p.pelvisY = 12.0; p.pelvisZ = -4.5
+            p.chestX = -sw * 1.2; p.chestY = 33.5; p.chestZ = 2.0
+            p.headX = 0; p.headY = 49.5; p.headZ = 9.0
+            p.headYaw = clamp(lookX * 0.35, -0.35, 0.35)
+            p.headPitch = -0.18
+            p.headRoll = -sw * 0.20
+            p.earLPitch = -0.30; p.earRPitch = -0.30
+            p.earLSplay = 0.28; p.earRSplay = 0.28
+            p.legFL = LegPose(9.2 - sw * 1.5, 16.5 + sinf(kick) * 2.2, 13.5, 0.35)
+            p.legFR = LegPose(-9.2 - sw * 1.5, 16.5 - sinf(kick) * 2.2, 13.5, 0.35)
+            p.legBL = LegPose(7.8 - sw * 6.5, -4.5 + sinf(kick * 1.1) * 3.0, -2.5, 0.10)
+            p.legBR = LegPose(-7.8 - sw * 6.5, -4.5 - sinf(kick * 1.1) * 3.0, -2.5, 0.10)
+            p.tailLift = -1.15; p.tailSide = -sw * 0.85
+            p.tailCurlUp = 0.20; p.tailCurlSide = -sw * 0.55
+            p.tailWave = 0.25; p.tailPhase = globalTime * 6.5; p.tailGround = 0
+            p.eyeOpen = 1
+            p.shadowAlpha = 0.08; p.shadowScale = 0.55
+
+        case .falling:
+            let flail = globalTime * 15
+            p.rootPitch = 0.16
+            p.squash = 1.09
+            p.pelvisY = 23.0; p.pelvisZ = -13.0
+            p.chestY = 25.0; p.chestZ = 11.5
+            p.headY = 44.0; p.headZ = 18.5
+            p.headPitch = 0.24
+            p.earLPitch = -0.35; p.earRPitch = -0.35
+            p.earLSplay = 0.30; p.earRSplay = 0.30
+            p.legFL = LegPose(11.5, -3.0 + sinf(flail) * 2.0, 16.5, 0)
+            p.legFR = LegPose(-11.5, -3.0 - sinf(flail) * 2.0, 16.5, 0)
+            p.legBL = LegPose(11.0, -3.5 - cosf(flail) * 2.0, -15.5, 0)
+            p.legBR = LegPose(-11.0, -3.5 + cosf(flail) * 2.0, -15.5, 0)
+            p.tailLift = 1.15; p.tailCurlUp = 0.15
+            p.tailWave = 0.65; p.tailPhase = flail; p.tailGround = 0
+            p.eyeOpen = 1
+            p.shadowAlpha = 0.18; p.shadowScale = 0.65
+
+        case .windowPeek:
+            let br = sinf(globalTime * 2.1)
+            let peekDown = smoothStep(-0.25, 0.65, sinf(globalTime * 0.95))
+            p.pelvisY = 14.5; p.pelvisZ = -10.0
+            p.chestY = 29.0 + br * 0.9 - peekDown * 2.2; p.chestZ = 6.5 + peekDown * 2.5
+            p.headY = 48.0 + br * 1.1 - peekDown * 3.8; p.headZ = 14.5 + peekDown * 4.5
+            p.headYaw = clamp(lookX * 0.62, -0.65, 0.65)
+            p.headPitch = clamp(0.18 + peekDown * 0.24 + lookY * 0.22, -0.15, 0.48)
+            p.headRoll = clamp(-lookX * 0.16 + sinf(globalTime * 1.2) * 0.08, -0.22, 0.22)
+            p.earLPitch = 0.18 * peekDown; p.earRPitch = 0.18 * peekDown
+            p.legFL = LegPose(6.0, 0, 15.5, 0.05)
+            p.legFR = LegPose(-6.0, 0, 15.5, 0.05)
+            p.legBL = LegPose(9.5, 0, -7.5, 0.85)
+            p.legBR = LegPose(-9.5, 0, -7.5, 0.85)
+            p.tailLift = -0.92
+            p.tailSide = 0.95 + 0.45 * sinf(globalTime * 1.65)
+            p.tailCurlUp = 0.10
+            p.tailCurlSide = 0.45 * cosf(globalTime * 1.65)
+            p.tailWave = 0.42; p.tailPhase = globalTime * 2.4; p.tailGround = 0
+            p.shadowScale = 0.88
+        }
+
+        let hs = clamp(headSquash, 0, 1)
+        if hs > 0.01 && state != .carried && state != .falling && state != .spinAndFall {
+            p.headSquash = hs
+            p.headY -= hs * 3.4
+            p.chestY -= hs * 1.2
+            p.earLPitch -= hs * 0.28; p.earRPitch -= hs * 0.28
+            p.earLSplay += hs * 0.34; p.earRSplay += hs * 0.34
+            p.headRoll += clamp(lookX * 0.20, -0.22, 0.22) * hs
+            if hs > 0.35 { p.eyeHappy = max(p.eyeHappy, smoothStep(0.35, 0.85, hs)) }
+            if hs > 0.45 { p.fxHearts = max(p.fxHearts, (hs - 0.45) * 1.4) }
+        }
+
+        let ls = clamp(landSquash, 0, 1)
+        if ls > 0.01 {
+            let flat = smoothStep(0.35, 1.0, ls)
+            let stretch = smoothStep(0.05, 0.45, ls) * (1 - flat)
+            p.squash = clamp(p.squash - flat * 0.28 + stretch * 0.14, 0.72, 1.26)
+            p.rootY -= flat * 6.0
+            p.earLSplay += flat * 0.22; p.earRSplay += flat * 0.22
         }
 
         if showMeowBubble && p.fxMeow < 0.1 { p.fxMeow = 1 }

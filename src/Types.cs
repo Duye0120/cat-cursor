@@ -8,6 +8,15 @@ namespace CatCursorApp
         DarkTabby = 1
     }
 
+    public enum CatAccessory
+    {
+        None = 0,
+        BellCollar = 1,
+        Scarf = 2,
+        Sunglasses = 3,
+        PinkBow = 4
+    }
+
     public enum CatState
     {
         Idle,
@@ -30,7 +39,10 @@ namespace CatCursorApp
         Typing,
         Tired,
         PounceCrouch,
-        PounceLeap
+        PounceLeap,
+        Carried,
+        Falling,
+        WindowPeek
     }
 
     public enum FollowMode

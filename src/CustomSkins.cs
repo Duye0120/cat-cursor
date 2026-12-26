@@ -413,6 +413,9 @@ namespace CatCursorApp
                 case CatState.Tired: return Pick("tired", "pant", "rest", "sleep", "sit", "idle");
                 case CatState.PounceCrouch: return Pick("pounce_crouch", "crouch", "drag", "stretch", "idle");
                 case CatState.PounceLeap: return Pick("pounce_leap", "pounce", "jump", "click", "run", "idle");
+                case CatState.Carried: return Pick("carried", "carry", "dangle", "middle", "idle");
+                case CatState.Falling: return Pick("falling", "fall", "pounce_leap", "dizzy", "idle");
+                case CatState.WindowPeek: return PickDirectional(dir, out matchedDir, "peek", "sit", "idle");
                 case CatState.WakeUp: return Pick("wake_up", "wakeup", "stretch", "idle");
                 case CatState.Sit: return PickDirectional(dir, out matchedDir, "sit", "idle");
                 case CatState.Typing: return Pick("typing", "type", "bongo", "idle");

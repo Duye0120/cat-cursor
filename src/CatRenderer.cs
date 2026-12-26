@@ -69,27 +69,34 @@ namespace CatCursorApp
                 sg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 sg.Clear(Color.FromArgb(255, 238, 238, 236));
 
-                // Row 0: Real-life Siamese & Chonky Dark Tabby showcase (sit + side + sleep)
+                // Row 0: 3D Accessories & New Cindy-Inspired Poses Showcase!
                 CatSkin[] coats = new CatSkin[]
                 {
-                    CatSkin.Siamese, CatSkin.Siamese, CatSkin.Siamese,
-                    CatSkin.DarkTabby, CatSkin.DarkTabby, CatSkin.DarkTabby
+                    CatSkin.Siamese, CatSkin.DarkTabby, CatSkin.Siamese,
+                    CatSkin.DarkTabby, CatSkin.Siamese, CatSkin.DarkTabby
+                };
+                CatAccessory[] cAccs = new CatAccessory[]
+                {
+                    CatAccessory.BellCollar, CatAccessory.Sunglasses, CatAccessory.PinkBow,
+                    CatAccessory.Scarf, CatAccessory.BellCollar, CatAccessory.BellCollar
                 };
                 CatState[] cStates = new CatState[]
                 {
-                    CatState.Sit, CatState.Walk, CatState.PounceCrouch,
-                    CatState.Sit, CatState.Walk, CatState.PounceLeap
+                    CatState.Sit, CatState.Sit, CatState.Sit,
+                    CatState.Sit, CatState.Carried, CatState.WindowPeek
                 };
-                float[] cYaws = new float[] { -18f, 68f, 62f, -18f, 52f, 62f };
+                float[] cYaws = new float[] { -16f, -14f, -16f, 16f, 0f, -12f };
+                float[] cSquash = new float[] { 0f, 0f, 0.9f, 0f, 0f, 0f };
+                float[] cSwing = new float[] { 0f, 0f, 0f, 0f, 0.65f, 0f };
                 string[] coatNames = new string[]
                 {
-                    "Siamese (Sit)", "Siamese (Side)", "Siamese (Pounce)",
-                    "Dark Tabby (Sit)", "Dark Tabby (Side)", "Dark Tabby (Leap)"
+                    "Red Bell Collar", "Aviator Shades", "Pink Bow + Pet Squish",
+                    "Mint Knit Scarf", "Picked Up (Scruff)", "Window Edge Peek"
                 };
                 for (int c = 0; c < 6; c++)
                 {
-                    Pose3D pose = CatRig3D.EvaluateClip(cStates[c], 0.35f, 0.4f, 1.2f, 0f, 0.1f, 0f, false, 0.5f, 0, 0);
-                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.54f, 1.05f, coats[c], pose, cYaws[c], false);
+                    Pose3D pose = CatRig3D.EvaluateClip(cStates[c], 0.35f, 0.4f, 1.2f, 0f, 0.12f, 0.10f, false, 0.5f, 0, 0, cSquash[c], cSwing[c], 0f);
+                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.54f, 1.05f, coats[c], pose, cYaws[c], false, cAccs[c]);
                     sg.DrawImageUnscaled(cellBmp, c * cellW, 0);
                     sg.DrawString(coatNames[c], labelFont, labelBrush, new RectangleF(c * cellW, cellW - 8, cellW, 24), sf);
                 }

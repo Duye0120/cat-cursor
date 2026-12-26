@@ -90,6 +90,7 @@ namespace CatCursorApp
         // Face & expression
         public float EyeOpen, EyeLookX, EyeLookY, EyeHappy, EyeDizzy, EyePhase;
         public float MouthOpen;
+        public float HeadSquash; // 0..1 soft mochi forehead squish when petted!
 
         // Forehead 3D loading spinner
         public float SpinnerAlpha, SpinnerPhase;
@@ -181,6 +182,7 @@ namespace CatCursorApp
             r.EyePhase = b.EyePhase;
 
             r.MouthOpen = L(a.MouthOpen, b.MouthOpen, t);
+            r.HeadSquash = L(a.HeadSquash, b.HeadSquash, t);
             r.SpinnerAlpha = L(a.SpinnerAlpha, b.SpinnerAlpha, t);
             r.SpinnerPhase = b.SpinnerPhase;
             r.ShadowAlpha = L(a.ShadowAlpha, b.ShadowAlpha, t);
@@ -216,7 +218,10 @@ namespace CatCursorApp
             bool showMeowBubble,
             float volumeScalar,
             int typingHand,
-            int typingCombo)
+            int typingCombo,
+            float headSquash = 0f,
+            float carrySwing = 0f,
+            float landSquash = 0f)
         {
             Pose3D p = Pose3D.Rest();
             p.EyeLookX = Clamp(lookX, -1f, 1f);
@@ -884,6 +889,162 @@ namespace CatCursorApp
                     p.ShadowAlpha = 1.0f - arc * 0.40f;
                     break;
                 }
+
+                case CatState.Carried:
+                {
+                    // Picked up by the scruff of the neck! Long dangling noodle kitten swaying like a pendulum,
+                    // kicking hind paws gently in mid-air with wide surprised eyes looking up at the cursor!
+                    float sw = Clamp(carrySwing, -1f, 1f);
+                    float kick = globalTime * 9.5f;
+                    float swayRoll = sw * 0.48f + (float)Math.Sin(globalTime * 3.8f) * 0.05f;
+
+                    p.PivotY = 48f; // swing pivots right around the scruff / neck!
+                    p.RootY = 2.0f;
+                    p.RootRoll = swayRoll;
+                    p.RootPitch = -0.10f;
+                    p.Squash = 1.14f; // stretched vertically while dangling!
+
+                    // Elongated dangling vertical torso
+                    p.PelvisX = -sw * 4.5f;
+                    p.PelvisY = 12.0f;
+                    p.PelvisZ = -4.5f;
+                    p.ChestX = -sw * 1.2f;
+                    p.ChestY = 33.5f;
+                    p.ChestZ = 2.0f;
+                    p.HeadX = 0f;
+                    p.HeadY = 49.5f;
+                    p.HeadZ = 9.0f;
+                    p.HeadYaw = Clamp(lookX * 0.35f, -0.35f, 0.35f);
+                    p.HeadPitch = -0.18f; // looking slightly up at the hand holding its scruff
+                    p.HeadRoll = -sw * 0.20f;
+
+                    // Classic scruff-reflex flattened/tucked ears
+                    p.EarLPitch = -0.30f;
+                    p.EarRPitch = -0.30f;
+                    p.EarLSplay = 0.28f;
+                    p.EarRSplay = 0.28f;
+
+                    // Front paws curled up awkwardly near chest, hind legs dangling straight down with gentle paddling!
+                    p.LegFL = new LegPose(9.2f - sw * 1.5f, 16.5f + (float)Math.Sin(kick) * 2.2f, 13.5f, 0.35f);
+                    p.LegFR = new LegPose(-9.2f - sw * 1.5f, 16.5f - (float)Math.Sin(kick) * 2.2f, 13.5f, 0.35f);
+                    p.LegBL = new LegPose(7.8f - sw * 6.5f, -4.5f + (float)Math.Sin(kick * 1.1f) * 3.0f, -2.5f, 0.10f);
+                    p.LegBR = new LegPose(-7.8f - sw * 6.5f, -4.5f - (float)Math.Sin(kick * 1.1f) * 3.0f, -2.5f, 0.10f);
+
+                    // Tail hangs down limp and trails behind the pendulum swing
+                    p.TailLift = -1.15f;
+                    p.TailSide = -sw * 0.85f;
+                    p.TailCurlUp = 0.20f;
+                    p.TailCurlSide = -sw * 0.55f;
+                    p.TailWave = 0.25f;
+                    p.TailPhase = globalTime * 6.5f;
+                    p.TailGround = 0f;
+
+                    p.EyeOpen = 1f;
+                    p.ShadowAlpha = 0.08f; // high up in the air -> faint shadow
+                    p.ShadowScale = 0.55f;
+                    break;
+                }
+
+                case CatState.Falling:
+                {
+                    // Mid-air free-fall righting reflex: four paws spread & reaching downward to catch the landing ledge!
+                    float flail = globalTime * 15f;
+                    p.RootPitch = 0.16f;
+                    p.Squash = 1.09f;
+                    p.PelvisY = 23.0f;
+                    p.PelvisZ = -13.0f;
+                    p.ChestY = 25.0f;
+                    p.ChestZ = 11.5f;
+                    p.HeadY = 44.0f;
+                    p.HeadZ = 18.5f;
+                    p.HeadPitch = 0.24f; // looking down at landing spot
+                    p.EarLPitch = -0.35f;
+                    p.EarRPitch = -0.35f;
+                    p.EarLSplay = 0.30f;
+                    p.EarRSplay = 0.30f;
+
+                    p.LegFL = new LegPose(11.5f, -3.0f + (float)Math.Sin(flail) * 2.0f, 16.5f, 0f);
+                    p.LegFR = new LegPose(-11.5f, -3.0f - (float)Math.Sin(flail) * 2.0f, 16.5f, 0f);
+                    p.LegBL = new LegPose(11.0f, -3.5f - (float)Math.Cos(flail) * 2.0f, -15.5f, 0f);
+                    p.LegBR = new LegPose(-11.0f, -3.5f + (float)Math.Cos(flail) * 2.0f, -15.5f, 0f);
+
+                    p.TailLift = 1.15f;
+                    p.TailCurlUp = 0.15f;
+                    p.TailWave = 0.65f;
+                    p.TailPhase = flail;
+                    p.TailGround = 0f;
+                    p.EyeOpen = 1f;
+                    p.ShadowAlpha = 0.18f;
+                    p.ShadowScale = 0.65f;
+                    break;
+                }
+
+                case CatState.WindowPeek:
+                {
+                    // Perched cozily on top of a window border: paws neatly on the rim, tail dangling OVER the edge
+                    // swaying lazily below Y=0, head periodically peeking downward curiously at your work!
+                    float br = (float)Math.Sin(globalTime * 2.1f);
+                    float peekCycle = (float)Math.Sin(globalTime * 0.95f);
+                    float peekDown = SmoothStep(-0.25f, 0.65f, peekCycle);
+
+                    p.PelvisY = 14.5f;
+                    p.PelvisZ = -10.0f;
+                    p.ChestY = 29.0f + br * 0.9f - peekDown * 2.2f;
+                    p.ChestZ = 6.5f + peekDown * 2.5f;
+                    p.HeadY = 48.0f + br * 1.1f - peekDown * 3.8f;
+                    p.HeadZ = 14.5f + peekDown * 4.5f;
+                    p.HeadYaw = Clamp(lookX * 0.62f, -0.65f, 0.65f);
+                    p.HeadPitch = Clamp(0.18f + peekDown * 0.24f + lookY * 0.22f, -0.15f, 0.48f);
+                    p.HeadRoll = Clamp(-lookX * 0.16f + (float)Math.Sin(globalTime * 1.2f) * 0.08f, -0.22f, 0.22f);
+
+                    p.EarLPitch = 0.18f * peekDown;
+                    p.EarRPitch = 0.18f * peekDown;
+
+                    // Front paws tucked neatly side-by-side right on the window ledge!
+                    p.LegFL = new LegPose(6.0f, 0f, 15.5f, 0.05f);
+                    p.LegFR = new LegPose(-6.0f, 0f, 15.5f, 0.05f);
+                    p.LegBL = new LegPose(9.5f, 0f, -7.5f, 0.85f);
+                    p.LegBR = new LegPose(-9.5f, 0f, -7.5f, 0.85f);
+
+                    // Signature dangling tail hanging BELOW the window rim & swaying smoothly!
+                    p.TailLift = -0.92f;
+                    p.TailSide = 0.95f + 0.45f * (float)Math.Sin(globalTime * 1.65f);
+                    p.TailCurlUp = 0.10f;
+                    p.TailCurlSide = 0.45f * (float)Math.Cos(globalTime * 1.65f);
+                    p.TailWave = 0.42f;
+                    p.TailPhase = globalTime * 2.4f;
+                    p.TailGround = 0f; // allow tail to droop below Y=0 over the window frame!
+                    p.ShadowScale = 0.88f;
+                    break;
+                }
+            }
+
+            // Soft mochi forehead squish & nuzzle when user pets right on top of the cat's head!
+            float hs = Clamp(headSquash, 0f, 1f);
+            if (hs > 0.01f && state != CatState.Carried && state != CatState.Falling && state != CatState.SpinAndFall)
+            {
+                p.HeadSquash = hs;
+                p.HeadY -= hs * 3.4f;
+                p.ChestY -= hs * 1.2f;
+                p.EarLPitch -= hs * 0.28f;
+                p.EarRPitch -= hs * 0.28f;
+                p.EarLSplay += hs * 0.34f;
+                p.EarRSplay += hs * 0.34f;
+                p.HeadRoll += Clamp(lookX * 0.20f, -0.22f, 0.22f) * hs;
+                if (hs > 0.35f) p.EyeHappy = Math.Max(p.EyeHappy, SmoothStep(0.35f, 0.85f, hs));
+                if (hs > 0.45f) p.FxHearts = Math.Max(p.FxHearts, (hs - 0.45f) * 1.4f);
+            }
+
+            // Juicy touchdown squash-and-stretch bounce after dropping from a carry!
+            float ls = Clamp(landSquash, 0f, 1f);
+            if (ls > 0.01f)
+            {
+                float flat = SmoothStep(0.35f, 1.0f, ls);
+                float stretch = SmoothStep(0.05f, 0.45f, ls) * (1f - flat);
+                p.Squash = Clamp(p.Squash - flat * 0.28f + stretch * 0.14f, 0.72f, 1.26f);
+                p.RootY -= flat * 6.0f;
+                p.EarLSplay += flat * 0.22f;
+                p.EarRSplay += flat * 0.22f;
             }
 
             if (showMeowBubble && p.FxMeow < 0.1f) p.FxMeow = 1f;

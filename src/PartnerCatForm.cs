@@ -159,7 +159,8 @@ namespace CatCursorApp
             int typingHand,
             int typingCombo,
             float volumeScalar,
-            GpuSdfRenderer gpuSdf)
+            GpuSdfRenderer gpuSdf,
+            CatAccessory accessory = CatAccessory.None)
         {
             if (!Visible || !IsHandleCreated) return;
             if (!_initializedPos) ResetNear(mainX, mainY, scale);
@@ -373,6 +374,7 @@ namespace CatCursorApp
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
+                else if (mainState == CatState.WindowPeek) _state = CatState.WindowPeek;
                 else if (mainPerched || mainState == CatState.Sit || idleSeconds > 3.5f) _state = CatState.Sit;
                 else _state = CatState.Idle;
             }
@@ -403,22 +405,22 @@ namespace CatCursorApp
                 _lastRenderedState = _state;
                 _lastWinX = winX;
                 _lastWinY = winY;
-                RenderAndPresent(winX, winY, scale, partnerSkin, showBones, gpuSdf);
+                RenderAndPresent(winX, winY, scale, partnerSkin, showBones, gpuSdf, accessory);
             }
         }
 
-        private void RenderAndPresent(int winX, int winY, float scale, CatSkin partnerSkin, bool showBones, GpuSdfRenderer gpuSdf)
+        private void RenderAndPresent(int winX, int winY, float scale, CatSkin partnerSkin, bool showBones, GpuSdfRenderer gpuSdf, CatAccessory accessory)
         {
             bool gpuOk = (gpuSdf != null && gpuSdf.IsAvailable) && gpuSdf.RenderToBuffer(
                 _dibBitsPtr, CanvasPx * 4, _frameGraphics,
                 CanvasPx * 0.5f, CanvasPx * 0.58f,
-                scale, partnerSkin, _blendedPose, _yawDeg, showBones);
+                scale, partnerSkin, _blendedPose, _yawDeg, showBones, accessory);
             if (!gpuOk)
             {
                 CatSdfRenderer.RenderToBuffer(
                     _dibBitsPtr, CanvasPx, CanvasPx, CanvasPx * 4, _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
-                    scale, partnerSkin, _blendedPose, _yawDeg, showBones);
+                    scale, partnerSkin, _blendedPose, _yawDeg, showBones, accessory);
             }
 
             Native.SIZE size = new Native.SIZE { cx = CanvasPx, cy = CanvasPx };

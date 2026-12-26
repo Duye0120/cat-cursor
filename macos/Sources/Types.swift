@@ -5,6 +5,14 @@ enum CatSkin: String, CaseIterable {
     case darkTabby
 }
 
+enum CatAccessory: String, CaseIterable {
+    case none = "None"
+    case bellCollar = "BellCollar"
+    case scarf = "Scarf"
+    case sunglasses = "Sunglasses"
+    case pinkBow = "PinkBow"
+}
+
 enum CatState {
     case idle
     case walk
@@ -27,6 +35,9 @@ enum CatState {
     case tired
     case pounceCrouch
     case pounceLeap
+    case carried
+    case falling
+    case windowPeek
 }
 
 enum FollowMode: String {

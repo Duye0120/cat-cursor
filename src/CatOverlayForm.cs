@@ -36,6 +36,7 @@ namespace CatCursorApp
         private readonly IntPtr _appStartingCursor;
 
         private CatSkin _skin = CatSkin.Siamese;
+        private CatAccessory _accessory = CatAccessory.None;
         private CustomSkinPack _customSkin = null;
         private List<CustomSkinEntry> _discoveredSkins = new List<CustomSkinEntry>();
         private ToolStripMenuItem _miCustomSkinsRoot;
@@ -68,7 +69,24 @@ namespace CatCursorApp
         private int _perchPhase = 0;
         private float _perchX = 0f, _perchY = 0f;
         private float _perchSitTimer = 0f;
+        private float _perchDropStickyTimer = 0f; // keeps dropped cat perched even while user moves mouse away to work!
         private IntPtr _perchHwnd = IntPtr.Zero;
+
+        // Scruff-Grab Carry & Gravity Drop choreography (0 = None, 1 = Carried by scruff, 2 = Free-falling to ledge/floor)
+        private bool _scruffPending = false;
+        private float _scruffPressX = 0f, _scruffPressY = 0f;
+        private float _scruffHoldTime = 0f;
+        private int _carryPhase = 0;
+        private float _carrySwing = 0f;
+        private float _carrySwingVel = 0f;
+        private float _fallLandY = 0f;
+        private IntPtr _fallLandHwnd = IntPtr.Zero;
+        private int _fallBounceCount = 0;
+        private float _landSquash = 0f;
+        private float _landPauseTimer = 0f;
+        private float _headSquash = 0f;
+        private bool _isClickThrough = true;
+        private float _scrollPassTimer = 0f;
 
         // Click-to-Shoo choreography (0 = Normal, 1 = Scampering to bottom-right corner, 2 = Napping in bottom-right corner)
         private int _shooPhase = 0;
@@ -139,6 +157,7 @@ namespace CatCursorApp
         // Thread-safe event flags from WH_MOUSE_LL / VolumeWatcher
         private volatile bool _leftDown = false;
         private int _pendingLeftClick = 0;
+        private int _pendingLeftUp = 0;
         private int _pendingRightClick = 0;
         private int _pendingMiddleClick = 0;
         private int _pendingWheelDelta = 0;
@@ -188,6 +207,7 @@ namespace CatCursorApp
         private volatile bool _updateCheckRunning = false;
         private ReleaseInfo _availableRelease = null;
         private ToolStripMenuItem _miSiamese, _miDarkTabby;
+        private ToolStripMenuItem _miAccNone, _miAccBell, _miAccScarf, _miAccShades, _miAccBow;
         private ToolStripMenuItem _miSound, _miKeyboard, _miFatigue, _miDualCat, _miPerch, _miShoo, _miShooAction, _miAutoHideFs, _miShowBones, _miPause, _miStartup, _miUpdate;
         private ToolStripMenuItem _miPartnerSkinRoot;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
@@ -570,12 +590,38 @@ namespace CatCursorApp
             catch { }
         }
 
+        private void SetClickThrough(bool clickThrough)
+        {
+            if (_isClickThrough == clickThrough || !IsHandleCreated) return;
+            _isClickThrough = clickThrough;
+            int ex = Native.GetWindowLong(Handle, Native.GWL_EXSTYLE);
+            if (clickThrough) ex |= Native.WS_EX_TRANSPARENT;
+            else ex &= ~Native.WS_EX_TRANSPARENT;
+            Native.SetWindowLong(Handle, Native.GWL_EXSTYLE, ex);
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Native.WM_APP_VSYNC)
             {
                 Interlocked.Exchange(ref _vsyncPosted, 0);
                 OnFrame();
+                return;
+            }
+            if (m.Msg == Native.WM_MOUSEACTIVATE)
+            {
+                // Never steal keyboard focus from the user's editor/chat when clicking or dragging the cat!
+                m.Result = (IntPtr)Native.MA_NOACTIVATE;
+                return;
+            }
+            if (m.Msg == Native.WM_LBUTTONDOWN && !_isClickThrough)
+            {
+                Native.SetCapture(Handle);
+                return;
+            }
+            if (m.Msg == Native.WM_LBUTTONUP)
+            {
+                Native.ReleaseCapture();
                 return;
             }
             if (m.Msg == Native.WM_INPUT && !_paused && _rawBuf != IntPtr.Zero)
@@ -611,6 +657,7 @@ namespace CatCursorApp
                     {
                         _leftDown = false;
                         _dragAccumDist = 0;
+                        Interlocked.Increment(ref _pendingLeftUp);
                     }
                     if ((bf & Native.RI_MOUSE_RIGHT_BUTTON_DOWN) != 0)
                     {
@@ -753,6 +800,10 @@ namespace CatCursorApp
             }
             if (_shooCooldown > 0f) _shooCooldown = Math.Max(0f, _shooCooldown - dt);
             if (_pounceCooldown > 0f) _pounceCooldown = Math.Max(0f, _pounceCooldown - dt);
+            if (_perchDropStickyTimer > 0f) _perchDropStickyTimer = Math.Max(0f, _perchDropStickyTimer - dt);
+            if (_landSquash > 0f) _landSquash = Math.Max(0f, _landSquash - dt * 2.4f);
+            if (_landPauseTimer > 0f) _landPauseTimer = Math.Max(0f, _landPauseTimer - dt);
+            if (_scrollPassTimer > 0f) _scrollPassTimer = Math.Max(0f, _scrollPassTimer - dt);
             if (_typingLiftTimer > 0f)
             {
                 _typingLiftTimer -= dt;
@@ -768,6 +819,15 @@ namespace CatCursorApp
             // 1. Read cursor pos & instantaneous velocity
             Native.POINT cur;
             Native.GetCursorPos(out cur);
+
+            // Dynamically disable click-through ONLY when hovering directly on the cat's tight body (or carrying it),
+            // so dragging the cat by the scruff NEVER selects text or drags elements in the window underneath!
+            // If user starts a text drag OUTSIDE the cat (_leftDown already true), stays 100% click-through!
+            float hitDist = (float)Math.Sqrt((cur.x - _catX) * (cur.x - _catX) + (cur.y - (_catY - 6f * _scale)) * (cur.y - (_catY - 6f * _scale)));
+            bool wantInteractive = !_paused && !_hiddenForFullscreen && _followMode != FollowMode.InstantLock
+                && _scrollPassTimer <= 0f
+                && (_carryPhase == 1 || _scruffPending || (!_leftDown && _shooPhase != 1 && hitDist <= 38f * _scale));
+            SetClickThrough(!wantInteractive);
             int dxMove = cur.x - _lastMouseX;
             float frameDx = cur.x - _targetX;
             float frameDy = cur.y - _targetY;
@@ -789,10 +849,10 @@ namespace CatCursorApp
                 _idleSeconds = 0f;
                 _settlingCircle = false;
                 _didSettleCircle = false;
-                // Moving the mouse wakes cat off window perch and ends typing IME lift
-                if (moveDelta > 4.0f)
+                // Moving the mouse wakes cat off auto window perch (unless user just deliberately dropped it onto a window ledge!)
+                if (moveDelta > 4.0f && _carryPhase == 0)
                 {
-                    if (_perchPhase != 0)
+                    if (_perchPhase != 0 && _perchDropStickyTimer <= 0f)
                     {
                         bool wasPerched = (_perchPhase == 2);
                         _perchPhase = 0;
@@ -895,7 +955,12 @@ namespace CatCursorApp
 
             // 3. Process Scroll wheel
             int wheel = Interlocked.Exchange(ref _pendingWheelDelta, 0);
-            if (wheel != 0 && _shooPhase == 0 && _state != CatState.SpinAndFall)
+            if (wheel != 0)
+            {
+                _scrollPassTimer = 0.65f;
+                SetClickThrough(true);
+            }
+            if (wheel != 0 && _shooPhase == 0 && _carryPhase == 0 && _state != CatState.SpinAndFall)
             {
                 _idleSeconds = 0f;
                 _perchPhase = 0;
@@ -904,30 +969,30 @@ namespace CatCursorApp
                 if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Roll, 0.55f, -_rollVel * 0.85f);
             }
 
-            // 4. Process Mouse Clicks (direct left-click on the cat shoos it to bottom-right corner to sleep, or wakes it back up!)
+            // 4. Process Mouse Clicks & Scruff-Grab Carry!
+            //    - Hold & drag on cat (>=12px or >=0.22s): Pick up by the scruff & dangle/drop onto any window ledge!
+            //    - Quick short click on cat: Click-to-Shoo to bottom-right corner nap (or recall back from corner)!
             int midClick = Interlocked.Exchange(ref _pendingMiddleClick, 0);
             int rightClick = Interlocked.Exchange(ref _pendingRightClick, 0);
             int leftClick = Interlocked.Exchange(ref _pendingLeftClick, 0);
+            int leftUp = Interlocked.Exchange(ref _pendingLeftUp, 0);
             float clickDistToCat = (float)Math.Sqrt((cur.x - _catX) * (cur.x - _catX) + (cur.y - (_catY - 6f * _scale)) * (cur.y - (_catY - 6f * _scale)));
-            bool clickedOnCat = (clickDistToCat <= 46f * _scale);
+            bool clickedOnCat = (clickDistToCat <= 48f * _scale);
 
-            if (leftClick > 0 && _shooEnabled && _followMode != FollowMode.InstantLock && clickedOnCat && _shooCooldown <= 0f)
+            if (leftClick > 0 && _followMode != FollowMode.InstantLock && clickedOnCat && _carryPhase == 0)
             {
-                if (_shooPhase == 0)
-                {
-                    ShooToCorner();
-                }
-                else if (_shooPhase == 2)
-                {
-                    RecallFromCorner(false);
-                }
+                _scruffPending = true;
+                _scruffPressX = cur.x;
+                _scruffPressY = cur.y;
+                _scruffHoldTime = 0f;
             }
-            else if (_shooPhase == 0 && _state != CatState.SpinAndFall)
+            else if (_carryPhase == 0 && _shooPhase == 0 && _state != CatState.SpinAndFall)
             {
                 if (midClick > 0)
                 {
                     _idleSeconds = 0f;
                     _perchPhase = 0;
+                    _perchDropStickyTimer = 0f;
                     StartPlayfulBatLunge(12f * _scale);
                     TriggerState(CatState.BothPaws, 0.72f);
                 }
@@ -935,10 +1000,11 @@ namespace CatCursorApp
                 {
                     _idleSeconds = 0f;
                     _perchPhase = 0;
+                    _perchDropStickyTimer = 0f;
                     StartPlayfulBatLunge(9.5f * _scale);
                     TriggerState(CatState.RightPaw, 0.58f);
                 }
-                else if (leftClick > 0 && _pouncePhase == 0)
+                else if (leftClick > 0 && _pouncePhase == 0 && _perchDropStickyTimer <= 0f)
                 {
                     _idleSeconds = 0f;
                     _perchPhase = 0;
@@ -947,21 +1013,75 @@ namespace CatCursorApp
                 }
             }
 
-            // 4b. Process Keyboard Bongo Paws (never disturbs cat shooed to sleep in corner)
+            if (_scruffPending)
+            {
+                float dragFromPress = (float)Math.Sqrt((cur.x - _scruffPressX) * (cur.x - _scruffPressX) + (cur.y - _scruffPressY) * (cur.y - _scruffPressY));
+                if (_leftDown && leftUp == 0)
+                {
+                    _scruffHoldTime += dt;
+                    if (dragFromPress >= 12f || _scruffHoldTime >= 0.22f)
+                    {
+                        // Transition into scruff-grab carry!
+                        _scruffPending = false;
+                        _carryPhase = 1;
+                        _carrySwing = 0f;
+                        _carrySwingVel = 0f;
+                        _shooPhase = 0;
+                        _perchPhase = 0;
+                        _perchDropStickyTimer = 0f;
+                        _perchHwnd = IntPtr.Zero;
+                        _pouncePhase = 0;
+                        _pounceArcLift = 0f;
+                        _settlingCircle = false;
+                        _isChasing = false;
+                        _isExhausted = false;
+                        _overrideDuration = 0f;
+                        _typingLiftTimer = 0f;
+                        _state = CatState.Carried;
+                        _stateTime = 0f;
+                        if (_soundEnabled && _petSoundCooldown <= 0f)
+                        {
+                            CatSound.PlayMeow(0.42f, GetActiveMeowWav());
+                            _petSoundCooldown = 1.2f;
+                        }
+                        _forceRender = true;
+                    }
+                }
+                else
+                {
+                    // Quick short click released -> Click-to-Shoo (or recall from corner / wake from sticky perch)!
+                    _scruffPending = false;
+                    if (_shooEnabled && _shooCooldown <= 0f)
+                    {
+                        if (_shooPhase == 0) ShooToCorner();
+                        else if (_shooPhase == 2) RecallFromCorner(false);
+                    }
+                }
+            }
+
+            // 4b. Process Keyboard Bongo Paws (never disturbs corner-shooed, carried, or mid-fall/bouncing cat)
             int keyEnter = Interlocked.Exchange(ref _pendingKeyEnter, 0);
             int keyBack = Interlocked.Exchange(ref _pendingKeyBackspace, 0);
             int keyNorm = Interlocked.Exchange(ref _pendingKeyNormal, 0);
-            if (_shooPhase == 0 && (keyEnter > 0 || keyBack > 0 || keyNorm > 0) && _state != CatState.SpinAndFall && _state != CatState.Meow)
+            if (_shooPhase == 0 && _carryPhase == 0 && (keyEnter > 0 || keyBack > 0 || keyNorm > 0) && _state != CatState.SpinAndFall && _state != CatState.Meow)
             {
                 _idleSeconds = 0f;
                 _typingStrokeCount++;
                 _typingCombo = Math.Min(99, _typingCombo + keyEnter + keyBack + keyNorm);
                 _typingComboDecay = 1.2f;
-                // Lift cat cleanly above cursor + IME candidate pill while typing (drops instantly on mouse move)
-                _typingLiftTimer = 2.5f;
                 _typingGazeTimer = 6.0f;
                 if (_caretTracker != null) _caretTracker.NotifyKeystroke();
-                _perchPhase = 0;
+
+                // Only hop above the IME candidate pill if the cat is ACTUALLY near the cursor (and not freshly thrown/dropped!).
+                // If it's far away or freshly tossed, let it happily Bongo-tap right where it sits — ZERO teleporting!
+                float typeDist = (float)Math.Sqrt((_catX - _targetX) * (_catX - _targetX) + (_catY - _targetY) * (_catY - _targetY));
+                bool nearCursorForIme = (_followMode == FollowMode.InstantLock)
+                    || (typeDist <= 170f * _scale && _landPauseTimer <= 0f && _perchDropStickyTimer <= 0f);
+                if (nearCursorForIme)
+                {
+                    _typingLiftTimer = 2.5f;
+                    _perchPhase = 0;
+                }
                 if (keyEnter > 0)
                 {
                     _typingHand = 2; // Both paws slam!
@@ -1006,7 +1126,123 @@ namespace CatCursorApp
             float imeLiftOffsetY = -88f * _scale;
             bool liftForIme = (_typingLiftTimer > 0f) && (_targetY + imeLiftOffsetY - catTop >= workArea.Top);
 
-            if (_followMode == FollowMode.InstantLock)
+            if (_carryPhase != 0)
+            {
+                _headSquash *= (float)Math.Exp(-18.0 * dt);
+                if (_carryPhase == 1)
+                {
+                    // === PICKED UP BY THE SCRUFF (Dangling pendulum under mouse cursor!) ===
+                    float holdGoalX = Clamp(_targetX, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    float holdGoalY = Clamp(_targetY + 30f * _scale, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    float snapC = 1f - (float)Math.Exp(-30.0 * dt);
+                    _catX += (holdGoalX - _catX) * snapC;
+                    _catY += (holdGoalY - _catY) * snapC;
+
+                    // Pendulum spring-damper driven by mouse horizontal sway!
+                    _carrySwingVel += Clamp(-frameDx * 0.14f, -15f, 15f);
+                    _carrySwingVel += (-34f * _carrySwing - 5.2f * _carrySwingVel) * dt;
+                    _carrySwing = Clamp(_carrySwing + _carrySwingVel * dt, -1.0f, 1.0f);
+
+                    _catVx = Clamp(frameDx / dt * 0.28f, -380f, 380f);
+                    _catVy = Clamp(frameDy / dt * 0.18f, -220f, 120f);
+                    _targetYawDeg = Clamp(_carrySwing * -18f, -24f, 24f);
+                    _state = CatState.Carried;
+
+                    // Keep cat floating above every window while dragged around
+                    Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+                    if (!_leftDown)
+                    {
+                        // Let go! Free-fall onto the nearest window top edge below (or taskbar shelf)!
+                        _carryPhase = 2;
+                        _fallBounceCount = 0;
+                        _state = CatState.Falling;
+                        _stateTime = 0f;
+                        IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
+                        Native.FindDropLedgeBelow(_catX, _catY, workArea, Handle, partnerHwnd, _scale, out _fallLandY, out _fallLandHwnd);
+                        _forceRender = true;
+                    }
+                }
+                else
+                {
+                    // === GRAVITY FREE-FALL -> REAL 2-HOP BOUNCE + SQUASH TOUCHDOWN! ===
+                    _catVy += 2150f * _scale * dt;
+                    _catVx *= (float)Math.Exp(-1.6 * dt);
+                    _catX = Clamp(_catX + _catVx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    _catY += _catVy * dt;
+                    _carrySwing *= (float)Math.Exp(-8.0 * dt);
+                    _targetYawDeg = Clamp(_catVx * 0.04f, -20f, 20f);
+                    _state = CatState.Falling;
+
+                    // Only re-check ledge on initial descent before bouncing
+                    if (_fallBounceCount == 0 && (_tickCount % 4) == 0)
+                    {
+                        IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
+                        Native.FindDropLedgeBelow(_catX, _catY, workArea, Handle, partnerHwnd, _scale, out _fallLandY, out _fallLandHwnd);
+                    }
+
+                    if (_catY >= _fallLandY && _catVy >= 0f)
+                    {
+                        _catY = _fallLandY;
+                        if (_fallBounceCount == 0 && _catVy > 220f * _scale)
+                        {
+                            // Bounce #1: crisp elastic rebound hop!
+                            _fallBounceCount = 1;
+                            _landSquash = 1.0f;
+                            _catVy = -Clamp(_catVy * 0.42f, 240f * _scale, 520f * _scale);
+                            _catVx *= 0.62f;
+                            _forceRender = true;
+                        }
+                        else if (_fallBounceCount == 1 && _catVy > 150f * _scale)
+                        {
+                            // Bounce #2: cute tiny follow-up hop!
+                            _fallBounceCount = 2;
+                            _landSquash = 0.72f;
+                            _catVy = -Clamp(_catVy * 0.34f, 130f * _scale, 230f * _scale);
+                            _catVx *= 0.50f;
+                            _forceRender = true;
+                        }
+                        else
+                        {
+                            // Final settle right where it landed — stay put & look up at you for ~2.2s instead of sprinting back!
+                            _catVx = 0f;
+                            _catVy = 0f;
+                            _carryPhase = 0;
+                            _fallBounceCount = 0;
+                            _carrySwing = 0f;
+                            _carrySwingVel = 0f;
+                            _landSquash = 0.85f;
+                            _landPauseTimer = 2.2f;
+                            _idleSeconds = 0f;
+                            _isChasing = false;
+                            _chasePendingTime = 0f;
+                            _moodIgnoreTimer = 2.4f;
+
+                            if (_fallLandHwnd != IntPtr.Zero)
+                            {
+                                _perchPhase = 2;
+                                _perchX = _catX;
+                                _perchY = _fallLandY;
+                                _perchHwnd = _fallLandHwnd;
+                                _perchSitTimer = 0f;
+                                _perchDropStickyTimer = 6.5f;
+                                _state = CatState.WindowPeek;
+                                _stateTime = 0f;
+                            }
+                            else
+                            {
+                                _perchPhase = 0;
+                                _perchHwnd = IntPtr.Zero;
+                                _state = CatState.Sit;
+                                _stateTime = 0f;
+                            }
+                            _forceRender = true;
+                        }
+                    }
+                }
+            }
+            else if (_followMode == FollowMode.InstantLock)
             {
                 float baseOffsetX = 48f * _scale;
                 float belowOffsetY = 66f * _scale;
@@ -1165,14 +1401,21 @@ namespace CatCursorApp
                     }
                 }
             }
-            else if (liftForIme)
+            else if (liftForIme && _landPauseTimer <= 0f)
             {
-                // While typing, hop cleanly above the IME candidate pill so keyboard Bongo Paws stay 100% visible
+                // While typing near the cursor, smoothly hop above the IME candidate pill (speed-capped — never teleports!)
                 float imeGoalX = Clamp(_targetX + 34f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
                 float imeGoalY = Clamp(_targetY + imeLiftOffsetY, workArea.Top + catTop, workArea.Bottom - catBottom);
-                float aIme = 1f - (float)Math.Exp(-22.0 * dt);
-                _catX += (imeGoalX - _catX) * aIme;
-                _catY += (imeGoalY - _catY) * aIme;
+                float idx = imeGoalX - _catX;
+                float idy = imeGoalY - _catY;
+                float iDist = (float)Math.Sqrt(idx * idx + idy * idy);
+                if (iDist > 0.5f)
+                {
+                    float aIme = 1f - (float)Math.Exp(-14.0 * dt);
+                    float step = Math.Min(iDist * aIme, 540f * _scale * dt);
+                    _catX += (idx / iDist) * step;
+                    _catY += (idy / iDist) * step;
+                }
                 _catVx *= 0.7f; _catVy *= 0.7f;
                 float cxTmp, cyTmp; long ageTmp;
                 if (_caretTracker != null && _caretTracker.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
@@ -1364,9 +1607,16 @@ namespace CatCursorApp
                 }
                 _wasCursorOnCat = cursorOnCat;
 
-                // Direct on-cat petting! (Clingy purrs instantly; Aloof Boss swats & dodges away when not in the mood!)
+                // Direct on-cat petting with soft mochi forehead squish & nuzzle!
+                float targetHeadSquash = 0f;
                 if (cursorOnCat && _state != CatState.SpinAndFall && _state != CatState.Meow)
                 {
+                    if (!(_personality == CatPersonality.Aloof && _aloofRejectPet))
+                    {
+                        // Even resting your cursor gently on its head softly squishes it; rubbing pulses deeper!
+                        float rubPulse = (moveDelta > 1.0f && moveDelta < 75f * _scale) ? 0.95f : 0.48f;
+                        targetHeadSquash = rubPulse;
+                    }
                     if (moveDelta > 1.1f && moveDelta < 75f * _scale)
                     {
                         _petRubAccum += moveDelta;
@@ -1422,6 +1672,9 @@ namespace CatCursorApp
                 {
                     _petRubAccum = Math.Max(0f, _petRubAccum - dt * 140f * _scale);
                 }
+                float sqBlend = 1f - (float)Math.Exp(-(targetHeadSquash > _headSquash ? 18.0 : 12.0) * dt);
+                _headSquash += (targetHeadSquash - _headSquash) * sqBlend;
+                if (_headSquash < 0.005f) _headSquash = 0f;
 
                 // Close-range playful paw swat (between petZone and pounceMin, or while pounce is on cooldown)
                 float teaseThreshold = (_personality == CatPersonality.Chaotic) ? 0.65f
@@ -1615,9 +1868,10 @@ namespace CatCursorApp
                 }
                 else
                 {
-                    // Can still chase unless exhausted catching breath, dizzy, or fast asleep nearby.
+                    // Can still chase unless settling after a bounce-drop, exhausted catching breath, dizzy, or fast asleep nearby.
                     // Never back away when cursor comes onto the cat — let the user pet it!
-                    bool canMove = !_isExhausted && (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
+                    bool canMove = (_landPauseTimer <= 0f) && !_isExhausted && (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
+                    if (_landPauseTimer > 0f) { _isChasing = false; _chasePendingTime = 0f; }
 
                     if (canMove && _isChasing)
                     {
@@ -1879,7 +2133,15 @@ namespace CatCursorApp
 
                 float motionMetric = (_followMode == FollowMode.InstantLock) ? _mouseSpeedSmooth : _catSpeedSmooth;
 
-                if (_pouncePhase == 1)
+                if (_carryPhase == 1)
+                {
+                    _state = CatState.Carried;
+                }
+                else if (_carryPhase == 2)
+                {
+                    _state = CatState.Falling;
+                }
+                else if (_pouncePhase == 1)
                 {
                     _state = CatState.PounceCrouch;
                 }
@@ -1921,12 +2183,12 @@ namespace CatCursorApp
                 }
                 else if (_perchPhase == 2)
                 {
-                    if (_perchSitTimer > 7.5f) _state = CatState.Sleep;
-                    else if (_perchSitTimer > 5.8f)
+                    if (_perchSitTimer > 13.5f) _state = CatState.Sleep;
+                    else if (_perchSitTimer > 11.5f)
                     {
                         if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                     }
-                    else _state = CatState.Sit;
+                    else _state = CatState.WindowPeek;
                 }
                 else if (_idleSeconds > ((_personality == CatPersonality.Lazy) ? 6.8f : 12.2f) && (!_perchEnabled || _personality == CatPersonality.Lazy))
                 {
@@ -1953,8 +2215,9 @@ namespace CatCursorApp
                     _state, _stateTime, _globalTime, _walkPhase, _rollAngle,
                     _lookTargetX, _lookTargetY,
                     _meowBubbleTimer > 0f, _lastVolumeScalar,
-                    _typingHand, _typingCombo);
-                float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall || _state == CatState.PounceCrouch || _state == CatState.PounceLeap)
+                    _typingHand, _typingCombo,
+                    _headSquash, _carrySwing, _landSquash);
+                float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall || _state == CatState.PounceCrouch || _state == CatState.PounceLeap || _state == CatState.Carried || _state == CatState.Falling)
                     ? 1f - (float)Math.Exp(-28.0 * dt)
                     : 1f - (float)Math.Exp(-17.0 * dt);
                 _blendedPose = Pose3D.Lerp(_blendedPose, targetPose, poseAlpha);
@@ -1969,6 +2232,9 @@ namespace CatCursorApp
                              && _perchPhase != 1
                              && _shooPhase != 1
                              && _pouncePhase == 0
+                             && _carryPhase == 0
+                             && _headSquash <= 0.01f
+                             && _landSquash <= 0.01f
                              && _meowBubbleTimer <= 0f
                              && _overrideDuration <= 0f
                              && _typingLiftTimer <= 0f
@@ -2008,7 +2274,7 @@ namespace CatCursorApp
                     _state, _perchPhase != 0, liftForIme,
                     _targetX, _targetY, moveDelta, _idleSeconds,
                     _scale, partnerSkin, _fatigueEnabled, _soundEnabled, _showBones,
-                    _typingHand, _typingCombo, _lastVolumeScalar, _gpuSdf);
+                    _typingHand, _typingCombo, _lastVolumeScalar, _gpuSdf, _accessory);
             }
         }
 
@@ -2035,7 +2301,7 @@ namespace CatCursorApp
                 bool gpuOk = (_gpuSdf != null && _gpuSdf.IsAvailable) && _gpuSdf.RenderToBuffer(
                     _dibBitsPtr, CanvasPx * 4, _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
-                    _scale, _skin, _blendedPose, _yawDeg, _showBones);
+                    _scale, _skin, _blendedPose, _yawDeg, _showBones, _accessory);
                 if (!gpuOk)
                 {
                     CatSdfRenderer.RenderToBuffer(
@@ -2047,7 +2313,8 @@ namespace CatCursorApp
                         _skin,
                         _blendedPose,
                         _yawDeg,
-                        _showBones);
+                        _showBones,
+                        _accessory);
                 }
             }
             if (_customSkin != null) _frameGraphics.Flush();

@@ -29,6 +29,7 @@ namespace CatCursorApp
         public struct SdfScene
         {
             public CatSkin Skin;
+            public CatAccessory Accessory;
             public Pose3D Pose;
 
             public Vec3 Pelvis, Mid, Chest, Neck, Head;
@@ -137,10 +138,11 @@ namespace CatCursorApp
             return hip + dir * (l1 * cosA) + perp * (l1 * sinA);
         }
 
-        public static SdfScene BuildScene(CatSkin skin, Pose3D pose, float baseYawDeg)
+        public static SdfScene BuildScene(CatSkin skin, Pose3D pose, float baseYawDeg, CatAccessory accessory = CatAccessory.None)
         {
             SdfScene sc = new SdfScene();
             sc.Skin = skin;
+            sc.Accessory = accessory;
             sc.Pose = pose;
             float baseYawRad = baseYawDeg * (float)Math.PI / 180f;
             float totalYaw = pose.RootYaw + baseYawRad;
@@ -238,9 +240,9 @@ namespace CatCursorApp
             // Tight world bounding sphere for quick ray rejection
             sc.BoundCenter = new Vec3(
                 (sc.Pelvis.X + sc.Head.X) * 0.5f,
-                (sc.Pelvis.Y + sc.Head.Y) * 0.5f + 4f,
+                (sc.Pelvis.Y + sc.Head.Y) * 0.5f + 2f,
                 (sc.Pelvis.Z + sc.Head.Z) * 0.5f);
-            sc.BoundRadius = 68f;
+            sc.BoundRadius = 76f;
             return sc;
         }
 
@@ -259,15 +261,16 @@ namespace CatCursorApp
             float dNeck = SdRoundCone(p, sc.Chest, sc.Neck, 10.8f * ts, 9.2f * ts);
             float dBody = Smin(Smin(dPelvis, dChest, 5.5f), dNeck, 4.5f);
 
-            // 2. Sculpted 3D Head (adorable soft-round Q-version: Siamese slightly petite, DarkTabby extra plush)
+            // 2. Sculpted 3D Head (adorable soft-round Q-version + soft mochi HeadSquash when petted!)
             Vec3 hp = p - sc.Head;
             float hlx = Vec3.Dot(hp, sc.HeadR);
             float hly = Vec3.Dot(hp, sc.HeadU);
             float hlz = Vec3.Dot(hp, sc.HeadF);
+            float hsq = Clamp(sc.Pose.HeadSquash, 0f, 1f);
             float cheek = SmoothStep(4f, -10f, hly) * (isSlender ? 1.9f : (isChonky ? 2.9f : 2.4f));
-            float hRx = (isSlender ? 20.4f : (isChonky ? 22.4f : 21.8f)) + cheek;
-            float hRy = isSlender ? 17.2f : (isChonky ? 18.1f : 17.8f);
-            float dHead = SdEllipsoidLocal(hlx, hly, hlz, hRx, hRy, 19.0f);
+            float hRx = ((isSlender ? 20.4f : (isChonky ? 22.4f : 21.8f)) + cheek) * (1f + hsq * 0.08f);
+            float hRy = (isSlender ? 17.2f : (isChonky ? 18.1f : 17.8f)) * (1f - hsq * 0.14f);
+            float dHead = SdEllipsoidLocal(hlx, hly + hsq * 2.2f, hlz, hRx, hRy, 19.0f * (1f + hsq * 0.04f));
 
             // 3. Sculpted 3D Ears smoothly melted into skull crown
             float earR0 = isSlender ? 8.0f : (isChonky ? 8.4f : 8.2f);
@@ -305,7 +308,72 @@ namespace CatCursorApp
             dTail = Math.Min(dTail, SdRoundCone(p, sc.T5, sc.T6, 2.7f * tl, 2.5f * tl));
             d = Smin(d, dTail, 3.0f);
 
-            // Identify closest material region
+            // 6. Optional 3D SDF Accessories (attached directly to live 3D skeleton!)
+            float dAcc = 1e5f;
+            int accMat = 0;
+            if (sc.Accessory != CatAccessory.None)
+            {
+                Vec3 collarC = sc.Neck * 0.48f + sc.Chest * 0.52f;
+                Vec3 np = p - collarC;
+                float nlx = Vec3.Dot(np, sc.BodyR);
+                float nly = Vec3.Dot(np, sc.BodyU);
+                float nlz = Vec3.Dot(np, sc.BodyF);
+                float cy = nly * 0.96f - nlz * 0.28f;
+                float cz = nly * 0.28f + nlz * 0.96f;
+
+                if (sc.Accessory == CatAccessory.BellCollar)
+                {
+                    float ringR = (float)Math.Sqrt(nlx * nlx + cz * cz) - 11.8f * ts;
+                    float dCollar = (float)Math.Sqrt(ringR * ringR + cy * cy) - 2.55f;
+                    Vec3 bellC = collarC + sc.BodyF * (13.6f * ts) - sc.BodyU * 4.2f;
+                    float dBell = SdSphere(p, bellC, 4.1f);
+                    if (dBell < dCollar) { dAcc = dBell; accMat = 6; }
+                    else { dAcc = dCollar; accMat = 5; }
+                }
+                else if (sc.Accessory == CatAccessory.Scarf)
+                {
+                    float ang = (float)Math.Atan2(cz, nlx);
+                    float rib = (float)Math.Sin(ang * 14.0f) * 0.24f;
+                    float ringR = (float)Math.Sqrt(nlx * nlx + cz * cz) - 12.6f * ts;
+                    float dWrap = (float)Math.Sqrt(ringR * ringR + cy * cy) - (3.85f + rib);
+                    Vec3 st0 = collarC + sc.BodyF * (12.0f * ts) + sc.BodyR * (4.2f * ts) - sc.BodyU * 1.5f;
+                    Vec3 st1 = collarC + sc.BodyF * (14.4f * ts) + sc.BodyR * (7.8f * ts) - sc.BodyU * 14.0f;
+                    float dTailS = SdRoundCone(p, st0, st1, 3.6f, 2.9f);
+                    dAcc = Smin(dWrap, dTailS, 1.5f);
+                    accMat = 7;
+                }
+                else if (sc.Accessory == CatAccessory.Sunglasses)
+                {
+                    float sy = hly + hsq * 1.6f;
+                    float dLensL = SdEllipsoidLocal(hlx - 7.8f, sy - 0.8f, hlz - 19.3f, 6.9f, 5.5f, 2.7f);
+                    float dLensR = SdEllipsoidLocal(hlx + 7.8f, sy - 0.8f, hlz - 19.3f, 6.9f, 5.5f, 2.7f);
+                    Vec3 hlV = new Vec3(hlx, sy, hlz);
+                    float dBridge = SdRoundCone(hlV, new Vec3(-2.6f, 2.3f, 20.5f), new Vec3(2.6f, 2.3f, 20.5f), 1.05f, 1.05f);
+                    float dArmL = SdRoundCone(hlV, new Vec3(13.8f, 2.2f, 17.6f), new Vec3(18.8f, 3.2f, 4.0f), 0.95f, 0.85f);
+                    float dArmR = SdRoundCone(hlV, new Vec3(-13.8f, 2.2f, 17.6f), new Vec3(-18.8f, 3.2f, 4.0f), 0.95f, 0.85f);
+                    dAcc = Math.Min(Math.Min(dLensL, dLensR), Math.Min(dBridge, Math.Min(dArmL, dArmR)));
+                    accMat = 8;
+                }
+                else if (sc.Accessory == CatAccessory.PinkBow)
+                {
+                    float ringR = (float)Math.Sqrt(nlx * nlx + cz * cz) - 11.8f * ts;
+                    float dRib = (float)Math.Sqrt(ringR * ringR + cy * cy) - 2.10f;
+                    Vec3 bowC = collarC + sc.BodyF * (13.8f * ts) - sc.BodyU * 2.5f;
+                    float dLobeL = SdRoundCone(p, bowC, bowC + sc.BodyR * 8.4f + sc.BodyU * 1.4f - sc.BodyF * 1.0f, 2.0f, 4.4f);
+                    float dLobeR = SdRoundCone(p, bowC, bowC - sc.BodyR * 8.4f + sc.BodyU * 1.4f - sc.BodyF * 1.0f, 2.0f, 4.4f);
+                    float dKnot = SdSphere(p, bowC + sc.BodyF * 1.1f, 3.0f);
+                    dAcc = Math.Min(dRib, Math.Min(dKnot, Math.Min(dLobeL, dLobeR)));
+                    accMat = 9;
+                }
+            }
+
+            if (dAcc < d)
+            {
+                matId = accMat;
+                return dAcc;
+            }
+
+            // Identify closest cat material region
             if (dEars < dHead - 0.5f && dEars <= d + 1.2f) matId = 2;
             else if (dHead <= dBody + 1.0f && dHead <= dLegs && dHead <= dTail) matId = 1;
             else if (dTail <= dBody && dTail <= dLegs) matId = 4;
@@ -362,7 +430,62 @@ namespace CatCursorApp
             float rimR = 0.42f, rimG = 0.42f, rimB = 0.45f;
             float diffBoost = 0.26f;
 
-            if (sc.Skin == CatSkin.Siamese)
+            if (matId >= 5)
+            {
+                if (matId == 5)
+                {
+                    // Crimson velvet collar
+                    cr = 0.86f; cg = 0.14f; cb = 0.18f;
+                    rimR = 1.0f; rimG = 0.45f; rimB = 0.48f; rimStrength = 0.25f; diffBoost = 0.30f;
+                }
+                else if (matId == 6)
+                {
+                    // Shiny golden bell with tiny dark slit near bottom
+                    cr = 0.98f; cg = 0.78f; cb = 0.22f;
+                    rimR = 1.0f; rimG = 0.96f; rimB = 0.70f; rimStrength = 0.45f; diffBoost = 0.34f;
+                    Vec3 bellC = sc.Neck * 0.48f + sc.Chest * 0.52f + sc.BodyF * (13.6f * (sc.Skin == CatSkin.Siamese ? 0.89f : 1.12f)) - sc.BodyU * 4.2f;
+                    float by = Vec3.Dot(p - bellC, sc.BodyU);
+                    float bx = Math.Abs(Vec3.Dot(p - bellC, sc.BodyR));
+                    if (by < -1.1f && by > -2.3f && bx < 2.2f) { cr = 0.24f; cg = 0.16f; cb = 0.05f; }
+                }
+                else if (matId == 7)
+                {
+                    // Cozy pastel mint-teal knitted scarf with subtle cream stripe
+                    float stripe = SmoothStep(0.55f, 0.85f, (float)Math.Sin((blz + blx) * 0.65f));
+                    cr = 0.30f + stripe * 0.58f;
+                    cg = 0.72f + stripe * 0.20f;
+                    cb = 0.64f + stripe * 0.24f;
+                    rimR = 0.85f; rimG = 0.98f; rimB = 0.95f; rimStrength = 0.22f; diffBoost = 0.28f;
+                }
+                else if (matId == 8)
+                {
+                    // Aviator sunglasses: warm rose-gold frame + glossy dark obsidian lens with sky-blue diagonal reflection!
+                    float sy = hly + Clamp(sc.Pose.HeadSquash, 0f, 1f) * 1.6f;
+                    float lx = Math.Abs(hlx) - 7.8f;
+                    float ly = sy - 0.8f;
+                    bool inLens = (hlz > 19.2f) && ((lx * lx) / (6.0f * 6.0f) + (ly * ly) / (4.7f * 4.7f) < 1.0f);
+                    if (inLens)
+                    {
+                        float sheen = SmoothStep(1.4f, 0.2f, Math.Abs(lx * 0.75f - ly * 0.65f + 1.2f));
+                        cr = 0.07f + sheen * 0.45f;
+                        cg = 0.08f + sheen * 0.58f;
+                        cb = 0.11f + sheen * 0.72f;
+                        rimR = 0.55f; rimG = 0.78f; rimB = 0.98f; rimStrength = 0.35f; diffBoost = 0.18f;
+                    }
+                    else
+                    {
+                        cr = 0.88f; cg = 0.66f; cb = 0.46f;
+                        rimR = 1.0f; rimG = 0.88f; rimB = 0.70f; rimStrength = 0.42f; diffBoost = 0.34f;
+                    }
+                }
+                else
+                {
+                    // Sakura pink satin bow & ribbon
+                    cr = 0.96f; cg = 0.56f; cb = 0.69f;
+                    rimR = 1.0f; rimG = 0.85f; rimB = 0.90f; rimStrength = 0.28f; diffBoost = 0.28f;
+                }
+            }
+            else if (sc.Skin == CatSkin.Siamese)
             {
                 // Adorable Seal-Point Siamese: warm cream fur, soft toasted mocha back saddle, warm espresso-chocolate mask/ears/paws/tail
                 cr = 0.93f; cg = 0.88f; cb = 0.79f;
@@ -642,9 +765,10 @@ namespace CatCursorApp
             CatSkin skin,
             Pose3D pose,
             float baseYawDeg,
-            bool showBones)
+            bool showBones,
+            CatAccessory accessory = CatAccessory.None)
         {
-            SdfScene sc = BuildScene(skin, pose, baseYawDeg);
+            SdfScene sc = BuildScene(skin, pose, baseYawDeg, accessory);
             float s = scale * 0.95f;
             float groundCy = cy + 32f * scale;
             BitmapData bd = targetBmp.LockBits(new Rectangle(0, 0, targetBmp.Width, targetBmp.Height), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
@@ -682,9 +806,10 @@ namespace CatCursorApp
             CatSkin skin,
             Pose3D pose,
             float baseYawDeg,
-            bool showBones)
+            bool showBones,
+            CatAccessory accessory = CatAccessory.None)
         {
-            SdfScene sc = BuildScene(skin, pose, baseYawDeg);
+            SdfScene sc = BuildScene(skin, pose, baseYawDeg, accessory);
             float s = scale * 0.95f;
             float groundCy = cy + 32f * scale;
             RaymarchToBuffer(scan0Ptr, w, h, stride, sc, cx, groundCy, s);

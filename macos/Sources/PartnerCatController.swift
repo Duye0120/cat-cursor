@@ -35,6 +35,7 @@ final class PartnerCatController {
     private var blendedPose: Pose3D = Pose3D.rest()
     private var initializedPos: Bool = false
     private var currentSkin: CatSkin = .darkTabby
+    private var currentAccessory: CatAccessory = .none
     private var currentScale: CGFloat = 0.78
     private var currentShowBones: Bool = false
 
@@ -66,7 +67,8 @@ final class PartnerCatController {
                 in: ctx, bounds: bounds, scale: self.currentScale,
                 skin: self.currentSkin, pose: self.blendedPose,
                 baseYawDeg: Float(self.yawDeg),
-                showBones: self.currentShowBones
+                showBones: self.currentShowBones,
+                accessory: self.currentAccessory
             )
         }
     }
@@ -127,12 +129,14 @@ final class PartnerCatController {
         showBones: Bool,
         typingHand: Int,
         typingCombo: Int,
-        volumeScalar: Float
+        volumeScalar: Float,
+        accessory: CatAccessory = .none
     ) {
         guard panel.isVisible else { return }
         if !initializedPos { resetNear(mainX: mainX, mainY: mainY, scale: scale) }
 
         currentSkin = partnerSkin
+        currentAccessory = accessory
         currentScale = scale
         currentShowBones = showBones
 
@@ -288,7 +292,8 @@ final class PartnerCatController {
             else if mainState == .sleep { state = .sleep }
             else if mainState == .lieDown {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
-            } else if mainPerched || mainState == .sit || idleSeconds > 3.5 { state = .sit }
+            } else if mainState == .windowPeek { state = .windowPeek }
+            else if mainPerched || mainState == .sit || idleSeconds > 3.5 { state = .sit }
             else { state = .idle }
         }
 

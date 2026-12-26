@@ -27,6 +27,7 @@ final class CatSdfRenderer {
 
     private struct SdfScene {
         var skin: CatSkin
+        var accessory: CatAccessory
         var pose: Pose3D
         var pelvis, mid, chest, neck, head: Vec3
         var shL, elL, ftL: Vec3
@@ -119,7 +120,7 @@ final class CatSdfRenderer {
         return hip + dir * (l1 * cosA) + perp * (l1 * sinA)
     }
 
-    private static func buildScene(skin: CatSkin, pose: Pose3D, baseYawDeg: Float) -> SdfScene {
+    private static func buildScene(skin: CatSkin, pose: Pose3D, baseYawDeg: Float, accessory: CatAccessory = .none) -> SdfScene {
         let baseYawRad = baseYawDeg * .pi / 180.0
         let totalYaw = pose.rootYaw + baseYawRad
 
@@ -193,7 +194,7 @@ final class CatSdfRenderer {
         let boundCenter = Vec3((pelvis.x + head.x) * 0.5, (pelvis.y + head.y) * 0.5 + 4, (pelvis.z + head.z) * 0.5)
 
         return SdfScene(
-            skin: skin, pose: pose,
+            skin: skin, accessory: accessory, pose: pose,
             pelvis: pelvis, mid: mid, chest: chest, neck: neck, head: head,
             shL: applyRoot(shLL, pose, baseYawRad), elL: applyRoot(elFLL, pose, baseYawRad), ftL: applyRoot(ftFLL, pose, baseYawRad),
             shR: applyRoot(shRL, pose, baseYawRad), elR: applyRoot(elFRL, pose, baseYawRad), ftR: applyRoot(ftFRL, pose, baseYawRad),
@@ -203,7 +204,7 @@ final class CatSdfRenderer {
             earL0: earL0, earL1: earL1, earR0: earR0, earR1: earR1,
             headR: headR, headU: headU, headF: headF,
             bodyR: bodyR, bodyU: bodyU, bodyF: bodyF,
-            boundCenter: boundCenter, boundRadius: 68
+            boundCenter: boundCenter, boundRadius: 76
         )
     }
 
@@ -223,10 +224,11 @@ final class CatSdfRenderer {
         let hlx = Vec3.dot(hp, sc.headR)
         let hly = Vec3.dot(hp, sc.headU)
         let hlz = Vec3.dot(hp, sc.headF)
+        let hsq = clamp(sc.pose.headSquash, 0, 1)
         let cheek = smoothStep(4, -10, hly) * (isSlender ? 1.9 : (isChonky ? 2.9 : 2.4))
-        let hRx: Float = (isSlender ? 20.4 : (isChonky ? 22.4 : 21.8)) + cheek
-        let hRy: Float = isSlender ? 17.2 : (isChonky ? 18.1 : 17.8)
-        let dHead = sdEllipsoidLocal(hlx, hly, hlz, hRx, hRy, 19.0)
+        let hRx: Float = ((isSlender ? 20.4 : (isChonky ? 22.4 : 21.8)) + cheek) * (1 + hsq * 0.08)
+        let hRy: Float = (isSlender ? 17.2 : (isChonky ? 18.1 : 17.8)) * (1 - hsq * 0.14)
+        let dHead = sdEllipsoidLocal(hlx, hly + hsq * 2.2, hlz, hRx, hRy, 19.0 * (1 + hsq * 0.04))
 
         let earR0: Float = isSlender ? 8.0 : (isChonky ? 8.4 : 8.2)
         let earR1: Float = isSlender ? 2.1 : (isChonky ? 2.4 : 2.2)
@@ -251,6 +253,57 @@ final class CatSdfRenderer {
         dTail = min(dTail, sdRoundCone(p, sc.t4, sc.t5, 3.0 * tl, 2.7 * tl))
         dTail = min(dTail, sdRoundCone(p, sc.t5, sc.t6, 2.7 * tl, 2.5 * tl))
         d = smin(d, dTail, 3.0)
+
+        var dAcc: Float = 1e5
+        var accMat: Int = 0
+        if sc.accessory != .none {
+            let collarC = sc.neck * 0.48 + sc.chest * 0.52
+            let np = p - collarC
+            let nlx = Vec3.dot(np, sc.bodyR)
+            let nly = Vec3.dot(np, sc.bodyU)
+            let nlz = Vec3.dot(np, sc.bodyF)
+            let cy = nly * 0.96 - nlz * 0.28
+            let cz = nly * 0.28 + nlz * 0.96
+
+            switch sc.accessory {
+            case .bellCollar:
+                let ringR = sqrtf(nlx * nlx + cz * cz) - 11.8 * ts
+                let dCollar = sqrtf(ringR * ringR + cy * cy) - 2.55
+                let bellC = collarC + sc.bodyF * (13.6 * ts) - sc.bodyU * 4.2
+                let dBell = sdSphere(p, bellC, 4.1)
+                if dBell < dCollar { dAcc = dBell; accMat = 6 } else { dAcc = dCollar; accMat = 5 }
+            case .scarf:
+                let rib = sinf(atan2f(cz, nlx) * 14.0) * 0.24
+                let ringR = sqrtf(nlx * nlx + cz * cz) - 12.6 * ts
+                let dWrap = sqrtf(ringR * ringR + cy * cy) - (3.85 + rib)
+                let st0 = collarC + sc.bodyF * (12.0 * ts) + sc.bodyR * (4.2 * ts) - sc.bodyU * 1.5
+                let st1 = collarC + sc.bodyF * (14.4 * ts) + sc.bodyR * (7.8 * ts) - sc.bodyU * 14.0
+                dAcc = smin(dWrap, sdRoundCone(p, st0, st1, 3.6, 2.9), 1.5)
+                accMat = 7
+            case .sunglasses:
+                let sy = hly + hsq * 1.6
+                let dLensL = sdEllipsoidLocal(hlx - 7.8, sy - 0.8, hlz - 19.3, 6.9, 5.5, 2.7)
+                let dLensR = sdEllipsoidLocal(hlx + 7.8, sy - 0.8, hlz - 19.3, 6.9, 5.5, 2.7)
+                let hlV = Vec3(hlx, sy, hlz)
+                let dBridge = sdRoundCone(hlV, Vec3(-2.6, 2.3, 20.5), Vec3(2.6, 2.3, 20.5), 1.05, 1.05)
+                let dArmL = sdRoundCone(hlV, Vec3(13.8, 2.2, 17.6), Vec3(18.8, 3.2, 4.0), 0.95, 0.85)
+                let dArmR = sdRoundCone(hlV, Vec3(-13.8, 2.2, 17.6), Vec3(-18.8, 3.2, 4.0), 0.95, 0.85)
+                dAcc = min(min(dLensL, dLensR), min(dBridge, min(dArmL, dArmR)))
+                accMat = 8
+            case .pinkBow:
+                let ringR = sqrtf(nlx * nlx + cz * cz) - 11.8 * ts
+                let dRib = sqrtf(ringR * ringR + cy * cy) - 2.10
+                let bowC = collarC + sc.bodyF * (13.8 * ts) - sc.bodyU * 2.5
+                let dLobeL = sdRoundCone(p, bowC, bowC + sc.bodyR * 8.4 + sc.bodyU * 1.4 - sc.bodyF * 1.0, 2.0, 4.4)
+                let dLobeR = sdRoundCone(p, bowC, bowC - sc.bodyR * 8.4 + sc.bodyU * 1.4 - sc.bodyF * 1.0, 2.0, 4.4)
+                let dKnot = sdSphere(p, bowC + sc.bodyF * 1.1, 3.0)
+                dAcc = min(dRib, min(dKnot, min(dLobeL, dLobeR)))
+                accMat = 9
+            case .none:
+                break
+            }
+        }
+        if dAcc < d { return (dAcc, accMat) }
 
         let matId: Int
         if dEars < dHead - 0.5 && dEars <= d + 1.2 { matId = 2 }
@@ -291,6 +344,40 @@ final class CatSdfRenderer {
         var rimStrength: Float = 0.42
         var diffBoost: Float = 0.16
 
+        if matId >= 5 {
+            if matId == 5 {
+                cr = 0.86; cg = 0.14; cb = 0.18
+                rimR = 1.0; rimG = 0.45; rimB = 0.48; rimStrength = 0.25; diffBoost = 0.30
+            } else if matId == 6 {
+                cr = 0.98; cg = 0.78; cb = 0.22
+                rimR = 1.0; rimG = 0.96; rimB = 0.70; rimStrength = 0.45; diffBoost = 0.34
+                let tsB: Float = (sc.skin == .siamese) ? 0.89 : 1.12
+                let bellC = sc.neck * 0.48 + sc.chest * 0.52 + sc.bodyF * (13.6 * tsB) - sc.bodyU * 4.2
+                let by = Vec3.dot(p - bellC, sc.bodyU)
+                let bx = abs(Vec3.dot(p - bellC, sc.bodyR))
+                if by < -1.1 && by > -2.3 && bx < 2.2 { cr = 0.24; cg = 0.16; cb = 0.05 }
+            } else if matId == 7 {
+                let stripe = smoothStep(0.55, 0.85, sinf((blz + blx) * 0.65))
+                cr = 0.30 + stripe * 0.58; cg = 0.72 + stripe * 0.20; cb = 0.64 + stripe * 0.24
+                rimR = 0.85; rimG = 0.98; rimB = 0.95; rimStrength = 0.22; diffBoost = 0.28
+            } else if matId == 8 {
+                let sy = hly + clamp(sc.pose.headSquash, 0, 1) * 1.6
+                let lx = abs(hlx) - 7.8
+                let ly = sy - 0.8
+                let inLens = (hlz > 19.2) && ((lx * lx) / (6.0 * 6.0) + (ly * ly) / (4.7 * 4.7) < 1.0)
+                if inLens {
+                    let sheen = smoothStep(1.4, 0.2, abs(lx * 0.75 - ly * 0.65 + 1.2))
+                    cr = 0.07 + sheen * 0.45; cg = 0.08 + sheen * 0.58; cb = 0.11 + sheen * 0.72
+                    rimR = 0.55; rimG = 0.78; rimB = 0.98; rimStrength = 0.35; diffBoost = 0.18
+                } else {
+                    cr = 0.88; cg = 0.66; cb = 0.46
+                    rimR = 1.0; rimG = 0.88; rimB = 0.70; rimStrength = 0.42; diffBoost = 0.34
+                }
+            } else {
+                cr = 0.96; cg = 0.56; cb = 0.69
+                rimR = 1.0; rimG = 0.85; rimB = 0.90; rimStrength = 0.28; diffBoost = 0.28
+            }
+        } else {
         switch sc.skin {
         case .siamese:
             cr = 0.93; cg = 0.88; cb = 0.79
@@ -333,6 +420,7 @@ final class CatSdfRenderer {
                 let ruff = smoothStep(4.5, 12.0, blz) * smoothStep(9.5, 2.5, abs(blx)) * smoothStep(-6.5, 1.5, bly) * smoothStep(7.5, 2.5, bly)
                 cr += (0.64 - cr) * ruff * 0.68; cg += (0.66 - cg) * ruff * 0.68; cb += (0.68 - cb) * ruff * 0.68
             }
+        }
         }
 
         let keyDir = Vec3(-0.42, 0.72, 0.55).normalized()
@@ -460,9 +548,9 @@ final class CatSdfRenderer {
         return (clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1))
     }
 
-    func render(in ctx: CGContext, bounds: CGRect, scale: CGFloat, skin: CatSkin, pose: Pose3D, baseYawDeg: Float, showBones: Bool) {
+    func render(in ctx: CGContext, bounds: CGRect, scale: CGFloat, skin: CatSkin, pose: Pose3D, baseYawDeg: Float, showBones: Bool, accessory: CatAccessory = .none) {
         let w = bufW, h = bufH
-        let sc = CatSdfRenderer.buildScene(skin: skin, pose: pose, baseYawDeg: baseYawDeg)
+        let sc = CatSdfRenderer.buildScene(skin: skin, pose: pose, baseYawDeg: baseYawDeg, accessory: accessory)
 
         let s = Float(scale) * 0.95
         let invS = 1.0 / s

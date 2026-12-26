@@ -254,6 +254,11 @@ namespace CatCursorApp
         public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
         public const int GWL_STYLE = -16;
+        public const int GWL_EXSTYLE = -20;
+        public const int WM_MOUSEACTIVATE = 0x0021;
+        public const int MA_NOACTIVATE = 3;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_LBUTTONUP = 0x0202;
         public const int WS_CAPTION = 0x00C00000;
         public const int WS_THICKFRAME = 0x00040000;
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
@@ -270,6 +275,15 @@ namespace CatCursorApp
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetCapture(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
@@ -278,6 +292,11 @@ namespace CatCursorApp
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
@@ -306,6 +325,51 @@ namespace CatCursorApp
             if (hr == 0 && (rect.Right - rect.Left) > 80 && (rect.Bottom - rect.Top) > 60)
                 return true;
             return GetWindowRect(hwnd, out rect) && (rect.Right - rect.Left) > 80 && (rect.Bottom - rect.Top) > 60;
+        }
+
+        // Find the highest visible top-level window top border below (x, catY) to catch a dropped cat, else taskbar shelf!
+        public static void FindDropLedgeBelow(
+            float x, float catY, System.Drawing.Rectangle workArea,
+            IntPtr ignore1, IntPtr ignore2, float scale,
+            out float landY, out IntPtr landHwnd)
+        {
+            float floorY = workArea.Bottom - 26f * scale;
+            float bestY = floorY;
+            IntPtr bestHwnd = IntPtr.Zero;
+            float catTop = 42f * scale;
+            int minTop = workArea.Top + (int)(catTop + 6f);
+            int maxTop = workArea.Bottom - (int)(60f * scale);
+
+            EnumWindows((hwnd, lParam) =>
+            {
+                if (hwnd == ignore1 || hwnd == ignore2 || IsShellDesktopClass(hwnd)) return true;
+                RECT r;
+                if (!TryGetVisibleWindowBounds(hwnd, out r)) return true;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < 220 || h < 120) return true;
+                if (x >= r.Left + 26f * scale && x <= r.Right - 26f * scale)
+                {
+                    if (r.Top >= minTop && r.Top <= maxTop)
+                    {
+                        float ledgeY = r.Top - 16f * scale;
+                        if (ledgeY >= catY - 8f * scale && ledgeY < bestY)
+                        {
+                            bestY = ledgeY;
+                            bestHwnd = hwnd;
+                        }
+                    }
+                    // If this higher Z-order window already completely covers the area below catY, stop checking buried windows behind it
+                    if (r.Top < catY - 12f * scale && r.Bottom > bestY)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            landY = bestY;
+            landHwnd = bestHwnd;
         }
 
         public static bool IsForegroundFullscreen(IntPtr ignoreHwnd1, IntPtr ignoreHwnd2)

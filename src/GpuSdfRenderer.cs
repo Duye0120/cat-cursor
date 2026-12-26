@@ -39,7 +39,7 @@ namespace CatCursorApp
             public float PelvisX, PelvisY, PelvisZ, MidX;
             public float MidY, MidZ, ChestX, ChestY;
             public float ChestZ, NeckX, NeckY, NeckZ;
-            public float HeadX, HeadY, HeadZ, Pad0;
+            public float HeadX, HeadY, HeadZ, AccessoryId;
 
             public float ShLX, ShLY, ShLZ, ElLX;
             public float ElLY, ElLZ, FtLX, FtLY;
@@ -71,7 +71,7 @@ namespace CatCursorApp
             public float EyeOpen, EyeLookX, EyeLookY, EyeHappy;
             public float EyeDizzy, EyePhase, MouthOpen, SpinnerAlpha;
             public float SpinnerPhase, ShadowAlpha, ShadowScale, OutlineWorld;
-            public float AaWorld, ResW, ResH, Pad1;
+            public float AaWorld, ResW, ResH, HeadSquash;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -326,11 +326,12 @@ namespace CatCursorApp
         public bool RenderToBuffer(
             IntPtr dibBitsPtr, int stride, Graphics g,
             float cx, float cy, float scale,
-            CatSkin skin, Pose3D pose, float baseYawDeg, bool showBones)
+            CatSkin skin, Pose3D pose, float baseYawDeg, bool showBones,
+            CatAccessory accessory = CatAccessory.None)
         {
             if (!_ready) return false;
 
-            CatSdfRenderer.SdfScene sc = CatSdfRenderer.BuildScene(skin, pose, baseYawDeg);
+            CatSdfRenderer.SdfScene sc = CatSdfRenderer.BuildScene(skin, pose, baseYawDeg, accessory);
             float s = scale * 0.95f;
             float invS = 1f / s;
             float groundCy = cy + 32f * scale;
@@ -340,7 +341,7 @@ namespace CatCursorApp
                 PelvisX = sc.Pelvis.X, PelvisY = sc.Pelvis.Y, PelvisZ = sc.Pelvis.Z, MidX = sc.Mid.X,
                 MidY = sc.Mid.Y, MidZ = sc.Mid.Z, ChestX = sc.Chest.X, ChestY = sc.Chest.Y,
                 ChestZ = sc.Chest.Z, NeckX = sc.Neck.X, NeckY = sc.Neck.Y, NeckZ = sc.Neck.Z,
-                HeadX = sc.Head.X, HeadY = sc.Head.Y, HeadZ = sc.Head.Z,
+                HeadX = sc.Head.X, HeadY = sc.Head.Y, HeadZ = sc.Head.Z, AccessoryId = (float)(int)accessory,
 
                 ShLX = sc.ShL.X, ShLY = sc.ShL.Y, ShLZ = sc.ShL.Z, ElLX = sc.ElL.X,
                 ElLY = sc.ElL.Y, ElLZ = sc.ElL.Z, FtLX = sc.FtL.X, FtLY = sc.FtL.Y,
@@ -372,7 +373,7 @@ namespace CatCursorApp
                 EyeOpen = pose.EyeOpen, EyeLookX = pose.EyeLookX, EyeLookY = pose.EyeLookY, EyeHappy = pose.EyeHappy,
                 EyeDizzy = pose.EyeDizzy, EyePhase = pose.EyePhase, MouthOpen = pose.MouthOpen, SpinnerAlpha = pose.SpinnerAlpha,
                 SpinnerPhase = pose.SpinnerPhase, ShadowAlpha = pose.ShadowAlpha, ShadowScale = Math.Max(0.35f, pose.ShadowScale), OutlineWorld = 5.35f,
-                AaWorld = Math.Max(0.65f, 0.92f * invS), ResW = _width, ResH = _height
+                AaWorld = Math.Max(0.65f, 0.92f * invS), ResW = _width, ResH = _height, HeadSquash = pose.HeadSquash
             };
 
             IntPtr writeTex = (_stagingIdx == 0) ? _stagingTex0 : _stagingTex1;
@@ -537,9 +538,11 @@ float mapSdf(float3 p, out int matId)
 
     float3 hp = p - Head;
     float3 hl = float3(dot(hp, HeadR), dot(hp, HeadU), dot(hp, HeadF));
+    float hsq = saturate(c31.w);
     float cheek = smoothstep(4.0, -10.0, hl.y) * (isSlender ? 1.9 : (isChonky ? 2.9 : 2.4));
     float3 headRad = isSlender ? float3(20.4 + cheek, 17.2, 19.0) : (isChonky ? float3(22.4 + cheek, 18.1, 19.0) : float3(21.8 + cheek, 17.8, 19.0));
-    float dHead = sdEllipsoidLocal(hl, headRad);
+    headRad *= float3(1.0 + hsq * 0.08, 1.0 - hsq * 0.14, 1.0 + hsq * 0.04);
+    float dHead = sdEllipsoidLocal(hl + float3(0.0, hsq * 2.2, 0.0), headRad);
 
     float earR0 = isSlender ? 8.0 : (isChonky ? 8.4 : 8.2);
     float earR1 = isSlender ? 2.1 : (isChonky ? 2.4 : 2.2);
@@ -560,6 +563,63 @@ float mapSdf(float3 p, out int matId)
     dTail = min(dTail, sdRoundCone(p, T4, T5, 3.0 * tl, 2.7 * tl));
     dTail = min(dTail, sdRoundCone(p, T5, T6, 2.7 * tl, 2.5 * tl));
     d = smin(d, dTail, 3.0);
+
+    int acc = (int)(c3.w + 0.5);
+    float dAcc = 1e5;
+    int accMat = 0;
+    if (acc > 0)
+    {
+        float3 collarC = Neck * 0.48 + Chest * 0.52;
+        float3 np = p - collarC;
+        float3 nl = float3(dot(np, BodyR), dot(np, BodyU), dot(np, BodyF));
+        float cy = nl.y * 0.96 - nl.z * 0.28;
+        float cz = nl.y * 0.28 + nl.z * 0.96;
+
+        if (acc == 1)
+        {
+            float dCollar = length(float2(length(float2(nl.x, cz)) - 11.8 * ts, cy)) - 2.55;
+            float3 bellC = collarC + BodyF * (13.6 * ts) - BodyU * 4.2;
+            float dBell = sdSphere(p, bellC, 4.1);
+            if (dBell < dCollar) { dAcc = dBell; accMat = 6; }
+            else { dAcc = dCollar; accMat = 5; }
+        }
+        else if (acc == 2)
+        {
+            float rib = sin(atan2(cz, nl.x) * 14.0) * 0.24;
+            float dWrap = length(float2(length(float2(nl.x, cz)) - 12.6 * ts, cy)) - (3.85 + rib);
+            float3 st0 = collarC + BodyF * (12.0 * ts) + BodyR * (4.2 * ts) - BodyU * 1.5;
+            float3 st1 = collarC + BodyF * (14.4 * ts) + BodyR * (7.8 * ts) - BodyU * 14.0;
+            dAcc = smin(dWrap, sdRoundCone(p, st0, st1, 3.6, 2.9), 1.5);
+            accMat = 7;
+        }
+        else if (acc == 3)
+        {
+            float3 hlS = float3(hl.x, hl.y + hsq * 1.6, hl.z);
+            float dLensL = sdEllipsoidLocal(hlS - float3(7.8, 0.8, 19.3), float3(6.9, 5.5, 2.7));
+            float dLensR = sdEllipsoidLocal(hlS - float3(-7.8, 0.8, 19.3), float3(6.9, 5.5, 2.7));
+            float dBridge = sdRoundCone(hlS, float3(-2.6, 2.3, 20.5), float3(2.6, 2.3, 20.5), 1.05, 1.05);
+            float dArmL = sdRoundCone(hlS, float3(13.8, 2.2, 17.6), float3(18.8, 3.2, 4.0), 0.95, 0.85);
+            float dArmR = sdRoundCone(hlS, float3(-13.8, 2.2, 17.6), float3(-18.8, 3.2, 4.0), 0.95, 0.85);
+            dAcc = min(min(dLensL, dLensR), min(dBridge, min(dArmL, dArmR)));
+            accMat = 8;
+        }
+        else if (acc == 4)
+        {
+            float dRib = length(float2(length(float2(nl.x, cz)) - 11.8 * ts, cy)) - 2.10;
+            float3 bowC = collarC + BodyF * (13.8 * ts) - BodyU * 2.5;
+            float dLobeL = sdRoundCone(p, bowC, bowC + BodyR * 8.4 + BodyU * 1.4 - BodyF * 1.0, 2.0, 4.4);
+            float dLobeR = sdRoundCone(p, bowC, bowC - BodyR * 8.4 + BodyU * 1.4 - BodyF * 1.0, 2.0, 4.4);
+            float dKnot = sdSphere(p, bowC + BodyF * 1.1, 3.0);
+            dAcc = min(dRib, min(dKnot, min(dLobeL, dLobeR)));
+            accMat = 9;
+        }
+    }
+
+    if (dAcc < d)
+    {
+        matId = accMat;
+        return dAcc;
+    }
 
     if (dEars < dHead - 0.5 && dEars <= d + 1.2) matId = 2;
     else if (dHead <= dBody + 1.0 && dHead <= dLegs && dHead <= dTail) matId = 1;
@@ -680,7 +740,50 @@ float4 PSMain(VSOut inp) : SV_Target
         float rimStr;
         float diffBoost;
 
-        if (skin == 0) // Cute Petite Seal-Point Siamese
+        if (hitMat >= 5)
+        {
+            if (hitMat == 5)
+            {
+                col = float3(0.86, 0.14, 0.18); rimCol = float3(1.0, 0.45, 0.48); rimStr = 0.25; diffBoost = 0.30;
+            }
+            else if (hitMat == 6)
+            {
+                col = float3(0.98, 0.78, 0.22); rimCol = float3(1.0, 0.96, 0.70); rimStr = 0.45; diffBoost = 0.34;
+                float tsB = (skin == 0) ? 0.89 : 1.12;
+                float3 bellC = Neck * 0.48 + Chest * 0.52 + BodyF * (13.6 * tsB) - BodyU * 4.2;
+                float by = dot(hitPos - bellC, BodyU);
+                float bx = abs(dot(hitPos - bellC, BodyR));
+                if (by < -1.1 && by > -2.3 && bx < 2.2) col = float3(0.24, 0.16, 0.05);
+            }
+            else if (hitMat == 7)
+            {
+                float stripe = smoothstep(0.55, 0.85, sin((bl.z + bl.x) * 0.65));
+                col = float3(0.30, 0.72, 0.64) + stripe * float3(0.58, 0.20, 0.24);
+                rimCol = float3(0.85, 0.98, 0.95); rimStr = 0.22; diffBoost = 0.28;
+            }
+            else if (hitMat == 8)
+            {
+                float sy = hl.y + saturate(c31.w) * 1.6;
+                float lx = abs(hl.x) - 7.8;
+                float ly = sy - 0.8;
+                bool inLens = (hl.z > 19.2) && ((lx * lx) / (6.0 * 6.0) + (ly * ly) / (4.7 * 4.7) < 1.0);
+                if (inLens)
+                {
+                    float sheen = smoothstep(1.4, 0.2, abs(lx * 0.75 - ly * 0.65 + 1.2));
+                    col = float3(0.07, 0.08, 0.11) + sheen * float3(0.45, 0.58, 0.72);
+                    rimCol = float3(0.55, 0.78, 0.98); rimStr = 0.35; diffBoost = 0.18;
+                }
+                else
+                {
+                    col = float3(0.88, 0.66, 0.46); rimCol = float3(1.0, 0.88, 0.70); rimStr = 0.42; diffBoost = 0.34;
+                }
+            }
+            else
+            {
+                col = float3(0.96, 0.56, 0.69); rimCol = float3(1.0, 0.85, 0.90); rimStr = 0.28; diffBoost = 0.28;
+            }
+        }
+        else if (skin == 0) // Cute Petite Seal-Point Siamese
         {
             col = float3(0.93, 0.88, 0.79); rimCol = float3(1.0, 0.96, 0.88); rimStr = 0.18; diffBoost = 0.26;
             if (hitMat == 2 || hitMat == 3 || hitMat == 4) { col = float3(0.21, 0.15, 0.12); rimCol = float3(0.54, 0.43, 0.35); rimStr = 0.26; }
