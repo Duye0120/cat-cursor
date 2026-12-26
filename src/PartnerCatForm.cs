@@ -227,7 +227,8 @@ namespace CatCursorApp
             if (mainPerched || mainTypingLift)
             {
                 goalX = Clamp(mainX + _sideSign * cuddleGap, workArea.Left + catHalfW, workArea.Right - catHalfW);
-                goalY = Clamp(mainY, workArea.Top + catTop, workArea.Bottom - catBottom);
+                float maxY = mainPerched ? Math.Max(workArea.Bottom - catBottom, mainY) : (workArea.Bottom - catBottom);
+                goalY = Clamp(mainY, workArea.Top + catTop, maxY);
             }
             else if (mainSpeed > 55f)
             {
@@ -273,8 +274,9 @@ namespace CatCursorApp
                 if (_vx * _vx + _vy * _vy < 16f) { _vx = 0f; _vy = 0f; }
             }
 
+            float clampBottomY = mainPerched ? Math.Max(workArea.Bottom - catBottom, mainY) : (workArea.Bottom - catBottom);
             _x = Clamp(_x + _vx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
-            _y = Clamp(_y + _vy * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+            _y = Clamp(_y + _vy * dt, workArea.Top + catTop, clampBottomY);
 
             float step = (float)Math.Sqrt((_x - prevX) * (_x - prevX) + (_y - prevY) * (_y - prevY));
             _speedSmooth += ((step / dt) - _speedSmooth) * (1f - (float)Math.Exp(-14.0 * dt));
@@ -374,7 +376,14 @@ namespace CatCursorApp
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
-                else if (mainState == CatState.WindowPeek) _state = CatState.WindowPeek;
+                else if (mainState == CatState.Butterfly)
+                {
+                    _state = CatState.Butterfly;
+                }
+                else if (mainState == CatState.WindowPeek)
+                {
+                    if (_state != CatState.WindowPeek) { _state = CatState.WindowPeek; _stateTime = 0f; }
+                }
                 else if (mainPerched || mainState == CatState.Sit || idleSeconds > 3.5f) _state = CatState.Sit;
                 else _state = CatState.Idle;
             }
@@ -393,8 +402,8 @@ namespace CatCursorApp
             int winX = (int)Math.Round(_x - CanvasPx * 0.5f);
             int winY = (int)Math.Round(_y - CanvasPx * 0.58f);
             bool moved = (winX != _lastWinX || winY != _lastWinY);
-            bool calm = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown)
-                        && _overrideDuration <= 0f && !moved && idleSeconds > 3.6f;
+            bool calm = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown || _state == CatState.WindowPeek)
+                        && _overrideDuration <= 0f && !moved && (idleSeconds > 3.6f || _state == CatState.WindowPeek);
             IsCalm = calm;
 
             bool needRender = _forceRender || moved || (_state != _lastRenderedState) || !calm || (nowSec - _lastRenderSec >= 0.080);

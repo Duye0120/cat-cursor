@@ -220,8 +220,9 @@ final class PartnerCatController {
             if vx * vx + vy * vy < 16 { vx = 0; vy = 0 }
         }
 
+        let clampMinY = mainPerched ? min(work.minY + catBottom, mainY) : (work.minY + catBottom)
         x = max(work.minX + catHalfW, min(work.maxX - catHalfW, x + vx * dt))
-        y = max(work.minY + catBottom, min(work.maxY - catTop, y + vy * dt))
+        y = max(clampMinY, min(work.maxY - catTop, y + vy * dt))
 
         let step = hypot(x - prevX, y - prevY)
         speedSmooth += ((step / dt) - speedSmooth) * (1 - exp(-14 * dt))
@@ -292,7 +293,11 @@ final class PartnerCatController {
             else if mainState == .sleep { state = .sleep }
             else if mainState == .lieDown {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
-            } else if mainState == .windowPeek { state = .windowPeek }
+            } else if mainState == .butterfly {
+                state = .butterfly
+            } else if mainState == .windowPeek {
+                if state != .windowPeek { state = .windowPeek; stateTime = 0 }
+            }
             else if mainPerched || mainState == .sit || idleSeconds > 3.5 { state = .sit }
             else { state = .idle }
         }

@@ -333,7 +333,7 @@ namespace CatCursorApp
             IntPtr ignore1, IntPtr ignore2, float scale,
             out float landY, out IntPtr landHwnd)
         {
-            float floorY = workArea.Bottom - 26f * scale;
+            float floorY = workArea.Bottom - 34f * scale;
             float bestY = floorY;
             IntPtr bestHwnd = IntPtr.Zero;
             float catTop = 42f * scale;

@@ -38,6 +38,7 @@ enum CatState {
     case carried
     case falling
     case windowPeek
+    case butterfly
 }
 
 enum FollowMode: String {

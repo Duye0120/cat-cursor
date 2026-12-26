@@ -844,6 +844,48 @@ final class CatSdfRenderer {
         }
 
         // 6. Optional "Show 3D Bones" skeleton overlay
+        if pose.fxButterfly > 0.05 {
+            let bt = pose.fxPhase * 2.5
+            let bx = headP.x + CGFloat(sinf(bt)) * 32 * sf
+            let by = headP.y + CGFloat(34 + sinf(bt * 2.0) * 11) * sf
+            let flap = CGFloat(0.28 + 0.72 * abs(cosf(pose.fxPhase * 16.0)))
+            let a = CGFloat(min(1, max(0, pose.fxButterfly)))
+            let tilt = CGFloat(-cosf(bt) * 0.31)
+
+            for i in 1...2 {
+                let pt = bt - Float(i) * 0.24
+                let sx = headP.x + CGFloat(sinf(pt)) * 32 * sf
+                let sy = headP.y + CGFloat(34 + sinf(pt * 2.0) * 11) * sf
+                let sa = a * CGFloat(0.55 - Float(i) * 0.18)
+                let sr = CGFloat(2.2 - Float(i) * 0.45) * sf
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.89, blue: 0.47, alpha: sa).cgColor)
+                ctx.fillEllipse(in: CGRect(x: sx - sr, y: sy - sr, width: sr * 2, height: sr * 2))
+            }
+
+            ctx.saveGState()
+            ctx.translateBy(x: bx, y: by)
+            ctx.rotate(by: tilt)
+            let wu = 6.2 * sf * flap, hu = 4.6 * sf
+            let wl = 4.5 * sf * flap, hl = 3.5 * sf
+            let pad = 1.7 * sf
+            ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: a * 0.85).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -wu - pad, y: -pad, width: wu + pad * 2, height: hu + pad * 2))
+            ctx.fillEllipse(in: CGRect(x: -pad, y: -pad, width: wu + pad * 2, height: hu + pad * 2))
+            ctx.fillEllipse(in: CGRect(x: -wl - pad, y: -hl - pad, width: wl + pad * 2, height: hl + pad * 2))
+            ctx.fillEllipse(in: CGRect(x: -pad, y: -hl - pad, width: wl + pad * 2, height: hl + pad * 2))
+
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.28, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -wu, y: 0, width: wu, height: hu))
+            ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: wu, height: hu))
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.60, blue: 0.34, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -wl, y: -hl, width: wl, height: hl))
+            ctx.fillEllipse(in: CGRect(x: 0, y: -hl, width: wl, height: hl))
+            let bw = max(1.3, 1.8 * sf)
+            ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.16, blue: 0.13, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -bw * 0.5, y: -3.2 * sf, width: bw, height: 6.4 * sf))
+            ctx.restoreGState()
+        }
+
         if showBones {
             let pts: [CGPoint] = [
                 projCocoa(sc.pelvis, cx, groundCy, s, h), projCocoa(sc.mid, cx, groundCy, s, h),

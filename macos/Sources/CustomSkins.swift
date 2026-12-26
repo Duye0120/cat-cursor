@@ -281,6 +281,7 @@ final class CustomSkinPack {
         case .carried: return (pick("carried", "carry", "dangle", "middle", "idle"), false)
         case .falling: return (pick("falling", "fall", "pounce_leap", "dizzy", "idle"), false)
         case .windowPeek: return pickDirectional(dir, "peek", "sit", "idle")
+        case .butterfly: return (pick("butterfly", "play", "left", "click", "idle"), false)
         case .wakeUp: return (pick("wake_up", "wakeup", "stretch", "idle"), false)
         case .sit: return pickDirectional(dir, "sit", "idle")
         case .typing: return (pick("typing", "type", "bongo", "idle"), false)

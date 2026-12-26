@@ -163,9 +163,11 @@ namespace CatCursorApp
             {
                 if (_miShooAction != null)
                 {
-                    _miShooAction.Text = (_shooPhase != 0)
-                        ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
-                        : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner");
+                    _miShooAction.Text = _selfPlayMode
+                        ? T("解除待机 · 叫小猫回来 (正在自己玩)", "Wake from Self-Play Standby")
+                        : ((_shooPhase != 0)
+                            ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
+                            : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner"));
                 }
             };
 
@@ -255,6 +257,7 @@ namespace CatCursorApp
             testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.8f); });
             testMenu.DropDownItems.Add(T("累了喘气歇息 (Tired / Panting)", "Tired / Catching Breath"), null, delegate { TriggerState(CatState.Tired, 4.0f); });
             testMenu.DropDownItems.Add(T("揪后颈皮拎起晃荡 (Pick Up Demo)", "Pick Up by Scruff (Demo)"), null, delegate { _carrySwing = 0.65f; TriggerState(CatState.Carried, 2.6f); });
+            testMenu.DropDownItems.Add(T("莫名其妙抓蝴蝶 (Catch Butterfly)", "Catch Butterfly (Solo Play)"), null, delegate { TriggerState(CatState.Butterfly, 4.8f); });
             testMenu.DropDownItems.Add(T("挂窗口边沿晃尾巴偷看 (Window Peek)", "Window Edge Peek (Perch Now)"), null, delegate { StartPerchNow(); });
             testMenu.DropDownItems.Add(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep"), null, delegate { _idleSeconds = 9.9f; TriggerState(CatState.LieDown, 0f); });
             testMenu.DropDownItems.Add(T("起床伸展 (Wake Up)", "Wake Up"), null, delegate { TriggerState(CatState.WakeUp, 0.9f); });
@@ -295,11 +298,13 @@ namespace CatCursorApp
             menu.Items.Add(_miShoo);
 
             _miShooAction = new ToolStripMenuItem(
-                (_shooPhase != 0) ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)") : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner"),
+                _selfPlayMode ? T("解除待机 · 叫小猫回来 (正在自己玩)", "Wake from Self-Play Standby")
+                : ((_shooPhase != 0) ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)") : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner")),
                 null,
                 delegate
                 {
-                    if (_shooPhase != 0) RecallFromCorner(true);
+                    if (_selfPlayMode) ExitSelfPlayMode(true);
+                    else if (_shooPhase != 0) RecallFromCorner(true);
                     else ShooToCorner();
                 });
             menu.Items.Add(_miShooAction);

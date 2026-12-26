@@ -42,7 +42,8 @@ namespace CatCursorApp
         PounceLeap,
         Carried,
         Falling,
-        WindowPeek
+        WindowPeek,
+        Butterfly
     }
 
     public enum FollowMode

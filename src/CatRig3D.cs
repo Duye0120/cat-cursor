@@ -99,7 +99,7 @@ namespace CatCursorApp
         public float ShadowAlpha, ShadowScale;
 
         // 3D VFX intensities
-        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxPhase;
+        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxButterfly, FxPhase;
 
         public static Pose3D Rest()
         {
@@ -197,6 +197,7 @@ namespace CatCursorApp
             r.FxMeow = L(a.FxMeow, b.FxMeow, t);
             r.FxLoud = L(a.FxLoud, b.FxLoud, t);
             r.FxSweat = L(a.FxSweat, b.FxSweat, t);
+            r.FxButterfly = L(a.FxButterfly, b.FxButterfly, t);
             r.FxPhase = b.FxPhase;
             return r;
         }
@@ -981,40 +982,109 @@ namespace CatCursorApp
 
                 case CatState.WindowPeek:
                 {
-                    // Perched cozily on top of a window border: paws neatly on the rim, tail dangling OVER the edge
-                    // swaying lazily below Y=0, head periodically peeking downward curiously at your work!
+                    // Two-stage Cindy-Pet style taskbar / ledge perch:
+                    // Stage 1 (0..3.6s): Plump 3/4 sit right on the rim with tail curled in a cozy C-loop around paws
+                    // Stage 2 (3.6s+):   Sinks smoothly into a comfy taskbar loaf with haunches flush on the bar,
+                    //                    front paws neatly tucked on the edge, tail dangling playfully OVER the rim
+                    //                    below Y=0, and head gently tilted looking UP toward your cursor!
                     float br = (float)Math.Sin(globalTime * 2.1f);
-                    float peekCycle = (float)Math.Sin(globalTime * 0.95f);
-                    float peekDown = SmoothStep(-0.25f, 0.65f, peekCycle);
+                    float loaf = SmoothStep(3.2f, 4.6f, stateTime);
 
-                    p.PelvisY = 14.5f;
-                    p.PelvisZ = -10.0f;
-                    p.ChestY = 29.0f + br * 0.9f - peekDown * 2.2f;
-                    p.ChestZ = 6.5f + peekDown * 2.5f;
-                    p.HeadY = 48.0f + br * 1.1f - peekDown * 3.8f;
-                    p.HeadZ = 14.5f + peekDown * 4.5f;
-                    p.HeadYaw = Clamp(lookX * 0.62f, -0.65f, 0.65f);
-                    p.HeadPitch = Clamp(0.18f + peekDown * 0.24f + lookY * 0.22f, -0.15f, 0.48f);
-                    p.HeadRoll = Clamp(-lookX * 0.16f + (float)Math.Sin(globalTime * 1.2f) * 0.08f, -0.22f, 0.22f);
+                    p.PelvisY = 14.5f - loaf * 3.8f;              // 14.5 -> 10.7 (plump round haunches resting on taskbar!)
+                    p.PelvisZ = -10.5f - loaf * 2.0f;             // -10.5 -> -12.5
+                    p.ChestY = 27.5f - loaf * 9.8f + br * 0.85f;  // 27.5 -> 17.7 (comfy lowered loaf chest)
+                    p.ChestZ = 6.5f + loaf * 2.2f;
+                    p.HeadY = 45.5f - loaf * 11.2f + br * 1.0f;   // 45.5 -> 34.3 (cozy chin-near-ledge height)
+                    p.HeadZ = 14.0f + loaf * 3.0f;
+                    p.Squash = 1.0f - loaf * 0.05f;
 
-                    p.EarLPitch = 0.18f * peekDown;
-                    p.EarRPitch = 0.18f * peekDown;
+                    // Gently look UP & sideways toward the screen/cursor (never staring down into the bottom bezel!)
+                    p.HeadYaw = Clamp(lookX * 0.65f, -0.68f, 0.68f);
+                    p.HeadPitch = Clamp(-0.14f - loaf * 0.08f + lookY * 0.30f, -0.40f, 0.28f);
+                    p.HeadRoll = Clamp(-lookX * 0.16f + (float)Math.Sin(globalTime * 1.05f) * 0.06f, -0.22f, 0.22f);
 
-                    // Front paws tucked neatly side-by-side right on the window ledge!
-                    p.LegFL = new LegPose(6.0f, 0f, 15.5f, 0.05f);
-                    p.LegFR = new LegPose(-6.0f, 0f, 15.5f, 0.05f);
-                    p.LegBL = new LegPose(9.5f, 0f, -7.5f, 0.85f);
-                    p.LegBR = new LegPose(-9.5f, 0f, -7.5f, 0.85f);
+                    p.EarLPitch = -0.06f * loaf;
+                    p.EarRPitch = -0.06f * loaf;
+                    p.EarLSplay = 0.08f * loaf;
+                    p.EarRSplay = 0.08f * loaf;
 
-                    // Signature dangling tail hanging BELOW the window rim & swaying smoothly!
-                    p.TailLift = -0.92f;
-                    p.TailSide = 0.95f + 0.45f * (float)Math.Sin(globalTime * 1.65f);
-                    p.TailCurlUp = 0.10f;
-                    p.TailCurlSide = 0.45f * (float)Math.Cos(globalTime * 1.65f);
-                    p.TailWave = 0.42f;
-                    p.TailPhase = globalTime * 2.4f;
-                    p.TailGround = 0f; // allow tail to droop below Y=0 over the window frame!
-                    p.ShadowScale = 0.88f;
+                    // Front paws neatly tucked side-by-side right on the taskbar edge; hind legs folded underneath
+                    p.LegFL = new LegPose(6.0f + loaf * 0.8f, 0f, 15.0f + loaf * 1.2f, 0.12f + loaf * 0.68f);
+                    p.LegFR = new LegPose(-6.0f - loaf * 0.8f, 0f, 15.0f + loaf * 1.2f, 0.12f + loaf * 0.68f);
+                    p.LegBL = new LegPose(10.0f + loaf * 1.2f, 0f, -8.0f - loaf * 1.5f, 0.85f + loaf * 0.15f);
+                    p.LegBR = new LegPose(-10.0f - loaf * 1.2f, 0f, -8.0f - loaf * 1.5f, 0.85f + loaf * 0.15f);
+
+                    // Stage 1: tail curled forward in a visible C-loop right along the taskbar rim (like Cindy Pet left!)
+                    // Stage 2: tail dangling playfully DOWN OVER the taskbar edge below Y=0 & swaying lazily (like Cindy Pet right!)
+                    float sway = (float)Math.Sin(globalTime * 1.55f);
+                    float sitTailLift = -0.08f;
+                    float sitTailSide = -1.25f + 0.10f * sway;
+                    float sitTailCurlSide = -1.15f;
+                    float loafTailLift = -1.12f;
+                    float loafTailSide = -0.68f + 0.36f * sway;
+                    float loafTailCurlSide = -0.58f + 0.25f * (float)Math.Cos(globalTime * 1.55f);
+
+                    p.TailLift = sitTailLift + (loafTailLift - sitTailLift) * loaf;
+                    p.TailSide = sitTailSide + (loafTailSide - sitTailSide) * loaf;
+                    p.TailCurlUp = 0.06f + 0.34f * loaf;
+                    p.TailCurlSide = sitTailCurlSide + (loafTailCurlSide - sitTailCurlSide) * loaf;
+                    p.TailWave = 0.14f + 0.24f * loaf;
+                    p.TailPhase = globalTime * 2.1f;
+                    p.TailGround = 1f - loaf; // Stage 1 rests along the rim; Stage 2 drapes visibly over the taskbar edge!
+
+                    // Lazy slow blink while loafing on the taskbar
+                    float loafBlink = (float)Math.Sin(globalTime * 0.72f);
+                    p.EyeOpen = (loaf > 0.5f && loafBlink > 0.94f) ? 0.15f : (1.0f - loaf * 0.10f);
+                    p.ShadowScale = 0.92f + loaf * 0.16f;
+                    break;
+                }
+
+                case CatState.Butterfly:
+                {
+                    // Playful solo butterfly catch! A tiny golden butterfly flutters above in a figure-8;
+                    // the cat tracks it excitedly with head tilted up and takes playful alternating swats + mini-hops!
+                    float bt = globalTime * 2.5f;
+                    float trackX = (float)Math.Sin(bt);
+                    float trackY = (float)Math.Sin(bt * 2.0f);
+                    float cycle = (globalTime % 1.65f) / 1.65f;
+                    float swat = (float)Math.Sin(Clamp((cycle - 0.35f) / 0.45f, 0f, 1f) * (float)Math.PI);
+                    bool rightHand = (((int)(globalTime / 1.65f)) % 2) == 1;
+                    float swatL = rightHand ? 0f : swat;
+                    float swatR = rightHand ? swat : 0f;
+
+                    p.RootY = swat * 6.5f;
+                    p.RootPitch = -0.10f - swat * 0.14f;
+                    p.PelvisY = 15.5f;
+                    p.PelvisZ = -11.0f;
+                    p.ChestY = 29.0f + swat * 4.0f;
+                    p.ChestZ = 6.5f + swat * 2.0f;
+                    p.HeadY = 47.0f + swat * 4.5f;
+                    p.HeadZ = 14.0f + swat * 1.5f;
+                    p.HeadYaw = Clamp(trackX * 0.62f, -0.68f, 0.68f);
+                    p.HeadPitch = Clamp(-0.34f - trackY * 0.10f - swat * 0.08f, -0.52f, -0.10f);
+                    p.HeadRoll = -trackX * 0.18f;
+
+                    p.EarLPitch = 0.25f;
+                    p.EarRPitch = 0.25f;
+
+                    // Alternating reach-up swat paws toward the fluttering butterfly!
+                    p.LegFL = new LegPose(7.2f + swatL * 4.5f, swatL * 32.0f, 15.0f + swatL * 11.5f, swatL * 0.20f);
+                    p.LegFR = new LegPose(-7.2f - swatR * 4.5f, swatR * 32.0f, 15.0f + swatR * 11.5f, swatR * 0.20f);
+                    p.LegBL = new LegPose(9.5f, 0f, -8.5f, 0.72f);
+                    p.LegBR = new LegPose(-9.5f, 0f, -8.5f, 0.72f);
+
+                    p.TailLift = 0.85f;
+                    p.TailSide = trackX * 0.55f;
+                    p.TailCurlUp = 0.65f;
+                    p.TailWave = 0.68f;
+                    p.TailPhase = globalTime * 8.0f;
+                    p.TailGround = 1f;
+
+                    p.EyeOpen = 1.0f;
+                    p.EyeLookX = Clamp(trackX * 0.9f, -1f, 1f);
+                    p.EyeLookY = -0.65f;
+                    p.FxButterfly = 1.0f;
+                    p.ShadowScale = 0.95f - swat * 0.14f;
                     break;
                 }
             }

@@ -794,7 +794,9 @@ namespace CatCursorApp
                 || pose.FxPurr > 0.05f
                 || pose.FxStars > 0.05f
                 || pose.FxZzz > 0.05f
-                || pose.FxMeow > 0.05f;
+                || pose.FxMeow > 0.05f
+                || pose.FxSweat > 0.05f
+                || pose.FxButterfly > 0.05f;
         }
 
         public static unsafe void RenderToBuffer(
@@ -1161,6 +1163,61 @@ namespace CatCursorApp
                 {
                     g.DrawString("MEOW!", f, tb, new RectangleF(bx - 2f, by, bw + 4f, bh + 1f), sf);
                 }
+            }
+
+            // 5b. Fluttering golden-peach butterfly (solo self-play catch!)
+            if (pose.FxButterfly > 0.05f)
+            {
+                float bt = pose.FxPhase * 2.5f;
+                float bx = headP.X + (float)Math.Sin(bt) * 32f * s;
+                float by = headP.Y - (34f + (float)Math.Sin(bt * 2.0f) * 11f) * s;
+                float flap = 0.28f + 0.72f * Math.Abs((float)Math.Cos(pose.FxPhase * 16.0f));
+                int a = (int)(245 * Clamp(pose.FxButterfly, 0f, 1f));
+                float tilt = (float)Math.Cos(bt) * 18f;
+
+                // Tiny sparkle dust trail behind butterfly
+                for (int i = 1; i <= 2; i++)
+                {
+                    float pt = bt - i * 0.24f;
+                    float sx = headP.X + (float)Math.Sin(pt) * 32f * s;
+                    float sy = headP.Y - (34f + (float)Math.Sin(pt * 2.0f) * 11f) * s;
+                    int sa = (int)(a * (0.55f - i * 0.18f));
+                    if (sa > 12)
+                    {
+                        float sr = (2.2f - i * 0.45f) * s;
+                        using (SolidBrush sb = new SolidBrush(Color.FromArgb(sa, 255, 228, 120)))
+                            g.FillEllipse(sb, sx - sr, sy - sr, sr * 2f, sr * 2f);
+                    }
+                }
+
+                GraphicsState stSave = g.Save();
+                g.TranslateTransform(bx, by);
+                g.RotateTransform(tilt);
+                float wu = 6.2f * s * flap;
+                float hu = 4.6f * s;
+                float wl = 4.5f * s * flap;
+                float hl = 3.5f * s;
+                // Soft white sticker rim behind butterfly so it reads crisp on both dark & light themes
+                using (SolidBrush halo = new SolidBrush(Color.FromArgb((int)(a * 0.85f), 255, 255, 255)))
+                {
+                    float pad = 1.7f * s;
+                    g.FillEllipse(halo, -wu - pad, -hu * 0.95f - pad, wu + pad * 2f, hu + pad * 2f);
+                    g.FillEllipse(halo, -pad, -hu * 0.95f - pad, wu + pad * 2f, hu + pad * 2f);
+                    g.FillEllipse(halo, -wl - pad, 0f - pad, wl + pad * 2f, hl + pad * 2f);
+                    g.FillEllipse(halo, -pad, 0f - pad, wl + pad * 2f, hl + pad * 2f);
+                }
+                using (SolidBrush wingTop = new SolidBrush(Color.FromArgb(a, 255, 198, 72)))
+                using (SolidBrush wingBot = new SolidBrush(Color.FromArgb(a, 255, 152, 86)))
+                using (SolidBrush bodyBr = new SolidBrush(Color.FromArgb(a, 62, 42, 34)))
+                {
+                    g.FillEllipse(wingTop, -wu, -hu * 0.95f, wu, hu);
+                    g.FillEllipse(wingTop, 0f, -hu * 0.95f, wu, hu);
+                    g.FillEllipse(wingBot, -wl, 0f, wl, hl);
+                    g.FillEllipse(wingBot, 0f, 0f, wl, hl);
+                    float bw = Math.Max(1.3f, 1.8f * s);
+                    g.FillEllipse(bodyBr, -bw * 0.5f, -3.2f * s, bw, 6.4f * s);
+                }
+                g.Restore(stSave);
             }
 
             // 6. Optional "Show Bones" 3D rig skeleton
