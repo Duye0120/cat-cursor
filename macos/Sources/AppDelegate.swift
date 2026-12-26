@@ -40,6 +40,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var discoveredSkins: [CustomSkinEntry] = []
     private var savedCustomSkinName: String?
     private var followMode: FollowMode = .yarnChase
+    private var personality: CatPersonality = .curious
+    private var moodIgnoreTimer: CGFloat = 0
+    private var aloofRejectPet: Bool = false
+    private var wasCursorOnCat: Bool = false
+    private var aloofDodgeCooldown: CGFloat = 0
+    private var zoomiesCooldown: CGFloat = 8.0
+    private var zoomiesActiveTimer: CGFloat = 0
+    private var zoomiesVx: CGFloat = 0
+    private var zoomiesVy: CGFloat = 0
     private var scale: CGFloat = 0.78
     private var soundEnabled: Bool = true
     private var keyboardEnabled: Bool = true
@@ -71,6 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var approachDirX: CGFloat = 0.56
     private var approachDirY: CGFloat = -0.83
     private var isChasing: Bool = false
+    private var chasePendingTime: CGFloat = 0
+    private var fastFlickCooldown: CGFloat = 0
+    private var mouseCalmTime: CGFloat = 0
     private var settlingCircle: Bool = false
     private var didSettleCircle: Bool = false
     private var settleTime: CGFloat = 0
@@ -487,6 +499,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if meowBubbleTimer > 0 { meowBubbleTimer -= dt }
         if overrideDuration > 0 { overrideDuration -= dt }
         if petSoundCooldown > 0 { petSoundCooldown -= dt }
+        if moodIgnoreTimer > 0 { moodIgnoreTimer = max(0, moodIgnoreTimer - dt) }
+        if aloofDodgeCooldown > 0 { aloofDodgeCooldown = max(0, aloofDodgeCooldown - dt) }
+        if zoomiesActiveTimer > 0 { zoomiesActiveTimer = max(0, zoomiesActiveTimer - dt) }
         if typingComboDecay > 0 {
             typingComboDecay -= dt
             if typingComboDecay <= 0 { typingCombo = 0 }
@@ -638,32 +653,124 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 approachDirY = fromMouseY / distToMouse
             }
 
-            let playRadius: CGFloat = (leftDown && dragAccumDist > 12) ? (58 * scale) : (84 * scale)
-            let startChaseDist = playRadius + 32 * scale
-            let stopChaseDist = playRadius + 8 * scale
+            var basePlayRadius: CGFloat = 84
+            var chaseBuffer: CGFloat = 48
+            switch personality {
+            case .clingy: basePlayRadius = 64; chaseBuffer = 24
+            case .aloof: basePlayRadius = 96; chaseBuffer = 60
+            case .lazy: basePlayRadius = 108; chaseBuffer = 86
+            case .chaotic: basePlayRadius = 72; chaseBuffer = 28
+            case .curious: break
+            }
+
+            let playRadius: CGFloat = (leftDown && dragAccumDist > 12) ? (56 * scale) : (basePlayRadius * scale)
+            let startChaseDist = (followMode == .snappy) ? (playRadius + 28 * scale) : (playRadius + chaseBuffer * scale)
+            let stopChaseDist = playRadius + 10 * scale
             let petZone: CGFloat = 56 * scale
 
-            if distToMouse > startChaseDist { isChasing = true }
-            else if distToMouse <= stopChaseDist { isChasing = false }
+            if mouseSpeedSmooth > 760 {
+                fastFlickCooldown = (personality == .clingy || personality == .chaotic) ? 0.08 : 0.42
+                mouseCalmTime = 0
+            } else {
+                if fastFlickCooldown > 0 { fastFlickCooldown = max(0, fastFlickCooldown - dt) }
+                if mouseSpeedSmooth < 340 { mouseCalmTime = min(3.0, mouseCalmTime + dt) }
+                else { mouseCalmTime = 0 }
+            }
+
+            if distToMouse > startChaseDist {
+                if followMode == .snappy || personality == .clingy {
+                    chasePendingTime += dt
+                    if followMode == .snappy || chasePendingTime >= 0.08 {
+                        isChasing = true
+                    }
+                } else if !isChasing {
+                    let isDraggingNow = (leftDown && dragAccumDist > 12)
+                    let curiousFarOverride = (personality == .curious && distToMouse > 380 * scale)
+                    if moodIgnoreTimer <= 0 || isDraggingNow || curiousFarOverride {
+                        chasePendingTime += dt
+                        let calmNeeded: CGFloat
+                        let gentleLureWait: CGFloat
+                        switch personality {
+                        case .aloof: calmNeeded = 0.42; gentleLureWait = 0.65
+                        case .lazy: calmNeeded = 0.55; gentleLureWait = 0.85
+                        case .chaotic: calmNeeded = 0.08; gentleLureWait = 0.12
+                        default: calmNeeded = (followMode == .chase) ? 0.42 : 0.28; gentleLureWait = (followMode == .chase) ? 0.55 : 0.34
+                        }
+
+                        let readyToDecide = (isDraggingNow && chasePendingTime >= 0.12)
+                            || (fastFlickCooldown <= 0 && mouseCalmTime >= calmNeeded && chasePendingTime >= calmNeeded)
+                            || (fastFlickCooldown <= 0 && mouseSpeedSmooth < 620 && chasePendingTime >= gentleLureWait)
+                            || (chasePendingTime >= 0.95)
+
+                        if readyToDecide {
+                            chasePendingTime = 0
+                            if personality == .aloof && !isDraggingNow {
+                                if Double.random(in: 0..<1) < 0.72 {
+                                    moodIgnoreTimer = CGFloat.random(in: 10.0...18.0)
+                                } else { isChasing = true }
+                            } else if personality == .lazy && !isDraggingNow {
+                                if Double.random(in: 0..<1) < 0.75 {
+                                    moodIgnoreTimer = CGFloat.random(in: 12.0...22.0)
+                                } else { isChasing = true }
+                            } else if personality == .curious && !isDraggingNow && !curiousFarOverride {
+                                if Double.random(in: 0..<1) < 0.20 {
+                                    moodIgnoreTimer = CGFloat.random(in: 2.0...3.6)
+                                } else { isChasing = true }
+                            } else {
+                                isChasing = true
+                            }
+                        }
+                    }
+                }
+            } else if distToMouse <= stopChaseDist {
+                isChasing = false
+                chasePendingTime = 0
+            } else if !isChasing {
+                chasePendingTime = max(0, chasePendingTime - dt * 2.5)
+            }
 
             let cursorOnCat = !isChasing && (distToMouse <= petZone)
+            if cursorOnCat && !wasCursorOnCat {
+                if personality == .aloof {
+                    let rejectProb = (moodIgnoreTimer > 0) ? 0.85 : 0.65
+                    aloofRejectPet = Double.random(in: 0..<1) < rejectProb
+                } else {
+                    aloofRejectPet = false
+                }
+            }
+            wasCursorOnCat = cursorOnCat
 
-            // Direct on-cat petting! Move cursor onto the cat and gently rub -> happy Purr + hearts + stamina recovery!
             if cursorOnCat && state != .spinAndFall && state != .meow {
                 if moveDelta > 1.1 && moveDelta < 75 * scale {
                     petRubAccum += moveDelta
-                    if petRubAccum >= 58 * scale {
-                        petRubAccum = 0
-                        stamina = min(1.0, stamina + 0.30)
-                        if isExhausted && stamina >= 0.70 { isExhausted = false }
-                        if state == .purr {
-                            overrideDuration = max(overrideDuration, 1.45)
-                        } else {
-                            triggerState(.purr, duration: 1.9)
+                    if personality == .aloof && aloofRejectPet && aloofDodgeCooldown <= 0 {
+                        if petRubAccum >= 22 * scale {
+                            petRubAccum = 0
+                            aloofDodgeCooldown = 1.1
+                            moodIgnoreTimer = max(moodIgnoreTimer, 4.5)
+                            var awayX = catX - targetX
+                            var awayY = catY - targetY
+                            var awayD = hypot(awayX, awayY)
+                            if awayD < 1 { awayX = (facingX >= 0 ? 1 : -1); awayY = 0.35; awayD = 1.06 }
+                            catVx = (awayX / awayD) * 440 * scale
+                            catVy = (awayY / awayD) * 440 * scale
+                            triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: 0.50)
                         }
-                        if soundEnabled && petSoundCooldown <= 0 {
-                            CatSound.shared.playPurr()
-                            petSoundCooldown = 1.8
+                    } else {
+                        let rubNeeded: CGFloat = (personality == .clingy) ? 26 : (personality == .lazy) ? 36 : (personality == .aloof) ? 72 : 56
+                        if petRubAccum >= rubNeeded * scale {
+                            petRubAccum = 0
+                            stamina = min(1.0, stamina + 0.30)
+                            if isExhausted && stamina >= 0.70 { isExhausted = false }
+                            if state == .purr {
+                                overrideDuration = max(overrideDuration, 1.45)
+                            } else {
+                                triggerState(.purr, duration: 1.9)
+                            }
+                            if soundEnabled && petSoundCooldown <= 0 {
+                                CatSound.shared.playPurr()
+                                petSoundCooldown = 1.8
+                            }
                         }
                     }
                 } else {
@@ -673,11 +780,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 petRubAccum = max(0, petRubAccum - dt * 140 * scale)
             }
 
-            // Playful tease-bat only in the outer play ring (never swat while user is petting!)
+            let teaseThreshold: CGFloat = (personality == .chaotic) ? 0.65 : (personality == .curious) ? 0.95 : (personality == .clingy) ? 1.10 : 99
             if !isExhausted && !isChasing && !cursorOnCat && moveDelta > 1.2 && distToMouse > petZone && distToMouse < startChaseDist && overrideDuration <= 0
                 && state != .sleep && state != .lieDown {
                 teaseTimer += dt
-                if teaseTimer > 1.35 {
+                if teaseTimer > teaseThreshold {
                     teaseTimer = 0
                     startPlayfulBatLunge(8.5 * scale)
                     triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: 0.52)
@@ -686,9 +793,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 teaseTimer = max(0, teaseTimer - dt * 1.5)
             }
 
-            // Window-Edge Perch trigger: after 14s idle, walk up to perch on the active window's top edge!
+            if personality == .chaotic && !isExhausted && !isChasing && !cursorOnCat && perchPhase == 0
+                && typingLiftTimer <= 0 && overrideDuration <= 0 && idleSeconds >= 4.5 {
+                zoomiesCooldown -= dt
+                if zoomiesCooldown <= 0 {
+                    zoomiesCooldown = CGFloat.random(in: 7.0...13.0)
+                    let pick = Int.random(in: 0..<3)
+                    if pick == 0 {
+                        let ang = CGFloat.random(in: 0..<(2 * .pi))
+                        zoomiesVx = cos(ang) * 420 * scale
+                        zoomiesVy = sin(ang) * 320 * scale
+                        zoomiesActiveTimer = 0.72
+                        rollVel = (zoomiesVx >= 0) ? 620 : -620
+                        triggerState(.roll, duration: 0.75)
+                    } else if pick == 1 {
+                        triggerState(.bothPaws, duration: 0.72)
+                        if soundEnabled { CatSound.shared.playMeow(volumeScalar: 0.65, customWavURL: customSkin?.customMeowWavURL) }
+                    } else {
+                        triggerState(.purr, duration: 1.5)
+                    }
+                }
+            }
+
+            let perchDelay: CGFloat = (personality == .aloof) ? 8.5 : (personality == .lazy) ? 10.0 : (personality == .clingy) ? 28.0 : (personality == .chaotic) ? 22.0 : 14.0
             if perchEnabled && perchPhase == 0 && !isExhausted && !cursorOnCat && !isChasing
-                && idleSeconds >= 14.0 && typingLiftTimer <= 0 && overrideDuration <= 0
+                && idleSeconds >= perchDelay && typingLiftTimer <= 0 && overrideDuration <= 0
                 && state != .spinAndFall {
                 let (px, py) = findWindowPerchTarget(work: work)
                 perchX = px; perchY = py
@@ -697,8 +826,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 settlingCircle = false
             }
 
-            // Natural short step-in around cursor (skip if perching or cursor is resting on cat!)
+            // Natural short step-in around cursor — ONLY if cat is ALREADY right beside cursor (never teleport when ignoring!)
             if perchPhase == 0 && !isExhausted && !cursorOnCat && !settlingCircle && !didSettleCircle && !isChasing
+                && moodIgnoreTimer <= 0 && distToMouse <= (stopChaseDist + 24 * scale)
                 && idleSeconds >= 1.5 && overrideDuration <= 0
                 && state != .sleep && state != .lieDown && state != .spinAndFall {
                 settlingCircle = true
@@ -790,11 +920,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         var maxSpeed: CGFloat
                         let accel: CGFloat, dragRate: CGFloat
                         if followMode == .snappy {
-                            maxSpeed = min(1850, 340 + gDist * 7.2); accel = 20; dragRate = 16
+                            maxSpeed = min(1450, 300 + gDist * 5.2); accel = 16; dragRate = 14
                         } else if followMode == .chase {
-                            maxSpeed = min(920, 165 + gDist * 3.0); accel = 9; dragRate = 10
+                            maxSpeed = min(360, 125 + gDist * 0.85); accel = 4.8; dragRate = 8
                         } else {
-                            maxSpeed = min(1550, 250 + gDist * 5.4); accel = 15; dragRate = 13
+                            switch personality {
+                            case .clingy: maxSpeed = min(780, 220 + gDist * 2.4); accel = 11.5; dragRate = 11
+                            case .chaotic: maxSpeed = min(940, 260 + gDist * 3.0); accel = 13.5; dragRate = 12
+                            case .aloof: maxSpeed = min(390, 130 + gDist * 0.90); accel = 5.0; dragRate = 8.5
+                            case .lazy: maxSpeed = min(275, 105 + gDist * 0.65); accel = 3.8; dragRate = 7.5
+                            case .curious: maxSpeed = min(490, 155 + gDist * 1.15); accel = 6.2; dragRate = 9
+                            }
                         }
                         if fatigueEnabled && stamina < 0.28 {
                             maxSpeed *= (0.74 + (stamina / 0.28) * 0.26)
@@ -807,8 +943,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             catVx *= damp; catVy *= damp
                         }
                     }
+                } else if zoomiesActiveTimer > 0 {
+                    catVx = zoomiesVx; catVy = zoomiesVy
+                    zoomiesVx *= exp(-2.2 * dt); zoomiesVy *= exp(-2.2 * dt)
                 } else {
-                    let brake = exp(-14.5 * dt)
+                    let brake = exp(-9.5 * dt)
                     catVx *= brake; catVy *= brake
                     if catVx * catVx + catVy * catVy < 16 { catVx = 0; catVy = 0 }
                 }
@@ -852,10 +991,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 triggerState(.wakeUp, duration: 0.48)
             }
         } else {
-            if catSpeedSmooth > 430 {
-                stamina -= dt * 0.095 + catStep / 11000.0
+            let drainMult: CGFloat = (personality == .lazy) ? 1.85 : (personality == .clingy) ? 0.55 : (personality == .chaotic) ? 0.65 : 1.0
+            if catSpeedSmooth > 295 {
+                stamina -= (dt * 0.105 + catStep / 14000.0) * drainMult
             } else if catSpeedSmooth > 65 {
-                stamina -= dt * 0.030
+                stamina -= dt * 0.030 * drainMult
             } else if state == .sleep || state == .lieDown {
                 stamina += dt * 0.42
             } else {
@@ -902,7 +1042,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state = .drag
             } else if isExhausted {
                 state = .tired
-            } else if motion > 430 {
+            } else if motion > 295 {
                 state = .run
             } else if perchPhase == 1 || settlingCircle || motion > 28 {
                 state = .walk
@@ -911,9 +1051,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 else if perchSitTimer > 5.8 {
                     if state != .lieDown { state = .lieDown; stateTime = 0 }
                 } else { state = .sit }
-            } else if idleSeconds > 12.2 && !perchEnabled {
+            } else if idleSeconds > ((personality == .lazy) ? 6.8 : 12.2) && (!perchEnabled || personality == .lazy) {
                 state = .sleep
-            } else if idleSeconds > 10.4 && !perchEnabled {
+            } else if idleSeconds > ((personality == .lazy) ? 5.0 : 10.4) && (!perchEnabled || personality == .lazy) {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
             } else if didSettleCircle || idleSeconds > 3.3 {
                 state = .sit
@@ -1034,6 +1174,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(customRoot)
 
         menu.addItem(.separator())
+
+        // Cat Personality
+        let persRoot = NSMenuItem(title: T("猫咪性格", "Cat Personality"), action: nil, keyEquivalent: "")
+        let persSub = NSMenu()
+        persSub.addItem(makeItem(T("高冷主子 (爱跟不跟 · 别碰本喵)", "Aloof Boss (Follows on Whim · No Touch)"), checked: personality == .aloof) { [weak self] in self?.setPersonality(.aloof) })
+        persSub.addItem(makeItem(T("好奇宝宝 (看情况慢半拍 · 默认)", "Curious Kitty (Balanced · Default)"), checked: personality == .curious) { [weak self] in self?.setPersonality(.curious) })
+        persSub.addItem(makeItem(T("热情粘人 (百分百紧跟 · 秒呼噜)", "Clingy Puppy-Cat (Always Follows)"), checked: personality == .clingy) { [weak self] in self?.setPersonality(.clingy) })
+        persSub.addItem(makeItem(T("佛系懒猫 (慢吞吞 · 秒睡易喘气)", "Lazy Loaf (Slow · Naps Fast)"), checked: personality == .lazy) { [weak self] in self?.setPersonality(.lazy) })
+        persSub.addItem(makeItem(T("跑酷戏精 (精力过剩 · 随机发疯)", "Chaotic Zoomies (Hyper · Random Spins)"), checked: personality == .chaotic) { [weak self] in self?.setPersonality(.chaotic) })
+        persRoot.submenu = persSub
+        menu.addItem(persRoot)
 
         // Follow Feel
         let followRoot = NSMenuItem(title: T("跟随手感", "Follow Feel"), action: nil, keyEquivalent: "")
@@ -1231,6 +1382,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func setPersonality(_ p: CatPersonality) {
+        personality = p
+        moodIgnoreTimer = 0
+        chasePendingTime = 0
+        wasCursorOnCat = false
+        zoomiesCooldown = 5.5
+        zoomiesActiveTimer = 0
+        isExhausted = false
+        stamina = max(stamina, 0.7)
+        if followMode == .instantLock { followMode = .yarnChase }
+        switch p {
+        case .aloof:
+            aloofRejectPet = true; isChasing = false
+            triggerState(.sit, duration: 1.4)
+        case .clingy:
+            triggerState(.purr, duration: 1.5)
+            if soundEnabled { CatSound.shared.playPurr() }
+        case .lazy:
+            isChasing = false
+            triggerState(.lieDown, duration: 1.8)
+        case .chaotic:
+            rollVel = 560
+            triggerState(.roll, duration: 0.85)
+        case .curious:
+            triggerState(.wakeUp, duration: 0.55)
+        }
+        saveSettings()
+        rebuildMenu()
+    }
+
     private func setFollowMode(_ m: FollowMode) {
         followMode = m
         saveSettings()
@@ -1376,6 +1557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sc = d.double(forKey: "scale")
         if sc >= 0.5 && sc <= 1.5 { scale = CGFloat(sc) }
         if let fm = d.string(forKey: "follow"), let parsed = FollowMode(rawValue: fm) { followMode = parsed }
+        if let pp = d.string(forKey: "personality"), let parsedP = CatPersonality(rawValue: pp) { personality = parsedP }
         if let sk = d.string(forKey: "skin") {
             if let parsed = CatSkin(rawValue: sk) { skin = parsed; savedCustomSkinName = nil }
             else if sk.hasPrefix("custom:") { savedCustomSkinName = String(sk.dropFirst(7)) }
@@ -1388,6 +1570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         d.set(skinVal, forKey: "skin")
         d.set(Double(scale), forKey: "scale")
         d.set(followMode.rawValue, forKey: "follow")
+        d.set(personality.rawValue, forKey: "personality")
         d.set(soundEnabled, forKey: "sound")
         d.set(keyboardEnabled, forKey: "keyboard")
         d.set(fatigueEnabled, forKey: "fatigue")

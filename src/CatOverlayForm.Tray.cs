@@ -54,6 +54,14 @@ namespace CatCursorApp
                         else if (string.Equals(v, "Chase", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Chase;
                         else _followMode = FollowMode.YarnChase;
                     }
+                    else if (k == "personality")
+                    {
+                        if (string.Equals(v, "Aloof", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Aloof;
+                        else if (string.Equals(v, "Clingy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Clingy;
+                        else if (string.Equals(v, "Lazy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Lazy;
+                        else if (string.Equals(v, "Chaotic", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Chaotic;
+                        else _personality = CatPersonality.Curious;
+                    }
                     else if (k == "skin")
                     {
                         if (string.Equals(v, "orange", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Orange; _savedCustomSkinName = null; }
@@ -87,6 +95,7 @@ namespace CatCursorApp
                     "skin=" + skinVal + "\r\n" +
                     "scale=" + _scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
                     "follow=" + _followMode.ToString() + "\r\n" +
+                    "personality=" + _personality.ToString() + "\r\n" +
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
                     "fatigue=" + (_fatigueEnabled ? "1" : "0") + "\r\n" +
@@ -154,6 +163,20 @@ namespace CatCursorApp
             RebuildCustomSkinsMenu();
             menu.Items.Add(_miCustomSkinsRoot);
             menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem persMenu = new ToolStripMenuItem(T("猫咪性格", "Cat Personality"));
+            _miPersAloof = new ToolStripMenuItem(T("高冷主子 (爱跟不跟 · 别碰本喵)", "Aloof Boss (Follows on Whim · No Touch)"), null, delegate { SetPersonality(CatPersonality.Aloof); });
+            _miPersCurious = new ToolStripMenuItem(T("好奇宝宝 (看情况慢半拍 · 默认)", "Curious Kitty (Balanced · Default)"), null, delegate { SetPersonality(CatPersonality.Curious); });
+            _miPersClingy = new ToolStripMenuItem(T("热情粘人 (百分百紧跟 · 秒呼噜)", "Clingy Puppy-Cat (Always Follows)"), null, delegate { SetPersonality(CatPersonality.Clingy); });
+            _miPersLazy = new ToolStripMenuItem(T("佛系懒猫 (慢吞吞 · 秒睡易喘气)", "Lazy Loaf (Slow · Naps Fast)"), null, delegate { SetPersonality(CatPersonality.Lazy); });
+            _miPersChaotic = new ToolStripMenuItem(T("跑酷戏精 (精力过剩 · 随机发疯)", "Chaotic Zoomies (Hyper · Random Spins)"), null, delegate { SetPersonality(CatPersonality.Chaotic); });
+            UpdatePersonalityChecks();
+            persMenu.DropDownItems.Add(_miPersAloof);
+            persMenu.DropDownItems.Add(_miPersCurious);
+            persMenu.DropDownItems.Add(_miPersClingy);
+            persMenu.DropDownItems.Add(_miPersLazy);
+            persMenu.DropDownItems.Add(_miPersChaotic);
+            menu.Items.Add(persMenu);
 
             ToolStripMenuItem followMenu = new ToolStripMenuItem(T("跟随手感", "Follow Feel"));
             _miFollowYarn = new ToolStripMenuItem(T("逗毛线球追逐 (Yarn Play)", "Yarn-Ball Play (Default)"), null, delegate { SetFollowMode(FollowMode.YarnChase); });
@@ -798,6 +821,60 @@ namespace CatCursorApp
             if (old != null) old.Dispose();
             SaveSettings();
             TrimWorkingSet();
+        }
+
+        private void UpdatePersonalityChecks()
+        {
+            if (_miPersAloof != null) _miPersAloof.Checked = (_personality == CatPersonality.Aloof);
+            if (_miPersCurious != null) _miPersCurious.Checked = (_personality == CatPersonality.Curious);
+            if (_miPersClingy != null) _miPersClingy.Checked = (_personality == CatPersonality.Clingy);
+            if (_miPersLazy != null) _miPersLazy.Checked = (_personality == CatPersonality.Lazy);
+            if (_miPersChaotic != null) _miPersChaotic.Checked = (_personality == CatPersonality.Chaotic);
+        }
+
+        private void SetPersonality(CatPersonality p)
+        {
+            _personality = p;
+            _moodIgnoreTimer = 0f;
+            _chasePendingTime = 0f;
+            _wasCursorOnCat = false;
+            _zoomiesCooldown = 5.5f;
+            _zoomiesActiveTimer = 0f;
+            _isExhausted = false;
+            _stamina = Math.Max(_stamina, 0.7f);
+            if (_followMode == FollowMode.InstantLock)
+            {
+                SetFollowMode(FollowMode.YarnChase);
+            }
+            UpdatePersonalityChecks();
+            // Signature preview reaction so user feels the personality immediately
+            if (p == CatPersonality.Aloof)
+            {
+                _aloofRejectPet = true;
+                _isChasing = false;
+                TriggerState(CatState.Sit, 1.4f);
+            }
+            else if (p == CatPersonality.Clingy)
+            {
+                TriggerState(CatState.Purr, 1.5f);
+                if (_soundEnabled) CatSound.PlayPurr();
+            }
+            else if (p == CatPersonality.Lazy)
+            {
+                _isChasing = false;
+                TriggerState(CatState.LieDown, 1.8f);
+            }
+            else if (p == CatPersonality.Chaotic)
+            {
+                _rollVel = 560f;
+                TriggerState(CatState.Roll, 0.85f);
+            }
+            else
+            {
+                TriggerState(CatState.WakeUp, 0.55f);
+            }
+            _forceRender = true;
+            SaveSettings();
         }
 
         private void SetFollowMode(FollowMode mode)

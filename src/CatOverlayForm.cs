@@ -41,6 +41,15 @@ namespace CatCursorApp
         private ToolStripMenuItem _miCustomSkinsRoot;
         private CatState _state = CatState.Idle;
         private FollowMode _followMode = FollowMode.YarnChase;
+        private CatPersonality _personality = CatPersonality.Curious;
+        private readonly Random _rng = new Random();
+        private float _moodIgnoreTimer = 0f;
+        private bool _aloofRejectPet = false;
+        private bool _wasCursorOnCat = false;
+        private float _aloofDodgeCooldown = 0f;
+        private float _zoomiesCooldown = 8.0f;
+        private float _zoomiesActiveTimer = 0f;
+        private float _zoomiesVx = 0f, _zoomiesVy = 0f;
         private float _scale = 0.78f;
         private bool _soundEnabled = true;
         private bool _keyboardEnabled = true;
@@ -67,6 +76,9 @@ namespace CatCursorApp
         private float _catVx = 0f, _catVy = 0f;
         private float _approachDirX = 0.56f, _approachDirY = 0.83f; // persistent unit vector from cursor -> cat (prevents 0-dist flip jitter)
         private bool _isChasing = false;
+        private float _chasePendingTime = 0f;
+        private float _fastFlickCooldown = 0f;
+        private float _mouseCalmTime = 0f;
         // Cozy "circle around the mouse cursor before sitting down facing user" choreography
         private bool _settlingCircle = false;
         private bool _didSettleCircle = false;
@@ -160,6 +172,7 @@ namespace CatCursorApp
         private ToolStripMenuItem _miPartnerSkinRoot;
         private ToolStripMenuItem _miCompact, _miSmall, _miMedium, _miLarge;
         private ToolStripMenuItem _miFollowYarn, _miFollowSnappy, _miFollowLock, _miFollowChase;
+        private ToolStripMenuItem _miPersAloof, _miPersCurious, _miPersClingy, _miPersLazy, _miPersChaotic;
 
         private string T(string zh, string en) { return _isChinese ? zh : en; }
 
@@ -635,6 +648,9 @@ namespace CatCursorApp
             if (_meowBubbleTimer > 0f) _meowBubbleTimer -= dt;
             if (_overrideDuration > 0f) _overrideDuration -= dt;
             if (_petSoundCooldown > 0f) _petSoundCooldown -= dt;
+            if (_moodIgnoreTimer > 0f) _moodIgnoreTimer = Math.Max(0f, _moodIgnoreTimer - dt);
+            if (_aloofDodgeCooldown > 0f) _aloofDodgeCooldown = Math.Max(0f, _aloofDodgeCooldown - dt);
+            if (_zoomiesActiveTimer > 0f) _zoomiesActiveTimer = Math.Max(0f, _zoomiesActiveTimer - dt);
             if (_typingComboDecay > 0f)
             {
                 _typingComboDecay -= dt;
@@ -933,41 +949,183 @@ namespace CatCursorApp
                     _approachDirY = fromMouseY / distToMouse;
                 }
 
-                // Personal play ring around the "yarn ball" cursor (comfortable breathing room when chasing,
-                // while NEVER running away when user brings cursor onto the cat to pet it!)
-                float playRadius = (_leftDown && _dragAccumDist > 12) ? (58f * _scale) : (84f * _scale);
-                float startChaseDist = playRadius + 32f * _scale;
-                float stopChaseDist = playRadius + 8f * _scale;
+                // Personality-tuned play ring & chase boundaries
+                float basePlayRadius = 84f;
+                float chaseBuffer = 48f;
+                if (_personality == CatPersonality.Clingy) { basePlayRadius = 64f; chaseBuffer = 24f; }
+                else if (_personality == CatPersonality.Aloof) { basePlayRadius = 96f; chaseBuffer = 60f; }
+                else if (_personality == CatPersonality.Lazy) { basePlayRadius = 108f; chaseBuffer = 86f; }
+                else if (_personality == CatPersonality.Chaotic) { basePlayRadius = 72f; chaseBuffer = 28f; }
+
+                float playRadius = (_leftDown && _dragAccumDist > 12) ? (56f * _scale) : (basePlayRadius * _scale);
+                float startChaseDist = (_followMode == FollowMode.Snappy) ? (playRadius + 28f * _scale) : (playRadius + chaseBuffer * _scale);
+                float stopChaseDist = playRadius + 10f * _scale;
                 float petZone = 56f * _scale;
 
-                if (distToMouse > startChaseDist) _isChasing = true;
-                else if (distToMouse <= stopChaseDist) _isChasing = false;
+                // Track fast mouse flicks vs settled calm cursor so rapid screen-crossing flicks don't flash the cat across your eyes!
+                if (_mouseSpeedSmooth > 760f)
+                {
+                    _fastFlickCooldown = (_personality == CatPersonality.Clingy || _personality == CatPersonality.Chaotic) ? 0.08f : 0.42f;
+                    _mouseCalmTime = 0f;
+                }
+                else
+                {
+                    if (_fastFlickCooldown > 0f) _fastFlickCooldown = Math.Max(0f, _fastFlickCooldown - dt);
+                    if (_mouseSpeedSmooth < 340f) _mouseCalmTime = Math.Min(3.0f, _mouseCalmTime + dt);
+                    else _mouseCalmTime = 0f;
+                }
+
+                if (distToMouse > startChaseDist)
+                {
+                    if (_followMode == FollowMode.Snappy || _personality == CatPersonality.Clingy)
+                    {
+                        _chasePendingTime += dt;
+                        if (_followMode == FollowMode.Snappy || _chasePendingTime >= 0.08f)
+                        {
+                            _isChasing = true;
+                        }
+                    }
+                    else if (!_isChasing)
+                    {
+                        // Aloof / Lazy / Curious mood ignore window: "I'm the boss, I'll decide if I feel like following!"
+                        bool isDraggingNow = (_leftDown && _dragAccumDist > 12);
+                        bool curiousFarOverride = (_personality == CatPersonality.Curious && distToMouse > 380f * _scale);
+                        if (_moodIgnoreTimer <= 0f || isDraggingNow || curiousFarOverride)
+                        {
+                            _chasePendingTime += dt;
+                            float calmNeeded = (_personality == CatPersonality.Aloof) ? 0.42f
+                                             : (_personality == CatPersonality.Lazy) ? 0.55f
+                                             : (_personality == CatPersonality.Chaotic) ? 0.08f
+                                             : ((_followMode == FollowMode.Chase) ? 0.42f : 0.28f);
+                            float gentleLureWait = (_personality == CatPersonality.Aloof) ? 0.65f
+                                                 : (_personality == CatPersonality.Lazy) ? 0.85f
+                                                 : (_personality == CatPersonality.Chaotic) ? 0.12f
+                                                 : ((_followMode == FollowMode.Chase) ? 0.55f : 0.34f);
+
+                            bool readyToDecide = (isDraggingNow && _chasePendingTime >= 0.12f)
+                                || (_fastFlickCooldown <= 0f && _mouseCalmTime >= calmNeeded && _chasePendingTime >= calmNeeded)
+                                || (_fastFlickCooldown <= 0f && _mouseSpeedSmooth < 620f && _chasePendingTime >= gentleLureWait)
+                                || (_chasePendingTime >= 0.95f);
+
+                            if (readyToDecide)
+                            {
+                                _chasePendingTime = 0f;
+                                if (_personality == CatPersonality.Aloof && !isDraggingNow)
+                                {
+                                    // 72% chance the Aloof Boss flatly ignores you for 10-18s ("管你这那的，我是主子")!
+                                    if (_rng.NextDouble() < 0.72)
+                                    {
+                                        _moodIgnoreTimer = 10.0f + (float)_rng.NextDouble() * 8.0f;
+                                    }
+                                    else
+                                    {
+                                        _isChasing = true;
+                                    }
+                                }
+                                else if (_personality == CatPersonality.Lazy && !isDraggingNow)
+                                {
+                                    // 75% chance the Lazy Loaf pretends not to notice and stays put / naps (12-22s)
+                                    if (_rng.NextDouble() < 0.75)
+                                    {
+                                        _moodIgnoreTimer = 12.0f + (float)_rng.NextDouble() * 10.0f;
+                                    }
+                                    else
+                                    {
+                                        _isChasing = true;
+                                    }
+                                }
+                                else if (_personality == CatPersonality.Curious && !isDraggingNow && !curiousFarOverride)
+                                {
+                                    // 80% curious follow, 20% brief head-tilt watch before deciding again
+                                    if (_rng.NextDouble() < 0.20)
+                                    {
+                                        _moodIgnoreTimer = 2.0f + (float)_rng.NextDouble() * 1.6f;
+                                    }
+                                    else
+                                    {
+                                        _isChasing = true;
+                                    }
+                                }
+                                else
+                                {
+                                    _isChasing = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (distToMouse <= stopChaseDist)
+                {
+                    _isChasing = false;
+                    _chasePendingTime = 0f;
+                }
+                else if (!_isChasing)
+                {
+                    _chasePendingTime = Math.Max(0f, _chasePendingTime - dt * 2.5f);
+                }
 
                 bool cursorOnCat = !_isChasing && (distToMouse <= petZone);
+                if (cursorOnCat && !_wasCursorOnCat)
+                {
+                    // Fresh touch: Aloof boss rolls whether it allows petting right now (mostly "don't touch me!")
+                    if (_personality == CatPersonality.Aloof)
+                    {
+                        double rejectProb = (_moodIgnoreTimer > 0f) ? 0.85 : 0.65;
+                        _aloofRejectPet = (_rng.NextDouble() < rejectProb);
+                    }
+                    else
+                    {
+                        _aloofRejectPet = false;
+                    }
+                }
+                _wasCursorOnCat = cursorOnCat;
 
-                // Direct on-cat petting! Move cursor onto the cat and gently rub -> happy Purr + hearts + stamina recovery!
+                // Direct on-cat petting! (Clingy purrs instantly; Aloof Boss swats & dodges away when not in the mood!)
                 if (cursorOnCat && _state != CatState.SpinAndFall && _state != CatState.Meow)
                 {
                     if (moveDelta > 1.1f && moveDelta < 75f * _scale)
                     {
                         _petRubAccum += moveDelta;
-                        if (_petRubAccum >= 58f * _scale)
+                        if (_personality == CatPersonality.Aloof && _aloofRejectPet && _aloofDodgeCooldown <= 0f)
                         {
-                            _petRubAccum = 0f;
-                            _stamina = Math.Min(1.0f, _stamina + 0.30f);
-                            if (_isExhausted && _stamina >= 0.70f) _isExhausted = false;
-                            if (_state == CatState.Purr)
+                            if (_petRubAccum >= 22f * _scale)
                             {
-                                _overrideDuration = Math.Max(_overrideDuration, 1.45f);
+                                _petRubAccum = 0f;
+                                _aloofDodgeCooldown = 1.1f;
+                                _moodIgnoreTimer = Math.Max(_moodIgnoreTimer, 4.5f);
+                                // Annoyed royal swat + haughty step away ("别碰本喵!")
+                                float awayX = _catX - _targetX;
+                                float awayY = _catY - _targetY;
+                                float awayD = (float)Math.Sqrt(awayX * awayX + awayY * awayY);
+                                if (awayD < 1f) { awayX = (_facingX >= 0f ? 1f : -1f); awayY = -0.35f; awayD = 1.06f; }
+                                _catVx = (awayX / awayD) * 440f * _scale;
+                                _catVy = (awayY / awayD) * 440f * _scale;
+                                TriggerState((_targetX >= _catX) ? CatState.LeftPaw : CatState.RightPaw, 0.50f);
                             }
-                            else
+                        }
+                        else
+                        {
+                            float rubNeeded = (_personality == CatPersonality.Clingy) ? 26f
+                                            : (_personality == CatPersonality.Lazy) ? 36f
+                                            : (_personality == CatPersonality.Aloof) ? 72f : 56f;
+                            if (_petRubAccum >= rubNeeded * _scale)
                             {
-                                TriggerState(CatState.Purr, 1.9f);
-                            }
-                            if (_soundEnabled && _petSoundCooldown <= 0f)
-                            {
-                                CatSound.PlayPurr();
-                                _petSoundCooldown = 1.8f;
+                                _petRubAccum = 0f;
+                                _stamina = Math.Min(1.0f, _stamina + 0.30f);
+                                if (_isExhausted && _stamina >= 0.70f) _isExhausted = false;
+                                if (_state == CatState.Purr)
+                                {
+                                    _overrideDuration = Math.Max(_overrideDuration, 1.45f);
+                                }
+                                else
+                                {
+                                    TriggerState(CatState.Purr, 1.9f);
+                                }
+                                if (_soundEnabled && _petSoundCooldown <= 0f)
+                                {
+                                    CatSound.PlayPurr();
+                                    _petSoundCooldown = 1.8f;
+                                }
                             }
                         }
                     }
@@ -981,12 +1139,15 @@ namespace CatCursorApp
                     _petRubAccum = Math.Max(0f, _petRubAccum - dt * 140f * _scale);
                 }
 
-                // Playful tease reaction: only in the outer play ring (outside petting zone!) so petting never gets swatted
+                // Playful tease reaction: outer play ring (Aloof & Lazy mostly ignore; Curious & Chaotic love to pounce!)
+                float teaseThreshold = (_personality == CatPersonality.Chaotic) ? 0.65f
+                                     : (_personality == CatPersonality.Curious) ? 0.95f
+                                     : (_personality == CatPersonality.Clingy) ? 1.10f : 99f;
                 if (!_isExhausted && !_isChasing && !cursorOnCat && moveDelta > 1.2f && distToMouse > petZone && distToMouse < startChaseDist && _overrideDuration <= 0f
                     && _state != CatState.Sleep && _state != CatState.LieDown)
                 {
                     _teaseTimer += dt;
-                    if (_teaseTimer > 1.35f)
+                    if (_teaseTimer > teaseThreshold)
                     {
                         _teaseTimer = 0f;
                         StartPlayfulBatLunge(8.5f * _scale);
@@ -998,9 +1159,43 @@ namespace CatCursorApp
                     _teaseTimer = Math.Max(0f, _teaseTimer - dt * 1.5f);
                 }
 
-                // Window-Edge Perch trigger: after 14s idle without mouse movement, wander up to perch on active window's top edge!
+                // Chaotic Zoomies! Spontaneous 3 AM random roll / hop / dash burst when hanging around!
+                if (_personality == CatPersonality.Chaotic && !_isExhausted && !_isChasing && !cursorOnCat && _perchPhase == 0
+                    && _typingLiftTimer <= 0f && _overrideDuration <= 0f && _idleSeconds >= 4.5f)
+                {
+                    _zoomiesCooldown -= dt;
+                    if (_zoomiesCooldown <= 0f)
+                    {
+                        _zoomiesCooldown = 7.0f + (float)_rng.NextDouble() * 6.0f;
+                        int pick = _rng.Next(3);
+                        if (pick == 0)
+                        {
+                            double ang = _rng.NextDouble() * Math.PI * 2.0;
+                            _zoomiesVx = (float)Math.Cos(ang) * 420f * _scale;
+                            _zoomiesVy = (float)Math.Sin(ang) * 320f * _scale;
+                            _zoomiesActiveTimer = 0.72f;
+                            _rollVel = (_zoomiesVx >= 0f) ? 620f : -620f;
+                            TriggerState(CatState.Roll, 0.75f);
+                        }
+                        else if (pick == 1)
+                        {
+                            TriggerState(CatState.BothPaws, 0.72f);
+                            if (_soundEnabled) CatSound.PlayMeow(0.65f, GetActiveMeowWav());
+                        }
+                        else
+                        {
+                            TriggerState(CatState.Purr, 1.5f);
+                        }
+                    }
+                }
+
+                // Window-Edge Perch trigger: Aloof wanders off after 8.5s, Lazy after 10s, Curious 14s, Clingy stays 28s
+                float perchDelay = (_personality == CatPersonality.Aloof) ? 8.5f
+                                 : (_personality == CatPersonality.Lazy) ? 10.0f
+                                 : (_personality == CatPersonality.Clingy) ? 28.0f
+                                 : (_personality == CatPersonality.Chaotic) ? 22.0f : 14.0f;
                 if (_perchEnabled && _perchPhase == 0 && !_isExhausted && !cursorOnCat && !_isChasing
-                    && _idleSeconds >= 14.0f && _typingLiftTimer <= 0f && _overrideDuration <= 0f
+                    && _idleSeconds >= perchDelay && _typingLiftTimer <= 0f && _overrideDuration <= 0f
                     && _state != CatState.SpinAndFall)
                 {
                     if (FindWindowPerchTarget(workArea, out _perchX, out _perchY, out _perchHwnd))
@@ -1012,8 +1207,10 @@ namespace CatCursorApp
                     }
                 }
 
-                // Natural short step-in around the cursor before sitting down (skip if perching or cursor is resting on cat!)
+                // Natural short step-in around the cursor before sitting down — ONLY if the cat is ALREADY right beside the cursor!
+                // (Never teleport across the screen when Aloof/Lazy/Curious chose to ignore the mouse!)
                 if (_perchPhase == 0 && !_isExhausted && !cursorOnCat && !_settlingCircle && !_didSettleCircle && !_isChasing
+                    && _moodIgnoreTimer <= 0f && distToMouse <= (stopChaseDist + 24f * _scale)
                     && _idleSeconds >= 1.5f && _overrideDuration <= 0f
                     && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.SpinAndFall)
                 {
@@ -1150,21 +1347,46 @@ namespace CatCursorApp
                             float maxSpeed, accel, dragRate;
                             if (_followMode == FollowMode.Snappy)
                             {
-                                maxSpeed = Math.Min(1850f, 340f + gDist * 7.2f);
-                                accel = 20.0f;
-                                dragRate = 16.0f;
+                                maxSpeed = Math.Min(1450f, 300f + gDist * 5.2f);
+                                accel = 16.0f;
+                                dragRate = 14.0f;
                             }
                             else if (_followMode == FollowMode.Chase)
                             {
-                                maxSpeed = Math.Min(920f, 165f + gDist * 3.0f);
-                                accel = 9.0f;
-                                dragRate = 10.0f;
+                                maxSpeed = Math.Min(360f, 125f + gDist * 0.85f);
+                                accel = 4.8f;
+                                dragRate = 8.0f;
+                            }
+                            else if (_personality == CatPersonality.Clingy)
+                            {
+                                maxSpeed = Math.Min(780f, 220f + gDist * 2.4f);
+                                accel = 11.5f;
+                                dragRate = 11.0f;
+                            }
+                            else if (_personality == CatPersonality.Chaotic)
+                            {
+                                maxSpeed = Math.Min(940f, 260f + gDist * 3.0f);
+                                accel = 13.5f;
+                                dragRate = 12.0f;
+                            }
+                            else if (_personality == CatPersonality.Aloof)
+                            {
+                                maxSpeed = Math.Min(390f, 130f + gDist * 0.90f);
+                                accel = 5.0f;
+                                dragRate = 8.5f;
+                            }
+                            else if (_personality == CatPersonality.Lazy)
+                            {
+                                maxSpeed = Math.Min(275f, 105f + gDist * 0.65f);
+                                accel = 3.8f;
+                                dragRate = 7.5f;
                             }
                             else
                             {
-                                maxSpeed = Math.Min(1550f, 250f + gDist * 5.4f);
-                                accel = 15.0f;
-                                dragRate = 13.0f;
+                                // Curious default: calm real-cat trot cap (no eye-straining high-speed white blur!)
+                                maxSpeed = Math.Min(490f, 155f + gDist * 1.15f);
+                                accel = 6.2f;
+                                dragRate = 9.0f;
                             }
 
                             // Subtle winded slowdown right before flopping down to rest
@@ -1186,9 +1408,16 @@ namespace CatCursorApp
                             }
                         }
                     }
+                    else if (_zoomiesActiveTimer > 0f)
+                    {
+                        _catVx = _zoomiesVx;
+                        _catVy = _zoomiesVy;
+                        _zoomiesVx *= (float)Math.Exp(-2.2 * dt);
+                        _zoomiesVy *= (float)Math.Exp(-2.2 * dt);
+                    }
                     else
                     {
-                        float brake = (float)Math.Exp(-14.5 * dt);
+                        float brake = (float)Math.Exp(-9.5 * dt);
                         _catVx *= brake;
                         _catVy *= brake;
                         if (_catVx * _catVx + _catVy * _catVy < 16f) { _catVx = 0f; _catVy = 0f; }
@@ -1260,15 +1489,18 @@ namespace CatCursorApp
             }
             else
             {
-                if (_catSpeedSmooth > 430f)
+                float drainMult = (_personality == CatPersonality.Lazy) ? 1.85f
+                                : (_personality == CatPersonality.Clingy) ? 0.55f
+                                : (_personality == CatPersonality.Chaotic) ? 0.65f : 1.0f;
+                if (_catSpeedSmooth > 295f)
                 {
-                    // Sprinting drains stamina (~7.5-9s of continuous sprinting)
-                    _stamina -= dt * 0.095f + catStep / 11000f;
+                    // Sustained trotting/sprinting drains stamina (~8-10s continuous run -> cozy panting rest)
+                    _stamina -= (dt * 0.105f + catStep / 14000f) * drainMult;
                 }
                 else if (_catSpeedSmooth > 65f)
                 {
-                    // Steady walking drains gently (~28-33s nonstop)
-                    _stamina -= dt * 0.030f;
+                    // Steady walking drains gently (Lazy loaf still gets winded!)
+                    _stamina -= dt * 0.030f * drainMult;
                 }
                 else if (_state == CatState.Sleep || _state == CatState.LieDown)
                 {
@@ -1369,7 +1601,7 @@ namespace CatCursorApp
                 {
                     _state = CatState.Tired;
                 }
-                else if (motionMetric > 430f)
+                else if (motionMetric > 295f)
                 {
                     _state = CatState.Run;
                 }
@@ -1386,11 +1618,11 @@ namespace CatCursorApp
                     }
                     else _state = CatState.Sit;
                 }
-                else if (_idleSeconds > 12.2f && !_perchEnabled)
+                else if (_idleSeconds > ((_personality == CatPersonality.Lazy) ? 6.8f : 12.2f) && (!_perchEnabled || _personality == CatPersonality.Lazy))
                 {
                     _state = CatState.Sleep;
                 }
-                else if (_idleSeconds > 10.4f && !_perchEnabled)
+                else if (_idleSeconds > ((_personality == CatPersonality.Lazy) ? 5.0f : 10.4f) && (!_perchEnabled || _personality == CatPersonality.Lazy))
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }

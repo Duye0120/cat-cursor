@@ -43,4 +43,13 @@ namespace CatCursorApp
         InstantLock = 2,
         Chase = 3
     }
+
+    public enum CatPersonality
+    {
+        Curious = 0,
+        Aloof = 1,
+        Clingy = 2,
+        Lazy = 3,
+        Chaotic = 4
+    }
 }

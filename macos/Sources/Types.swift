@@ -38,3 +38,11 @@ enum FollowMode: String {
     case instantLock = "InstantLock"
     case chase = "Chase"
 }
+
+enum CatPersonality: String, CaseIterable {
+    case curious = "Curious"
+    case aloof = "Aloof"
+    case clingy = "Clingy"
+    case lazy = "Lazy"
+    case chaotic = "Chaotic"
+}
