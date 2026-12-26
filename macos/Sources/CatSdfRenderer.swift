@@ -269,11 +269,12 @@ final class CatSdfRenderer {
     }
 
     private static func calcNormal(_ sc: SdfScene, _ p: Vec3) -> Vec3 {
-        let e: Float = 0.55
-        let nx = mapSdf(sc, Vec3(p.x + e, p.y, p.z)).0 - mapSdf(sc, Vec3(p.x - e, p.y, p.z)).0
-        let ny = mapSdf(sc, Vec3(p.x, p.y + e, p.z)).0 - mapSdf(sc, Vec3(p.x, p.y - e, p.z)).0
-        let nz = mapSdf(sc, Vec3(p.x, p.y, p.z + e)).0 - mapSdf(sc, Vec3(p.x, p.y, p.z - e)).0
-        return Vec3(nx, ny, nz).normalized()
+        let e: Float = 0.50
+        let d1 = mapSdf(sc, Vec3(p.x + e, p.y - e, p.z - e)).0
+        let d2 = mapSdf(sc, Vec3(p.x - e, p.y - e, p.z + e)).0
+        let d3 = mapSdf(sc, Vec3(p.x - e, p.y + e, p.z - e)).0
+        let d4 = mapSdf(sc, Vec3(p.x + e, p.y + e, p.z + e)).0
+        return Vec3(d1 - d2 - d3 + d4, -d1 - d2 + d3 + d4, -d1 + d2 - d3 + d4).normalized()
     }
 
     private static func shadeSurface(_ sc: SdfScene, _ p: Vec3, _ n: Vec3, _ viewDir: Vec3, _ matId: Int) -> (Float, Float, Float) {
@@ -383,9 +384,8 @@ final class CatSdfRenderer {
         let ndv = clamp(Vec3.dot(n, viewDir), 0, 1)
         let fresnel = powf(1 - ndv, 2.6)
 
-        let ao1 = clamp(mapSdf(sc, p + n * 3.0).0 / 3.0, 0.25, 1)
-        let ao2 = clamp(mapSdf(sc, p + n * 7.5).0 / 7.5, 0.35, 1)
-        let ao = 0.45 + 0.55 * (ao1 * 0.65 + ao2 * 0.35)
+        let ao1 = clamp(mapSdf(sc, p + n * 4.2).0 / 4.2, 0.28, 1)
+        let ao = 0.48 + 0.52 * ao1
 
         let shade = (0.72 + ndl * diffBoost + hemi * 0.14) * ao
         var r = cr * shade + rimR * fresnel * rimStrength
@@ -530,93 +530,141 @@ final class CatSdfRenderer {
 
         let outlineWorld: Float = 5.35
         let aaWorld = max(0.65, 0.92 * invS)
+        let outlineLimit = outlineWorld + aaWorld + 1.8
         let shCx = (sc.pelvis.x + sc.chest.x) * 0.5 + 3.5
         let shCz = (sc.pelvis.z + sc.chest.z) * 0.5 - 2.0
         let shScale = max(0.35, pose.shadowScale)
         let shAlpha = CatSdfRenderer.clamp(pose.shadowAlpha, 0, 1)
+        let invShRx: Float = 1.0 / (27.0 * shScale)
+        let invShRz: Float = 1.0 / (23.0 * shScale)
 
         memset(pixels, 0, w * h * 4)
 
         let pixPtr = pixels
-        let rowCount = max(0, maxY - minY + 1)
-        DispatchQueue.concurrentPerform(iterations: rowCount) { dy in
-            let py = minY + dy
-            let row = pixPtr.advanced(by: py * w * 4)
-            let syW = (groundCy - Float(py)) * invS
-            let baseY = syW * CatSdfRenderer.cosElev
-            let baseZ = -syW * CatSdfRenderer.sinElev
-            let roY = baseY + viewDir.y * 95
-            let roZ = baseZ + viewDir.z * 95
+        let tile = 4
+        let tileHalfDiagWorld = 3.0 * invS
+        let tileSkipThreshold = outlineLimit + tileHalfDiagWorld + 1.5
+        let tileRows = max(0, (maxY - minY + tile) / tile)
 
-            for px in minX...maxX {
-                let roX = (Float(px) - cx) * invS
-                let ocX = sc.boundCenter.x - roX
-                let ocY = sc.boundCenter.y - roY
-                let ocZ = sc.boundCenter.z - roZ
+        DispatchQueue.concurrentPerform(iterations: tileRows) { tr in
+            let ty0 = minY + tr * tile
+            let ty1 = min(maxY, ty0 + tile - 1)
+            let midPy = Float(ty0 + ty1) * 0.5
+            let midSyW = (groundCy - midPy) * invS
+            let midRoY = midSyW * CatSdfRenderer.cosElev + viewDir.y * 95
+            let midRoZ = -midSyW * CatSdfRenderer.sinElev + viewDir.z * 95
+
+            var tx0 = minX
+            while tx0 <= maxX {
+                let tx1 = min(maxX, tx0 + tile - 1)
+                let midPx = Float(tx0 + tx1) * 0.5
+                let midRoX = (midPx - cx) * invS
+
+                var catPossible = false
+                let ocX = sc.boundCenter.x - midRoX
+                let ocY = sc.boundCenter.y - midRoY
+                let ocZ = sc.boundCenter.z - midRoZ
                 let proj = ocX * rayDir.x + ocY * rayDir.y + ocZ * rayDir.z
                 let perp2 = (ocX * ocX + ocY * ocY + ocZ * ocZ) - proj * proj
-                let br = sc.boundRadius + outlineWorld + 2
-
-                var hit = false
-                var minDist: Float = 1e6
-                var hitPos = Vec3(0, 0, 0)
-                var hitMat = 0
+                let br = sc.boundRadius + outlineWorld + tileHalfDiagWorld + 2
+                var tileEntryT: Float = 0
+                var tileMaxT: Float = 0
 
                 if perp2 <= br * br {
                     let halfChord = sqrtf(max(0, br * br - perp2))
-                    var t = max(0, proj - halfChord)
-                    let tMax = proj + halfChord
-                    for _ in 0..<28 {
-                        let pos = Vec3(roX, roY + rayDir.y * t, roZ + rayDir.z * t)
-                        let (d, m) = CatSdfRenderer.mapSdf(sc, pos)
-                        if d < minDist { minDist = d }
-                        if d < 0.24 {
-                            hit = true; hitPos = pos; hitMat = m; break
+                    tileEntryT = max(0, proj - halfChord)
+                    tileMaxT = proj + halfChord
+                    var ct = tileEntryT
+                    var cMin: Float = 1e6
+                    for _ in 0..<14 {
+                        let cpos = Vec3(midRoX, midRoY + rayDir.y * ct, midRoZ + rayDir.z * ct)
+                        let cd = CatSdfRenderer.mapSdf(sc, cpos).0
+                        if cd < cMin { cMin = cd }
+                        if cd < tileSkipThreshold { catPossible = true; break }
+                        ct += cd
+                        if ct > tileMaxT { break }
+                    }
+                    if cMin < tileSkipThreshold { catPossible = true }
+                }
+
+                var shadowPossible = false
+                if shAlpha > 0.02 {
+                    let tg = midRoY / CatSdfRenderer.sinElev
+                    let gz = midRoZ + rayDir.z * tg
+                    let dxS = (midRoX - shCx) * invShRx
+                    let dzS = (gz - shCz) * invShRz
+                    if dxS * dxS + dzS * dzS < 2.35 { shadowPossible = true }
+                }
+
+                if catPossible || shadowPossible {
+                    for py in ty0...ty1 {
+                        let row = pixPtr.advanced(by: py * w * 4)
+                        let syW = (groundCy - Float(py)) * invS
+                        let roY = syW * CatSdfRenderer.cosElev + viewDir.y * 95
+                        let roZ = -syW * CatSdfRenderer.sinElev + viewDir.z * 95
+                        let tg = roY / CatSdfRenderer.sinElev
+                        let gz = roZ + rayDir.z * tg
+                        let dzS = (gz - shCz) * invShRz
+                        let dzS2 = dzS * dzS
+
+                        for px in tx0...tx1 {
+                            let roX = (Float(px) - cx) * invS
+                            var hit = false
+                            var minDist: Float = 1e6
+                            var hitPos = Vec3(0, 0, 0)
+                            var hitMat = 0
+
+                            if catPossible {
+                                var t = tileEntryT
+                                for _ in 0..<20 {
+                                    let pos = Vec3(roX, roY + rayDir.y * t, roZ + rayDir.z * t)
+                                    let (d, m) = CatSdfRenderer.mapSdf(sc, pos)
+                                    if d < minDist { minDist = d }
+                                    if d < 0.28 {
+                                        hit = true; hitPos = pos; hitMat = m; break
+                                    }
+                                    t += d * 0.95
+                                    if t > tileMaxT { break }
+                                }
+                            }
+
+                            var shadowA: Float = 0
+                            if shadowPossible && !hit {
+                                let dxS = (roX - shCx) * invShRx
+                                let d2 = dxS * dxS + dzS2
+                                if d2 < 1.85 { shadowA = expf(-d2 * 2.15) * 0.24 * shAlpha }
+                            }
+
+                            var outR: Float = 0, outG: Float = 0, outB: Float = 0, outA: Float = shadowA
+                            if hit {
+                                let n = CatSdfRenderer.calcNormal(sc, hitPos)
+                                let (fr, fg, fb) = CatSdfRenderer.shadeSurface(sc, hitPos, n, viewDir, hitMat)
+                                outR = fr; outG = fg; outB = fb; outA = 1
+                            } else if minDist < outlineLimit {
+                                let borderAlpha = CatSdfRenderer.smoothStep(outlineWorld + aaWorld, outlineWorld - aaWorld, minDist)
+                                let haloAlpha = CatSdfRenderer.smoothStep(outlineLimit, outlineWorld, minDist) * 0.14
+                                let bgShadowA = max(shadowA, haloAlpha)
+                                let totalA = borderAlpha + bgShadowA * (1 - borderAlpha)
+                                if totalA > 1e-4 {
+                                    outR = (0.975 * borderAlpha) / totalA
+                                    outG = (0.975 * borderAlpha) / totalA
+                                    outB = (0.965 * borderAlpha) / totalA
+                                    outA = totalA
+                                }
+                            }
+
+                            if outA > 0.004 {
+                                let idx = px * 4
+                                let aByte = UInt8(CatSdfRenderer.clamp(outA * 255 + 0.5, 0, 255))
+                                row[idx + 0] = UInt8(CatSdfRenderer.clamp(outR * outA * 255 + 0.5, 0, Float(aByte)))
+                                row[idx + 1] = UInt8(CatSdfRenderer.clamp(outG * outA * 255 + 0.5, 0, Float(aByte)))
+                                row[idx + 2] = UInt8(CatSdfRenderer.clamp(outB * outA * 255 + 0.5, 0, Float(aByte)))
+                                row[idx + 3] = aByte
+                            }
                         }
-                        t += d * 0.90
-                        if t > tMax { break }
                     }
                 }
-
-                var shadowA: Float = 0
-                if shAlpha > 0.02 && (!hit || minDist > 0) {
-                    let tg = roY / CatSdfRenderer.sinElev
-                    let gz = roZ + rayDir.z * tg
-                    let dxS = (roX - shCx) / (27 * shScale)
-                    let dzS = (gz - shCz) / (23 * shScale)
-                    let d2 = dxS * dxS + dzS * dzS
-                    if d2 < 1.85 {
-                        shadowA = expf(-d2 * 2.15) * 0.24 * shAlpha
-                    }
-                }
-
-                var outR: Float = 0, outG: Float = 0, outB: Float = 0, outA: Float = shadowA
-
-                if hit {
-                    let n = CatSdfRenderer.calcNormal(sc, hitPos)
-                    let (fr, fg, fb) = CatSdfRenderer.shadeSurface(sc, hitPos, n, viewDir, hitMat)
-                    outR = fr; outG = fg; outB = fb; outA = 1
-                } else if minDist < outlineWorld + aaWorld + 1.8 {
-                    let borderAlpha = CatSdfRenderer.smoothStep(outlineWorld + aaWorld, outlineWorld - aaWorld, minDist)
-                    let haloAlpha = CatSdfRenderer.smoothStep(outlineWorld + aaWorld + 1.8, outlineWorld, minDist) * 0.14
-                    let bgShadowA = max(shadowA, haloAlpha)
-                    let totalA = borderAlpha + bgShadowA * (1 - borderAlpha)
-                    if totalA > 1e-4 {
-                        outR = (0.975 * borderAlpha) / totalA
-                        outG = (0.975 * borderAlpha) / totalA
-                        outB = (0.965 * borderAlpha) / totalA
-                        outA = totalA
-                    }
-                }
-
-                if outA > 0.004 {
-                    let idx = px * 4
-                    let aByte = UInt8(CatSdfRenderer.clamp(outA * 255 + 0.5, 0, 255))
-                    row[idx + 0] = UInt8(CatSdfRenderer.clamp(outR * outA * 255 + 0.5, 0, Float(aByte)))
-                    row[idx + 1] = UInt8(CatSdfRenderer.clamp(outG * outA * 255 + 0.5, 0, Float(aByte)))
-                    row[idx + 2] = UInt8(CatSdfRenderer.clamp(outB * outA * 255 + 0.5, 0, Float(aByte)))
-                    row[idx + 3] = aByte
-                }
+                tx0 += tile
             }
         }
 

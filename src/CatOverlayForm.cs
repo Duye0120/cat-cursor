@@ -44,6 +44,13 @@ namespace CatCursorApp
         private float _catVx = 0f, _catVy = 0f;
         private float _approachDirX = 0.56f, _approachDirY = 0.83f; // persistent unit vector from cursor -> cat (prevents 0-dist flip jitter)
         private bool _isChasing = false;
+        // Cozy "circle around the mouse cursor before sitting down facing user" choreography
+        private bool _settlingCircle = false;
+        private bool _didSettleCircle = false;
+        private float _settleTime = 0f;
+        private float _settleStartAng = 0f;
+        private float _settleSweepAng = 0f;
+        private float _settleRadius = 52f;
         private float _lungeAmount = 0f;
         private float _lungeDirX = 0f, _lungeDirY = 0f;
         private float _lookTargetX = 0f, _lookTargetY = 0f;
@@ -107,6 +114,7 @@ namespace CatCursorApp
         private IntPtr _screenDc = IntPtr.Zero;
         private IntPtr _memDc = IntPtr.Zero;
         private IntPtr _hDib = IntPtr.Zero;
+        private IntPtr _dibBitsPtr = IntPtr.Zero;
         private IntPtr _hOldObj = IntPtr.Zero;
         private Bitmap _frameBmp;
         private Graphics _frameGraphics;
@@ -139,11 +147,10 @@ namespace CatCursorApp
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = 0; // BI_RGB
 
-            IntPtr bitsPtr;
-            _hDib = Native.CreateDIBSection(_memDc, ref bmi, 0, out bitsPtr, IntPtr.Zero, 0);
+            _hDib = Native.CreateDIBSection(_memDc, ref bmi, 0, out _dibBitsPtr, IntPtr.Zero, 0);
             _hOldObj = Native.SelectObject(_memDc, _hDib);
 
-            _frameBmp = new Bitmap(CanvasPx, CanvasPx, CanvasPx * 4, PixelFormat.Format32bppPArgb, bitsPtr);
+            _frameBmp = new Bitmap(CanvasPx, CanvasPx, CanvasPx * 4, PixelFormat.Format32bppPArgb, _dibBitsPtr);
             _frameGraphics = Graphics.FromImage(_frameBmp);
         }
 
@@ -445,6 +452,8 @@ namespace CatCursorApp
                     TriggerState(CatState.WakeUp, 0.55f);
                 }
                 _idleSeconds = 0f;
+                _settlingCircle = false;
+                _didSettleCircle = false;
                 // Moving the mouse immediately ends typing IME lift
                 if (moveDelta > 4.0f)
                 {
@@ -676,89 +685,150 @@ namespace CatCursorApp
                 if (distToMouse > startChaseDist) _isChasing = true;
                 else if (distToMouse <= stopChaseDist) _isChasing = false;
 
-                // Can still chase unless fast asleep & mouse hasn't pulled far away
-                bool canMove = (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
-
-                if (canMove && (_isChasing || distToMouse < pokeBackDist))
+                // Trigger cozy "circle around the mouse cursor once before sitting down" after 1.6s of calm!
+                if (!_settlingCircle && !_didSettleCircle && !_isChasing
+                    && _idleSeconds >= 1.6f && _overrideDuration <= 0f
+                    && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.SpinAndFall)
                 {
-                    // Target point on the play ring right beside the cursor (along cat's natural side!)
-                    float goalX = Clamp(_targetX + _approachDirX * playRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
-                    float goalY = Clamp(_targetY + _approachDirY * playRadius, workArea.Top + catTop, workArea.Bottom - catBottom);
-                    float gx = goalX - _catX;
-                    float gy = goalY - _catY;
-                    float gDist = (float)Math.Sqrt(gx * gx + gy * gy);
-
-                    if (gDist > 1.2f)
+                    _settlingCircle = true;
+                    _settleTime = 0f;
+                    _settleRadius = Math.Max(42f * _scale, Math.Min(64f * _scale, distToMouse));
+                    _settleStartAng = (float)Math.Atan2(_catY - _targetY, _catX - _targetX);
+                    // Pick a cozy resting seat beside cursor (prefer bottom-right, flip cleanly near edges)
+                    float endAng = 0.92f; // ~+53 deg (bottom-right)
+                    if (_targetX + _settleRadius + catHalfW > workArea.Right) endAng = 2.22f; // bottom-left
+                    if (_targetY + _settleRadius + catBottom > workArea.Bottom) endAng = -endAng; // above taskbar
+                    float delta = (float)Math.Atan2(Math.Sin(endAng - _settleStartAng), Math.Cos(endAng - _settleStartAng));
+                    // Take the natural shortest arc to the cozy seat beside the cursor;
+                    // if already nearly there, do only a tiny cute ~75-deg step-in instead of a huge full circle!
+                    if (Math.Abs(delta) < 0.75f)
                     {
-                        float maxSpeed, accel, dragRate;
-                        if (_followMode == FollowMode.Snappy)
-                        {
-                            maxSpeed = Math.Min(1850f, 340f + gDist * 7.2f);
-                            accel = 20.0f;
-                            dragRate = 16.0f;
-                        }
-                        else if (_followMode == FollowMode.Chase)
-                        {
-                            // Lazy cozy stroll
-                            maxSpeed = Math.Min(920f, 165f + gDist * 3.0f);
-                            accel = 9.0f;
-                            dragRate = 10.0f;
-                        }
-                        else
-                        {
-                            // Default: YarnChase — lively, bouncy, responsive kitten stalking & sprinting!
-                            maxSpeed = Math.Min(1550f, 250f + gDist * 5.4f);
-                            accel = 15.0f;
-                            dragRate = 13.0f;
-                        }
+                        _settleSweepAng = (delta >= 0f ? 1f : -1f) * 1.15f;
+                    }
+                    else
+                    {
+                        _settleSweepAng = delta;
+                    }
+                    _catVx = 0f; _catVy = 0f;
+                }
 
-                        float desiredVx = (gx / gDist) * maxSpeed;
-                        float desiredVy = (gy / gDist) * maxSpeed;
-                        float vBlend = 1f - (float)Math.Exp(-accel * dt);
-                        _catVx += (desiredVx - _catVx) * vBlend;
-                        _catVy += (desiredVy - _catVy) * vBlend;
-                        if (gDist < 12f)
-                        {
-                            float damp = (float)Math.Exp(-dragRate * dt);
-                            _catVx *= damp;
-                            _catVy *= damp;
-                        }
+                if (_settlingCircle)
+                {
+                    // Brisk natural duration proportional to arc length (0.55s..1.05s)
+                    float settleDuration = Clamp(0.45f + Math.Abs(_settleSweepAng) * 0.22f, 0.55f, 1.05f);
+                    _settleTime += dt;
+                    float u = Clamp(_settleTime / settleDuration, 0f, 1f);
+                    float ease = u * u * (3f - 2f * u);
+                    float ang = _settleStartAng + _settleSweepAng * ease;
+                    float orbitX = Clamp(_targetX + (float)Math.Cos(ang) * _settleRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    float orbitY = Clamp(_targetY + (float)Math.Sin(ang) * _settleRadius, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    _catVx = (orbitX - _catX) / dt;
+                    _catVy = (orbitY - _catY) / dt;
+                    _catX = orbitX;
+                    _catY = orbitY;
+
+                    // Follow tangent while circling, then smoothly curve to front-facing (0 deg) in final 28% before sitting!
+                    float tangYaw = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                    if (u > 0.72f)
+                    {
+                        float k = (u - 0.72f) / 0.28f;
+                        k = k * k * (3f - 2f * k);
+                        float diff0 = ((0f - tangYaw + 540f) % 360f) - 180f;
+                        _targetYawDeg = tangYaw + diff0 * k;
+                    }
+                    else
+                    {
+                        _targetYawDeg = tangYaw;
+                    }
+                    if (Math.Abs(_catVx) > 20f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+
+                    if (u >= 1f)
+                    {
+                        _settlingCircle = false;
+                        _didSettleCircle = true;
+                        _catVx = 0f; _catVy = 0f;
+                        _targetYawDeg = 0f;
                     }
                 }
                 else
                 {
-                    // Playful braking skid to a smooth stop right beside the yarn ball!
-                    float brake = (float)Math.Exp(-14.5 * dt);
-                    _catVx *= brake;
-                    _catVy *= brake;
-                    if (_catVx * _catVx + _catVy * _catVy < 16f) { _catVx = 0f; _catVy = 0f; }
-                }
+                    // Can still chase unless fast asleep & mouse hasn't pulled far away
+                    bool canMove = (_state != CatState.SpinAndFall) && !((_state == CatState.Sleep || _state == CatState.LieDown) && distToMouse < startChaseDist * 1.4f);
 
-                _catX = Clamp(_catX + _catVx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
-                _catY = Clamp(_catY + _catVy * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    if (canMove && (_isChasing || distToMouse < pokeBackDist))
+                    {
+                        float goalX = Clamp(_targetX + _approachDirX * playRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        float goalY = Clamp(_targetY + _approachDirY * playRadius, workArea.Top + catTop, workArea.Bottom - catBottom);
+                        float gx = goalX - _catX;
+                        float gy = goalY - _catY;
+                        float gDist = (float)Math.Sqrt(gx * gx + gy * gy);
 
-                // Compute kitten heading: face movement while running/walking; face the cursor ("yarn ball") when crouched/stopped!
-                float toMouseX = _targetX - _catX;
-                float toMouseY = _targetY - _catY;
-                float catSpeed = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
-                if (catSpeed > 55f)
-                {
-                    _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
-                    if (Math.Abs(_catVx) > 25f) _facingX = (_catVx >= 0f) ? 1f : -1f;
-                }
-                else if (_idleSeconds >= 2.2f && _overrideDuration <= 0f)
-                {
-                    // Calm & idle: smoothly turn front-facing to look right at the user!
-                    _targetYawDeg = 0f;
-                }
-                else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
-                {
-                    // Recently stopped / cursor wiggling nearby: stare intently at the yarn ball cursor!
-                    float cursorYaw = (float)(Math.Atan2(toMouseX, toMouseY) * 180.0 / Math.PI);
-                    if (cursorYaw > 125f) cursorYaw = 125f;
-                    if (cursorYaw < -125f) cursorYaw = -125f;
-                    _targetYawDeg = cursorYaw;
-                    if (Math.Abs(toMouseX) > 10f) _facingX = (toMouseX >= 0f) ? 1f : -1f;
+                        if (gDist > 1.2f)
+                        {
+                            float maxSpeed, accel, dragRate;
+                            if (_followMode == FollowMode.Snappy)
+                            {
+                                maxSpeed = Math.Min(1850f, 340f + gDist * 7.2f);
+                                accel = 20.0f;
+                                dragRate = 16.0f;
+                            }
+                            else if (_followMode == FollowMode.Chase)
+                            {
+                                maxSpeed = Math.Min(920f, 165f + gDist * 3.0f);
+                                accel = 9.0f;
+                                dragRate = 10.0f;
+                            }
+                            else
+                            {
+                                maxSpeed = Math.Min(1550f, 250f + gDist * 5.4f);
+                                accel = 15.0f;
+                                dragRate = 13.0f;
+                            }
+
+                            float desiredVx = (gx / gDist) * maxSpeed;
+                            float desiredVy = (gy / gDist) * maxSpeed;
+                            float vBlend = 1f - (float)Math.Exp(-accel * dt);
+                            _catVx += (desiredVx - _catVx) * vBlend;
+                            _catVy += (desiredVy - _catVy) * vBlend;
+                            if (gDist < 12f)
+                            {
+                                float damp = (float)Math.Exp(-dragRate * dt);
+                                _catVx *= damp;
+                                _catVy *= damp;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        float brake = (float)Math.Exp(-14.5 * dt);
+                        _catVx *= brake;
+                        _catVy *= brake;
+                        if (_catVx * _catVx + _catVy * _catVy < 16f) { _catVx = 0f; _catVy = 0f; }
+                    }
+
+                    _catX = Clamp(_catX + _catVx * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    _catY = Clamp(_catY + _catVy * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+
+                    float toMouseX = _targetX - _catX;
+                    float toMouseY = _targetY - _catY;
+                    float catSpeed = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
+                    if (catSpeed > 55f)
+                    {
+                        _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                        if (Math.Abs(_catVx) > 25f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+                    }
+                    else if (_didSettleCircle && _overrideDuration <= 0f)
+                    {
+                        _targetYawDeg = 0f;
+                    }
+                    else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
+                    {
+                        float cursorYaw = (float)(Math.Atan2(toMouseX, toMouseY) * 180.0 / Math.PI);
+                        if (cursorYaw > 125f) cursorYaw = 125f;
+                        if (cursorYaw < -125f) cursorYaw = -125f;
+                        _targetYawDeg = cursorYaw;
+                        if (Math.Abs(toMouseX) > 10f) _facingX = (toMouseX >= 0f) ? 1f : -1f;
+                    }
                 }
             }
 
@@ -778,9 +848,9 @@ namespace CatCursorApp
             if (_yawDeg > 180f) _yawDeg -= 360f;
             if (_yawDeg < -180f) _yawDeg += 360f;
 
-            // Head & Eye tracking: track cursor when active, look straight at the user when calm & idle!
+            // Head & Eye tracking: track cursor when active/circling, look straight at the user once settled!
             float desiredLookX = 0f, desiredLookY = 0f;
-            if (_idleSeconds < 2.2f || _overrideDuration > 0f)
+            if (!_didSettleCircle || _overrideDuration > 0f)
             {
                 float lookVecX = _targetX - _catX;
                 float lookVecY = _targetY - _catY;
@@ -829,19 +899,19 @@ namespace CatCursorApp
                 {
                     _state = CatState.Run;
                 }
-                else if (motionMetric > 28f)
+                else if (_settlingCircle || motionMetric > 28f)
                 {
                     _state = CatState.Walk;
                 }
-                else if (_idleSeconds > 12.0f)
+                else if (_idleSeconds > 12.2f)
                 {
                     _state = CatState.Sleep;
                 }
-                else if (_idleSeconds > 10.2f)
+                else if (_idleSeconds > 10.4f)
                 {
                     if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
                 }
-                else if (_idleSeconds > 2.8f)
+                else if (_didSettleCircle || _idleSeconds > 3.3f)
                 {
                     _state = CatState.Sit;
                 }
@@ -870,13 +940,14 @@ namespace CatCursorApp
             int winY = (int)Math.Round(_catY + _lungeDirY * _lungeAmount - CanvasPx * 0.58f);
             bool moved = (winX != _lastWinX || winY != _lastWinY);
             bool calmState = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || _state == CatState.LieDown)
+                             && !_settlingCircle
                              && _meowBubbleTimer <= 0f
                              && _overrideDuration <= 0f
                              && _typingLiftTimer <= 0f
                              && !moved
-                             && _idleSeconds > 0.8f;
+                             && _idleSeconds > 3.6f;
 
-            int targetInterval = calmState ? 20 : 12;
+            int targetInterval = calmState ? 20 : 8;
             if (_tickTimer.Interval != targetInterval) _tickTimer.Interval = targetInterval;
 
             // Only lift Z-order during active mouse dragging so we NEVER fight with IME candidate windows while typing
@@ -920,8 +991,9 @@ namespace CatCursorApp
             }
             else
             {
-                CatSdfRenderer.RenderToBitmap(
-                    _frameBmp,
+                CatSdfRenderer.RenderToBuffer(
+                    _dibBitsPtr,
+                    CanvasPx, CanvasPx, CanvasPx * 4,
                     _frameGraphics,
                     CanvasPx * 0.5f, CanvasPx * 0.58f,
                     _scale,

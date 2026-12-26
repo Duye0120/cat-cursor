@@ -57,6 +57,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var approachDirX: CGFloat = 0.56
     private var approachDirY: CGFloat = -0.83
     private var isChasing: Bool = false
+    private var settlingCircle: Bool = false
+    private var didSettleCircle: Bool = false
+    private var settleTime: CGFloat = 0
+    private var settleStartAng: CGFloat = 0
+    private var settleSweepAng: CGFloat = 0
+    private var settleRadius: CGFloat = 52
     private var lungeAmount: CGFloat = 0
     private var lungeDirX: CGFloat = 0
     private var lungeDirY: CGFloat = 0
@@ -374,6 +380,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 triggerState(.wakeUp, duration: 0.55)
             }
             idleSeconds = 0
+            settlingCircle = false
+            didSettleCircle = false
             if moveDelta > 4.0 {
                 typingLiftTimer = 0
                 if state == .typing { overrideDuration = 0 }
@@ -490,55 +498,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if distToMouse > startChaseDist { isChasing = true }
             else if distToMouse <= stopChaseDist { isChasing = false }
 
-            let canMove = (state != .spinAndFall) && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
-
-            if canMove && (isChasing || distToMouse < pokeBackDist) {
-                let goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + approachDirX * playRadius))
-                let goalY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + approachDirY * playRadius))
-                let gx = goalX - catX
-                let gy = goalY - catY
-                let gDist = hypot(gx, gy)
-
-                if gDist > 1.2 {
-                    let maxSpeed: CGFloat, accel: CGFloat, dragRate: CGFloat
-                    if followMode == .snappy {
-                        maxSpeed = min(1850, 340 + gDist * 7.2); accel = 20; dragRate = 16
-                    } else if followMode == .chase {
-                        maxSpeed = min(920, 165 + gDist * 3.0); accel = 9; dragRate = 10
-                    } else {
-                        maxSpeed = min(1550, 250 + gDist * 5.4); accel = 15; dragRate = 13
-                    }
-                    let vBlend = 1 - exp(-accel * dt)
-                    catVx += ((gx / gDist) * maxSpeed - catVx) * vBlend
-                    catVy += ((gy / gDist) * maxSpeed - catVy) * vBlend
-                    if gDist < 12 {
-                        let damp = exp(-dragRate * dt)
-                        catVx *= damp; catVy *= damp
-                    }
-                }
-            } else {
-                let brake = exp(-14.5 * dt)
-                catVx *= brake; catVy *= brake
-                if catVx * catVx + catVy * catVy < 16 { catVx = 0; catVy = 0 }
+            // Trigger natural short-arc settle stroll into front-facing Sit after 1.6s of calm
+            if !settlingCircle && !didSettleCircle && !isChasing
+                && idleSeconds >= 1.6 && overrideDuration <= 0
+                && state != .sleep && state != .lieDown && state != .spinAndFall {
+                settlingCircle = true
+                settleTime = 0
+                settleRadius = max(42 * scale, min(64 * scale, distToMouse))
+                settleStartAng = atan2(catY - targetY, catX - targetX)
+                var endAng: CGFloat = -0.92 // bottom-right in Cocoa y-up
+                if targetX + settleRadius + catHalfW > work.maxX { endAng = -2.22 }
+                if targetY - settleRadius - catBottom < work.minY { endAng = -endAng }
+                let delta = atan2(sin(endAng - settleStartAng), cos(endAng - settleStartAng))
+                settleSweepAng = (abs(delta) < 0.75) ? ((delta >= 0 ? 1 : -1) * 1.15) : delta
+                catVx = 0; catVy = 0
             }
 
-            catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-            catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
+            if settlingCircle {
+                let settleDuration = max(0.55, min(1.05, 0.45 + abs(settleSweepAng) * 0.22))
+                settleTime += dt
+                let u = max(0, min(1, settleTime / settleDuration))
+                let ease = u * u * (3 - 2 * u)
+                let ang = settleStartAng + settleSweepAng * ease
+                let orbitX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + cos(ang) * settleRadius))
+                let orbitY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + sin(ang) * settleRadius))
+                catVx = (orbitX - catX) / dt
+                catVy = (orbitY - catY) / dt
+                catX = orbitX
+                catY = orbitY
 
-            let toMouseX = targetX - catX
-            let toMouseY = targetY - catY
-            let catSpeed = hypot(catVx, catVy)
-            if catSpeed > 55 {
-                targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
-            } else if idleSeconds >= 2.2 && overrideDuration <= 0 {
-                // Calm & idle: smoothly turn front-facing to look right at the user!
-                targetYawDeg = 0
-            } else if distToMouse > 12 && state != .sleep && state != .lieDown {
-                var cursorYaw = atan2(toMouseX, -toMouseY) * 180 / .pi
-                cursorYaw = max(-125, min(125, cursorYaw))
-                targetYawDeg = cursorYaw
-                if abs(toMouseX) > 10 { facingX = (toMouseX >= 0) ? 1 : -1 }
+                let tangYaw = atan2(catVx, -catVy) * 180 / .pi
+                if u > 0.72 {
+                    var k = (u - 0.72) / 0.28
+                    k = k * k * (3 - 2 * k)
+                    let diff0 = (0 - tangYaw + 540).truncatingRemainder(dividingBy: 360) - 180
+                    targetYawDeg = tangYaw + diff0 * k
+                } else {
+                    targetYawDeg = tangYaw
+                }
+                if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
+
+                if u >= 1 {
+                    settlingCircle = false
+                    didSettleCircle = true
+                    catVx = 0; catVy = 0
+                    targetYawDeg = 0
+                }
+            } else {
+                let canMove = (state != .spinAndFall) && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
+
+                if canMove && (isChasing || distToMouse < pokeBackDist) {
+                    let goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + approachDirX * playRadius))
+                    let goalY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + approachDirY * playRadius))
+                    let gx = goalX - catX
+                    let gy = goalY - catY
+                    let gDist = hypot(gx, gy)
+
+                    if gDist > 1.2 {
+                        let maxSpeed: CGFloat, accel: CGFloat, dragRate: CGFloat
+                        if followMode == .snappy {
+                            maxSpeed = min(1850, 340 + gDist * 7.2); accel = 20; dragRate = 16
+                        } else if followMode == .chase {
+                            maxSpeed = min(920, 165 + gDist * 3.0); accel = 9; dragRate = 10
+                        } else {
+                            maxSpeed = min(1550, 250 + gDist * 5.4); accel = 15; dragRate = 13
+                        }
+                        let vBlend = 1 - exp(-accel * dt)
+                        catVx += ((gx / gDist) * maxSpeed - catVx) * vBlend
+                        catVy += ((gy / gDist) * maxSpeed - catVy) * vBlend
+                        if gDist < 12 {
+                            let damp = exp(-dragRate * dt)
+                            catVx *= damp; catVy *= damp
+                        }
+                    }
+                } else {
+                    let brake = exp(-14.5 * dt)
+                    catVx *= brake; catVy *= brake
+                    if catVx * catVx + catVy * catVy < 16 { catVx = 0; catVy = 0 }
+                }
+
+                catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
+                catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
+
+                let toMouseX = targetX - catX
+                let toMouseY = targetY - catY
+                let catSpeed = hypot(catVx, catVy)
+                if catSpeed > 55 {
+                    targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
+                    if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
+                } else if didSettleCircle && overrideDuration <= 0 {
+                    targetYawDeg = 0
+                } else if distToMouse > 12 && state != .sleep && state != .lieDown {
+                    var cursorYaw = atan2(toMouseX, -toMouseY) * 180 / .pi
+                    cursorYaw = max(-125, min(125, cursorYaw))
+                    targetYawDeg = cursorYaw
+                    if abs(toMouseX) > 10 { facingX = (toMouseX >= 0) ? 1 : -1 }
+                }
             }
         }
 
@@ -553,9 +608,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if yawDeg > 180 { yawDeg -= 360 }
         if yawDeg < -180 { yawDeg += 360 }
 
-        // Head & Eye tracking: track cursor when active, look straight at the user when calm & idle!
         var desiredLookX: Float = 0, desiredLookY: Float = 0
-        if idleSeconds < 2.2 || overrideDuration > 0 {
+        if !didSettleCircle || overrideDuration > 0 {
             let lookVecX = Float(targetX - catX)
             let lookVecY = Float(-(targetY - catY))
             let lookD = hypotf(lookVecX, lookVecY) + 1e-4
@@ -582,13 +636,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state = .drag
             } else if motion > 430 {
                 state = .run
-            } else if motion > 28 {
+            } else if settlingCircle || motion > 28 {
                 state = .walk
-            } else if idleSeconds > 12.0 {
+            } else if idleSeconds > 12.2 {
                 state = .sleep
-            } else if idleSeconds > 10.2 {
+            } else if idleSeconds > 10.4 {
                 if state != .lieDown { state = .lieDown; stateTime = 0 }
-            } else if idleSeconds > 2.8 {
+            } else if didSettleCircle || idleSeconds > 3.3 {
                 state = .sit
             } else {
                 state = .idle
