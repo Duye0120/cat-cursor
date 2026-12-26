@@ -633,9 +633,13 @@ namespace CatCursorApp
                 _catX = Clamp(_targetX + _anchorOffsetX, workArea.Left + catHalfW, workArea.Right - catHalfW);
                 _catY = Clamp(_targetY + _anchorOffsetY, workArea.Top + catTop, workArea.Bottom - catBottom);
                 _catVx = 0f; _catVy = 0f;
-                if (_idleSeconds > 1.1f && _overrideDuration <= 0f)
+                if (_idleSeconds >= 2.2f && _overrideDuration <= 0f)
                 {
-                    _targetYawDeg = (_facingX >= 0f) ? 20f : -20f;
+                    _targetYawDeg = 0f;
+                }
+                else if (_idleSeconds > 1.1f && _overrideDuration <= 0f)
+                {
+                    _targetYawDeg = (_facingX >= 0f) ? 16f : -16f;
                 }
             }
             else if (liftForIme)
@@ -742,11 +746,15 @@ namespace CatCursorApp
                     _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
                     if (Math.Abs(_catVx) > 25f) _facingX = (_catVx >= 0f) ? 1f : -1f;
                 }
+                else if (_idleSeconds >= 2.2f && _overrideDuration <= 0f)
+                {
+                    // Calm & idle: smoothly turn front-facing to look right at the user!
+                    _targetYawDeg = 0f;
+                }
                 else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
                 {
-                    // Stare intently at the yarn ball cursor! (Bias slightly toward front 3/4 so face stays adorable)
+                    // Recently stopped / cursor wiggling nearby: stare intently at the yarn ball cursor!
                     float cursorYaw = (float)(Math.Atan2(toMouseX, toMouseY) * 180.0 / Math.PI);
-                    // Keep cursor-watching angle comfortable (-125..+125 deg) so you enjoy watching its eyes track the mouse
                     if (cursorYaw > 125f) cursorYaw = 125f;
                     if (cursorYaw < -125f) cursorYaw = -125f;
                     _targetYawDeg = cursorYaw;
@@ -770,15 +778,19 @@ namespace CatCursorApp
             if (_yawDeg > 180f) _yawDeg -= 360f;
             if (_yawDeg < -180f) _yawDeg += 360f;
 
-            // Head & Eye tracking locked onto the "yarn ball" cursor in cat-local perspective!
-            float lookVecX = _targetX - _catX;
-            float lookVecY = _targetY - _catY;
-            float lookD = (float)Math.Sqrt(lookVecX * lookVecX + lookVecY * lookVecY) + 1e-4f;
-            float worldCursorAngle = (float)Math.Atan2(lookVecX, lookVecY);
-            float relAngle = (float)Math.Atan2(Math.Sin(worldCursorAngle - _yawDeg * Math.PI / 180.0), Math.Cos(worldCursorAngle - _yawDeg * Math.PI / 180.0));
-            float desiredLookX = Clamp(relAngle / 1.05f, -1f, 1f);
-            float desiredLookY = Clamp((lookVecY / Math.Max(45f, lookD)) * 0.85f, -1f, 1f);
-            float lookBlend = 1f - (float)Math.Exp(-16.0 * dt);
+            // Head & Eye tracking: track cursor when active, look straight at the user when calm & idle!
+            float desiredLookX = 0f, desiredLookY = 0f;
+            if (_idleSeconds < 2.2f || _overrideDuration > 0f)
+            {
+                float lookVecX = _targetX - _catX;
+                float lookVecY = _targetY - _catY;
+                float lookD = (float)Math.Sqrt(lookVecX * lookVecX + lookVecY * lookVecY) + 1e-4f;
+                float worldCursorAngle = (float)Math.Atan2(lookVecX, lookVecY);
+                float relAngle = (float)Math.Atan2(Math.Sin(worldCursorAngle - _yawDeg * Math.PI / 180.0), Math.Cos(worldCursorAngle - _yawDeg * Math.PI / 180.0));
+                desiredLookX = Clamp(relAngle / 1.05f, -1f, 1f);
+                desiredLookY = Clamp((lookVecY / Math.Max(45f, lookD)) * 0.85f, -1f, 1f);
+            }
+            float lookBlend = 1f - (float)Math.Exp(-12.0 * dt);
             _lookTargetX += (desiredLookX - _lookTargetX) * lookBlend;
             _lookTargetY += (desiredLookY - _lookTargetY) * lookBlend;
 

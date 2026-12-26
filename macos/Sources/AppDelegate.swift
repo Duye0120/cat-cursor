@@ -458,8 +458,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + anchorOffsetX))
             catY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + anchorOffsetY))
             catVx = 0; catVy = 0
-            if idleSeconds > 1.1 && overrideDuration <= 0 {
-                targetYawDeg = (facingX >= 0) ? 20 : -20
+            if idleSeconds >= 2.2 && overrideDuration <= 0 {
+                targetYawDeg = 0
+            } else if idleSeconds > 1.1 && overrideDuration <= 0 {
+                targetYawDeg = (facingX >= 0) ? 16 : -16
             }
         } else if liftForIme {
             let imeGoalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + 34 * scale))
@@ -529,6 +531,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if catSpeed > 55 {
                 targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
                 if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
+            } else if idleSeconds >= 2.2 && overrideDuration <= 0 {
+                // Calm & idle: smoothly turn front-facing to look right at the user!
+                targetYawDeg = 0
             } else if distToMouse > 12 && state != .sleep && state != .lieDown {
                 var cursorYaw = atan2(toMouseX, -toMouseY) * 180 / .pi
                 cursorYaw = max(-125, min(125, cursorYaw))
@@ -548,16 +553,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if yawDeg > 180 { yawDeg -= 360 }
         if yawDeg < -180 { yawDeg += 360 }
 
-        // Head & Eye tracking locked onto the "yarn ball" cursor
-        let lookVecX = Float(targetX - catX)
-        let lookVecY = Float(-(targetY - catY)) // screen-down positive
-        let lookD = hypotf(lookVecX, lookVecY) + 1e-4
-        let worldAngle = atan2f(lookVecX, lookVecY)
-        let yawRad = Float(yawDeg) * .pi / 180
-        let relAngle = atan2f(sinf(worldAngle - yawRad), cosf(worldAngle - yawRad))
-        let desiredLookX = max(-1, min(1, relAngle / 1.05))
-        let desiredLookY = max(-1, min(1, (lookVecY / max(45, lookD)) * 0.85))
-        let lookBlend = 1 - expf(-16 * Float(dt))
+        // Head & Eye tracking: track cursor when active, look straight at the user when calm & idle!
+        var desiredLookX: Float = 0, desiredLookY: Float = 0
+        if idleSeconds < 2.2 || overrideDuration > 0 {
+            let lookVecX = Float(targetX - catX)
+            let lookVecY = Float(-(targetY - catY))
+            let lookD = hypotf(lookVecX, lookVecY) + 1e-4
+            let worldAngle = atan2f(lookVecX, lookVecY)
+            let yawRad = Float(yawDeg) * .pi / 180
+            let relAngle = atan2f(sinf(worldAngle - yawRad), cosf(worldAngle - yawRad))
+            desiredLookX = max(-1, min(1, relAngle / 1.05))
+            desiredLookY = max(-1, min(1, (lookVecY / max(45, lookD)) * 0.85))
+        }
+        let lookBlend = 1 - expf(-12 * Float(dt))
         lookTargetX += (desiredLookX - lookTargetX) * lookBlend
         lookTargetY += (desiredLookY - lookTargetY) * lookBlend
 
