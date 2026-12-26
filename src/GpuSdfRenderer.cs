@@ -526,8 +526,8 @@ float mapSdf(float3 p, out int matId)
     float3 BodyR = c25.xyz, BodyU = c26.xyz, BodyF = c27.xyz;
     int skin = (int)(c23.w + 0.5);
 
-    bool isSlender = (skin == 4);
-    bool isChonky = (skin == 6);
+    bool isSlender = (skin == 0);
+    bool isChonky = (skin == 1);
     float ts = isSlender ? 0.89 : (isChonky ? 1.12 : 1.0);
     float ls = isSlender ? 0.90 : (isChonky ? 1.05 : 1.0);
     float tl = isSlender ? 0.86 : (isChonky ? 1.12 : 1.0);
@@ -561,30 +561,7 @@ float mapSdf(float3 p, out int matId)
     dTail = min(dTail, sdRoundCone(p, T5, T6, 2.7 * tl, 2.5 * tl));
     d = smin(d, dTail, 3.0);
 
-    float dCollar = 1e6;
-    if (skin == 2 || skin == 5)
-    {
-        float3 collarC = lerp(Chest, Neck, 0.55) + BodyF * 1.5;
-        float3 cp = p - collarC;
-        float cy = dot(cp, BodyU);
-        float cr = sqrt(max(1e-6, dot(cp, cp) - cy * cy));
-        float dBand = length(float2(cr - 10.6, cy)) - 1.9;
-        if (skin == 2)
-        {
-            float3 bowC = collarC + BodyF * 11.2 - BodyU * 1.2;
-            dCollar = min(dBand, min(sdRoundCone(p, bowC, bowC + BodyR * 5.2 + BodyU * 0.6, 2.0, 3.4),
-                                     sdRoundCone(p, bowC, bowC - BodyR * 5.2 + BodyU * 0.6, 2.0, 3.4)));
-        }
-        else
-        {
-            float3 bellC = collarC + BodyF * 11.5 - BodyU * 2.5;
-            dCollar = min(dBand, sdSphere(p, bellC, 3.1));
-        }
-        d = min(d, dCollar);
-    }
-
-    if (dCollar <= d + 0.05) matId = 5;
-    else if (dEars < dHead - 0.5 && dEars <= d + 1.2) matId = 2;
+    if (dEars < dHead - 0.5 && dEars <= d + 1.2) matId = 2;
     else if (dHead <= dBody + 1.0 && dHead <= dLegs && dHead <= dTail) matId = 1;
     else if (dTail <= dBody && dTail <= dLegs) matId = 4;
     else
@@ -698,67 +675,12 @@ float4 PSMain(VSOut inp) : SV_Target
         float3 hp = hitPos - Head;
         float3 hl = float3(dot(hp, HeadR), dot(hp, HeadU), dot(hp, HeadF));
 
-        float3 col = float3(0.045, 0.048, 0.058);
-        float3 rimCol = float3(0.36, 0.37, 0.42);
-        float rimStr = 0.42;
-        float diffBoost = 0.16;
+        float3 col;
+        float3 rimCol;
+        float rimStr;
+        float diffBoost;
 
-        if (skin == 1) // Orange
-        {
-            col = float3(0.93, 0.56, 0.21); rimCol = float3(1.0, 0.80, 0.50); rimStr = 0.30; diffBoost = 0.26;
-            if (hitMat == 4) { if (sin(length(hitPos - T0) * 0.72) > 0.22) col = float3(0.76, 0.36, 0.08); }
-            else if (hitMat == 1)
-            {
-                float muzzle = smoothstep(11.0, 16.0, hl.z) * smoothstep(2.0, -9.0, hl.y) * smoothstep(13.0, 5.0, abs(hl.x));
-                col = lerp(col, float3(0.99, 0.91, 0.76), muzzle * 0.75);
-                if (hl.y > 6.5 && hl.z > 4.0 && abs(hl.x) < 11.0 && cos(hl.x * 0.72) > 0.48) col = float3(0.76, 0.36, 0.08);
-            }
-            else if (hitMat == 3) col = float3(0.98, 0.87, 0.70);
-            else if (hitMat == 0)
-            {
-                if (bl.y > 2.0 && sin(bl.z * 0.44) > 0.25) col = float3(0.76, 0.36, 0.08);
-                float belly = smoothstep(0.0, -8.0, bl.y) * smoothstep(10.0, 3.0, abs(bl.x));
-                col = lerp(col, float3(0.99, 0.90, 0.74), belly * 0.8);
-            }
-        }
-        else if (skin == 2) // Tuxedo
-        {
-            col = float3(0.08, 0.085, 0.10); rimCol = float3(0.40, 0.42, 0.48); rimStr = 0.34; diffBoost = 0.24;
-            if (hitMat == 5) { col = float3(0.85, 0.16, 0.18); rimCol = float3(1.0, 0.55, 0.55); }
-            else if (hitMat == 3) col = float3(0.96, 0.96, 0.95);
-            else if (hitMat == 1)
-            {
-                float blaze = smoothstep(9.0, 14.0, hl.z) * smoothstep(6.0, -5.0, hl.y) * smoothstep(11.0 - hl.y * 0.6, 4.0, abs(hl.x));
-                if (blaze > 0.35) col = float3(0.96, 0.96, 0.95);
-            }
-            else if (hitMat == 0)
-            {
-                float bib = smoothstep(2.0, 10.0, bl.z) * smoothstep(10.0, 3.0, abs(bl.x)) * smoothstep(6.0, -4.0, bl.y);
-                if (bib > 0.25) col = float3(0.96, 0.96, 0.95);
-            }
-        }
-        else if (skin == 3) // Calico
-        {
-            col = float3(0.97, 0.95, 0.91); rimCol = float3(1.0, 0.98, 0.94); rimStr = 0.16; diffBoost = 0.26;
-            if (hitMat == 4)
-            {
-                float td = length(hitPos - T0);
-                if (td > 26.0) col = float3(0.22, 0.15, 0.12);
-                else if (td > 10.0) col = float3(0.90, 0.50, 0.18);
-            }
-            else if (hitMat == 1 || hitMat == 2)
-            {
-                if (hl.x > 3.0 && hl.y > 2.0) col = float3(0.91, 0.51, 0.18);
-                else if (hl.x < -5.0 && hl.y > 5.0) col = float3(0.24, 0.16, 0.13);
-            }
-            else if (hitMat == 0)
-            {
-                float n1 = sin(bl.x * 0.18 + bl.z * 0.14) * cos(bl.y * 0.16);
-                if (n1 > 0.32 && bl.y > -2.0) col = float3(0.90, 0.50, 0.18);
-                else if (n1 < -0.42 && bl.y > -1.0) col = float3(0.23, 0.16, 0.13);
-            }
-        }
-        else if (skin == 4) // Cute Petite Seal-Point Siamese
+        if (skin == 0) // Cute Petite Seal-Point Siamese
         {
             col = float3(0.93, 0.88, 0.79); rimCol = float3(1.0, 0.96, 0.88); rimStr = 0.18; diffBoost = 0.26;
             if (hitMat == 2 || hitMat == 3 || hitMat == 4) { col = float3(0.21, 0.15, 0.12); rimCol = float3(0.54, 0.43, 0.35); rimStr = 0.26; }
@@ -773,7 +695,7 @@ float4 PSMain(VSOut inp) : SV_Target
                 col = lerp(col, float3(0.48, 0.40, 0.34), saddle * 0.72);
             }
         }
-        else if (skin == 6) // Chonky Black-Smoke Ghost Tabby with silvery chest ruff
+        else // skin == 1: Chonky Black-Smoke Ghost Tabby with silvery chest ruff
         {
             col = float3(0.19, 0.195, 0.205); rimCol = float3(0.60, 0.62, 0.65); rimStr = 0.34; diffBoost = 0.24;
             if (hitMat == 3) { col = float3(0.048, 0.050, 0.056); }
@@ -804,25 +726,6 @@ float4 PSMain(VSOut inp) : SV_Target
                 col = lerp(col, float3(0.64, 0.66, 0.68), ruff * 0.68);
             }
         }
-        else if (skin == 5) // Smoke
-        {
-            col = float3(0.54, 0.57, 0.62); rimCol = float3(0.82, 0.86, 0.92); rimStr = 0.28; diffBoost = 0.26;
-            if (hitMat == 5)
-            {
-                float3 collarC = lerp(Chest, Neck, 0.55) + BodyF * 1.5;
-                float3 bellC = collarC + BodyF * 11.5 - BodyU * 2.5;
-                col = (sdSphere(hitPos, bellC, 3.4) < 0.25) ? float3(0.95, 0.95, 0.92) : float3(0.84, 0.18, 0.20);
-            }
-            else if (hitMat == 4) { if (sin(length(hitPos - T0) * 0.72) > 0.25) col = float3(0.35, 0.38, 0.44); }
-            else if (hitMat == 1 && hl.y > 6.5 && hl.z > 4.0 && abs(hl.x) < 11.0 && cos(hl.x * 0.72) > 0.48) col = float3(0.34, 0.37, 0.43);
-            else if (hitMat == 0 && bl.y > 1.0 && sin(bl.z * 0.44) > 0.28) col = float3(0.36, 0.39, 0.45);
-        }
-
-        if (hitMat == 2 && skin != 0 && skin != 4 && skin != 6)
-        {
-            float frontEar = dot(n, HeadF);
-            if (frontEar > 0.55) col = lerp(col, float3(0.96, 0.72, 0.75), smoothstep(0.55, 0.88, frontEar) * 0.65);
-        }
 
         float3 keyDir = normalize(float3(-0.42, 0.72, 0.55));
         float ndl = saturate(dot(n, keyDir));
@@ -848,15 +751,10 @@ float4 PSMain(VSOut inp) : SV_Target
 
             if (distToEye < eyeR + 2.2)
             {
-                bool hollow = (skin == 0);
-                float3 er = float3(0.99, 0.95, 0.85), pu = float3(0.10, 0.05, 0.02);
-                if (skin == 0)      { er = float3(0.92, 0.72, 0.24); pu = float3(0.04, 0.04, 0.05); }
-                else if (skin == 2) { er = float3(0.42, 0.84, 0.34); pu = float3(0.05, 0.06, 0.07); }
-                else if (skin == 3) { er = float3(0.40, 0.76, 0.58); pu = float3(0.06, 0.06, 0.06); }
-                else if (skin == 4) { er = float3(0.52, 0.79, 0.98); pu = float3(0.04, 0.06, 0.12); }
-                else if (skin == 5) { er = float3(0.95, 0.78, 0.24); pu = float3(0.06, 0.06, 0.07); }
-                else if (skin == 6) { er = float3(0.84, 0.87, 0.46); pu = float3(0.05, 0.05, 0.06); }
-                float3 lid = hollow ? er : float3(0.18, 0.11, 0.08);
+                bool hollow = false;
+                float3 er = (skin == 0) ? float3(0.52, 0.79, 0.98) : float3(0.84, 0.87, 0.46);
+                float3 pu = (skin == 0) ? float3(0.04, 0.06, 0.12) : float3(0.05, 0.05, 0.06);
+                float3 lid = (skin == 1) ? er : float3(0.18, 0.11, 0.08);
 
                 if (c29.x > 0.4)
                 {
@@ -918,13 +816,12 @@ float4 PSMain(VSOut inp) : SV_Target
                     outRgb = lerp(outRgb, float3(0.55 + 0.40 * tongue, 0.12 + 0.38 * tongue, 0.18 + 0.36 * tongue), mm);
                 }
             }
-            else if (skin != 0)
+            else
             {
                 float nm = smoothstep(1.1, 0.72, length(nv / float2(2.2, 1.5)));
                 if (nm > 0.01)
                 {
-                    float3 nc = (skin == 4 || skin == 6) ? float3(0.11, 0.09, 0.09) : float3(0.90, 0.50, 0.54);
-                    outRgb = lerp(outRgb, nc, nm);
+                    outRgb = lerp(outRgb, float3(0.11, 0.09, 0.09), nm);
                 }
             }
 

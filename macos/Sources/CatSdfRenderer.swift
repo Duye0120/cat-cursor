@@ -252,28 +252,8 @@ final class CatSdfRenderer {
         dTail = min(dTail, sdRoundCone(p, sc.t5, sc.t6, 2.7 * tl, 2.5 * tl))
         d = smin(d, dTail, 3.0)
 
-        var dCollar: Float = 1e6
-        if sc.skin == .tuxedo || sc.skin == .smoke {
-            let collarC = Vec3.lerp(sc.chest, sc.neck, 0.55) + sc.bodyF * 1.5
-            let cp = p - collarC
-            let cy = Vec3.dot(cp, sc.bodyU)
-            let cr = sqrtf(max(1e-6, cp.x * cp.x + cp.y * cp.y + cp.z * cp.z - cy * cy))
-            let dBand = sqrtf((cr - 10.6) * (cr - 10.6) + cy * cy) - 1.9
-            if sc.skin == .tuxedo {
-                let bowC = collarC + sc.bodyF * 11.2 - sc.bodyU * 1.2
-                let dBowL = sdRoundCone(p, bowC, bowC + sc.bodyR * 5.2 + sc.bodyU * 0.6, 2.0, 3.4)
-                let dBowR = sdRoundCone(p, bowC, bowC - sc.bodyR * 5.2 + sc.bodyU * 0.6, 2.0, 3.4)
-                dCollar = min(dBand, min(dBowL, dBowR))
-            } else {
-                let bellC = collarC + sc.bodyF * 11.5 - sc.bodyU * 2.5
-                dCollar = min(dBand, sdSphere(p, bellC, 3.1))
-            }
-            d = min(d, dCollar)
-        }
-
         let matId: Int
-        if dCollar <= d + 0.05 { matId = 5 }
-        else if dEars < dHead - 0.5 && dEars <= d + 1.2 { matId = 2 }
+        if dEars < dHead - 0.5 && dEars <= d + 1.2 { matId = 2 }
         else if dHead <= dBody + 1.0 && dHead <= dLegs && dHead <= dTail { matId = 1 }
         else if dTail <= dBody && dTail <= dLegs { matId = 4 }
         else {
@@ -312,52 +292,6 @@ final class CatSdfRenderer {
         var diffBoost: Float = 0.16
 
         switch sc.skin {
-        case .orange:
-            cr = 0.93; cg = 0.56; cb = 0.21
-            rimR = 1.0; rimG = 0.80; rimB = 0.50; rimStrength = 0.30; diffBoost = 0.26
-            if matId == 4 {
-                if sinf((p - sc.t0).length() * 0.72) > 0.22 { cr = 0.76; cg = 0.36; cb = 0.08 }
-            } else if matId == 1 {
-                let muzzle = smoothStep(11, 16, hlz) * smoothStep(2, -9, hly) * smoothStep(13, 5, abs(hlx))
-                cr += (0.99 - cr) * muzzle * 0.75; cg += (0.91 - cg) * muzzle * 0.75; cb += (0.76 - cb) * muzzle * 0.75
-                if hly > 6.5 && hlz > 4 && abs(hlx) < 11 && cosf(hlx * 0.72) > 0.48 { cr = 0.76; cg = 0.36; cb = 0.08 }
-            } else if matId == 3 {
-                cr = 0.98; cg = 0.87; cb = 0.70
-            } else if matId == 0 {
-                if bly > 2 && sinf(blz * 0.44) > 0.25 { cr = 0.76; cg = 0.36; cb = 0.08 }
-                let belly = smoothStep(0, -8, bly) * smoothStep(10, 3, abs(blx))
-                cr += (0.99 - cr) * belly * 0.8; cg += (0.90 - cg) * belly * 0.8; cb += (0.74 - cb) * belly * 0.8
-            }
-
-        case .tuxedo:
-            cr = 0.08; cg = 0.085; cb = 0.10
-            rimR = 0.40; rimG = 0.42; rimB = 0.48; rimStrength = 0.34; diffBoost = 0.24
-            if matId == 5 { cr = 0.85; cg = 0.16; cb = 0.18; rimR = 1.0; rimG = 0.55; rimB = 0.55 }
-            else if matId == 3 { cr = 0.96; cg = 0.96; cb = 0.95 }
-            else if matId == 1 {
-                let blaze = smoothStep(9, 14, hlz) * smoothStep(6, -5, hly) * smoothStep(11 - hly * 0.6, 4, abs(hlx))
-                if blaze > 0.35 { cr = 0.96; cg = 0.96; cb = 0.95 }
-            } else if matId == 0 {
-                let bib = smoothStep(2, 10, blz) * smoothStep(10, 3, abs(blx)) * smoothStep(6, -4, bly)
-                if bib > 0.25 { cr = 0.96; cg = 0.96; cb = 0.95 }
-            }
-
-        case .calico:
-            cr = 0.97; cg = 0.95; cb = 0.91
-            rimR = 1.0; rimG = 0.98; rimB = 0.94; rimStrength = 0.16; diffBoost = 0.26
-            if matId == 4 {
-                let td = (p - sc.t0).length()
-                if td > 26 { cr = 0.22; cg = 0.15; cb = 0.12 }
-                else if td > 10 { cr = 0.90; cg = 0.50; cb = 0.18 }
-            } else if matId == 1 || matId == 2 {
-                if hlx > 3 && hly > 2 { cr = 0.91; cg = 0.51; cb = 0.18 }
-                else if hlx < -5 && hly > 5 { cr = 0.24; cg = 0.16; cb = 0.13 }
-            } else if matId == 0 {
-                let n1 = sinf(blx * 0.18 + blz * 0.14) * cosf(bly * 0.16)
-                if n1 > 0.32 && bly > -2 { cr = 0.90; cg = 0.50; cb = 0.18 }
-                else if n1 < -0.42 && bly > -1 { cr = 0.23; cg = 0.16; cb = 0.13 }
-            }
-
         case .siamese:
             cr = 0.93; cg = 0.88; cb = 0.79
             rimR = 1.0; rimG = 0.96; rimB = 0.88; rimStrength = 0.18; diffBoost = 0.26
@@ -399,33 +333,6 @@ final class CatSdfRenderer {
                 let ruff = smoothStep(4.5, 12.0, blz) * smoothStep(9.5, 2.5, abs(blx)) * smoothStep(-6.5, 1.5, bly) * smoothStep(7.5, 2.5, bly)
                 cr += (0.64 - cr) * ruff * 0.68; cg += (0.66 - cg) * ruff * 0.68; cb += (0.68 - cb) * ruff * 0.68
             }
-
-        case .smoke:
-            cr = 0.54; cg = 0.57; cb = 0.62
-            rimR = 0.82; rimG = 0.86; rimB = 0.92; rimStrength = 0.28; diffBoost = 0.26
-            if matId == 5 {
-                let collarC = Vec3.lerp(sc.chest, sc.neck, 0.55) + sc.bodyF * 1.5
-                let bellC = collarC + sc.bodyF * 11.5 - sc.bodyU * 2.5
-                if sdSphere(p, bellC, 3.4) < 0.25 { cr = 0.95; cg = 0.95; cb = 0.92 }
-                else { cr = 0.84; cg = 0.18; cb = 0.20 }
-            } else if matId == 4 {
-                if sinf((p - sc.t0).length() * 0.72) > 0.25 { cr = 0.35; cg = 0.38; cb = 0.44 }
-            } else if matId == 1 && hly > 6.5 && hlz > 4 && abs(hlx) < 11 {
-                if cosf(hlx * 0.72) > 0.48 { cr = 0.34; cg = 0.37; cb = 0.43 }
-            } else if matId == 0 && bly > 1 {
-                if sinf(blz * 0.44) > 0.28 { cr = 0.36; cg = 0.39; cb = 0.45 }
-            }
-
-        case .black:
-            break
-        }
-
-        if matId == 2 && sc.skin != .black && sc.skin != .siamese && sc.skin != .darkTabby {
-            let frontEar = Vec3.dot(n, sc.headF)
-            if frontEar > 0.55 {
-                let eb = smoothStep(0.55, 0.88, frontEar) * 0.65
-                cr += (0.96 - cr) * eb; cg += (0.72 - cg) * eb; cb += (0.75 - cb) * eb
-            }
         }
 
         let keyDir = Vec3(-0.42, 0.72, 0.55).normalized()
@@ -455,20 +362,15 @@ final class CatSdfRenderer {
 
             if distToEye < eyeR + 2.2 {
                 let pose = sc.pose
-                let hollow = (sc.skin == .black)
+                let hollow = false
                 let erR, erG, erB, puR, puG, puB: Float
                 switch sc.skin {
-                case .black:   erR = 0.92; erG = 0.72; erB = 0.24; puR = 0.04; puG = 0.04; puB = 0.05
-                case .tuxedo:  erR = 0.42; erG = 0.84; erB = 0.34; puR = 0.05; puG = 0.06; puB = 0.07
                 case .siamese:   erR = 0.52; erG = 0.79; erB = 0.98; puR = 0.04; puG = 0.06; puB = 0.12
-                case .calico:    erR = 0.40; erG = 0.76; erB = 0.58; puR = 0.06; puG = 0.06; puB = 0.06
-                case .smoke:     erR = 0.95; erG = 0.78; erB = 0.24; puR = 0.06; puG = 0.06; puB = 0.07
                 case .darkTabby: erR = 0.84; erG = 0.87; erB = 0.46; puR = 0.05; puG = 0.05; puB = 0.06
-                case .orange:    erR = 0.99; erG = 0.95; erB = 0.85; puR = 0.10; puG = 0.05; puB = 0.02
                 }
-                let lidR: Float = hollow ? erR : 0.18
-                let lidG: Float = hollow ? erG : 0.11
-                let lidB: Float = hollow ? erB : 0.08
+                let lidR: Float = (sc.skin == .darkTabby) ? erR : 0.18
+                let lidG: Float = (sc.skin == .darkTabby) ? erG : 0.11
+                let lidB: Float = (sc.skin == .darkTabby) ? erB : 0.08
 
                 if pose.eyeDizzy > 0.4 {
                     let ang = atan2f(ey, ex) + pose.eyePhase * 7.5 * side
@@ -528,15 +430,11 @@ final class CatSdfRenderer {
                     g += (0.12 + 0.38 * tongue - g) * mm
                     b += (0.18 + 0.36 * tongue - b) * mm
                 }
-            } else if sc.skin != .black {
+            } else {
                 let nd = sqrtf((noseX / 2.2) * (noseX / 2.2) + (noseY / 1.5) * (noseY / 1.5))
                 let nm = smoothStep(1.1, 0.72, nd)
                 if nm > 0.01 {
-                    let darkNose = (sc.skin == .siamese || sc.skin == .darkTabby)
-                    let nr: Float = darkNose ? 0.11 : 0.90
-                    let ng: Float = darkNose ? 0.09 : 0.50
-                    let nb: Float = darkNose ? 0.09 : 0.54
-                    r += (nr - r) * nm; g += (ng - g) * nm; b += (nb - b) * nm
+                    r += (0.11 - r) * nm; g += (0.09 - g) * nm; b += (0.09 - b) * nm
                 }
             }
 

@@ -39,6 +39,7 @@ namespace CatCursorApp
                         if (int.TryParse(v, out ps) && ps >= -1 && ps <= (int)CatSkin.DarkTabby) _partnerSkinOverride = ps;
                     }
                     else if (k == "window_perch") _perchEnabled = (v != "0");
+                    else if (k == "shoo_enabled") _shooEnabled = (v != "0");
                     else if (k == "autohide_fullscreen") _autoHideFullscreen = (v != "0");
                     else if (k == "scale")
                     {
@@ -64,14 +65,20 @@ namespace CatCursorApp
                     }
                     else if (k == "skin")
                     {
-                        if (string.Equals(v, "orange", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Orange; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "tuxedo", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Tuxedo; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "calico", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Calico; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "siamese", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Siamese; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Smoke; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "darktabby", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.DarkTabby; _savedCustomSkinName = null; }
-                        else if (string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)) { _skin = CatSkin.Black; _savedCustomSkinName = null; }
-                        else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) { _savedCustomSkinName = v.Substring(7).Trim(); }
+                        if (string.Equals(v, "darktabby", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _skin = CatSkin.DarkTabby; _savedCustomSkinName = null;
+                        }
+                        else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _savedCustomSkinName = v.Substring(7).Trim();
+                        }
+                        else
+                        {
+                            _skin = CatSkin.Siamese; _savedCustomSkinName = null;
+                        }
                     }
                     else if (k == "bones")
                     {
@@ -102,6 +109,7 @@ namespace CatCursorApp
                     "dual_cat=" + (_dualCatEnabled ? "1" : "0") + "\r\n" +
                     "partner_skin=" + _partnerSkinOverride.ToString() + "\r\n" +
                     "window_perch=" + (_perchEnabled ? "1" : "0") + "\r\n" +
+                    "shoo_enabled=" + (_shooEnabled ? "1" : "0") + "\r\n" +
                     "autohide_fullscreen=" + (_autoHideFullscreen ? "1" : "0") + "\r\n" +
                     "bones=" + (_showBones ? "1" : "0") + "\r\n" +
                     "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
@@ -142,24 +150,23 @@ namespace CatCursorApp
         private ContextMenuStrip BuildTrayMenu()
         {
             ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Opening += delegate
+            {
+                if (_miShooAction != null)
+                {
+                    _miShooAction.Text = (_shooPhase != 0)
+                        ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
+                        : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner");
+                }
+            };
 
-            _miBlack = new ToolStripMenuItem(T("黑猫 (Midnight)", "Midnight (Black)"), null, delegate { SetSkin(CatSkin.Black); });
-            _miOrange = new ToolStripMenuItem(T("橘猫 (Marmalade)", "Marmalade (Orange)"), null, delegate { SetSkin(CatSkin.Orange); });
-            _miTuxedo = new ToolStripMenuItem(T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"), null, delegate { SetSkin(CatSkin.Tuxedo); });
-            _miCalico = new ToolStripMenuItem(T("三花猫 (Calico)", "Calico"), null, delegate { SetSkin(CatSkin.Calico); });
-            _miSiamese = new ToolStripMenuItem(T("瘦长暹罗猫 (Siamese)", "Slender Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
-            _miDarkTabby = new ToolStripMenuItem(T("胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"), null, delegate { SetSkin(CatSkin.DarkTabby); });
-            _miSmoke = new ToolStripMenuItem(T("银渐层蓝猫 (Smoke)", "Smoke Tabby"), null, delegate { SetSkin(CatSkin.Smoke); });
+            _miSiamese = new ToolStripMenuItem(T("暹罗猫 (Siamese)", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
+            _miDarkTabby = new ToolStripMenuItem(T("黑烟虎斑狸花 (Dark Tabby)", "Dark Tabby"), null, delegate { SetSkin(CatSkin.DarkTabby); });
             UpdateBuiltInSkinChecks();
-            menu.Items.Add(_miBlack);
-            menu.Items.Add(_miOrange);
-            menu.Items.Add(_miTuxedo);
-            menu.Items.Add(_miCalico);
             menu.Items.Add(_miSiamese);
             menu.Items.Add(_miDarkTabby);
-            menu.Items.Add(_miSmoke);
 
-            _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (GIF / PNG)", "Custom Skins (GIF / PNG)"));
+            _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (AI 生成 / 导入)", "Custom Skins (AI Agent / Import)"));
             RebuildCustomSkinsMenu();
             menu.Items.Add(_miCustomSkinsRoot);
             menu.Items.Add(new ToolStripSeparator());
@@ -217,6 +224,7 @@ namespace CatCursorApp
             testMenu.DropDownItems.Add(T("左爪拍 (Left Paw)", "Left Paw"), null, delegate { TriggerState(CatState.LeftPaw, 0.55f); });
             testMenu.DropDownItems.Add(T("右爪拍 (Right Paw)", "Right Paw"), null, delegate { TriggerState(CatState.RightPaw, 0.58f); });
             testMenu.DropDownItems.Add(T("双爪跳拍 (Both Paws)", "Both Paws"), null, delegate { TriggerState(CatState.BothPaws, 0.72f); });
+            testMenu.DropDownItems.Add(T("伏低扭屁股扑跳 (Pounce!)", "Butt-Wiggle Pounce!"), null, delegate { BeginPounceCrouch(true); });
             testMenu.DropDownItems.Add(T("伸懒腰 (Stretch)", "Stretch"), null, delegate { TriggerState(CatState.Stretch, 1.8f); });
             testMenu.DropDownItems.Add(T("打字拍爪 (Bongo)", "Typing (Bongo Paws)"), null, delegate { _typingHand = (_typingHand + 1) % 2; _typingCombo = 10; TriggerState(CatState.Typing, 1.2f); });
             testMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -251,6 +259,26 @@ namespace CatCursorApp
             });
             _miPerch.Checked = _perchEnabled;
             menu.Items.Add(_miPerch);
+
+            _miShoo = new ToolStripMenuItem(T("点击小猫驱赶去右下角睡觉", "Click Cat to Shoo to Corner Nap"), null, delegate
+            {
+                _shooEnabled = !_shooEnabled;
+                if (!_shooEnabled && _shooPhase != 0) RecallFromCorner(false);
+                _miShoo.Checked = _shooEnabled;
+                SaveSettings();
+            });
+            _miShoo.Checked = _shooEnabled;
+            menu.Items.Add(_miShoo);
+
+            _miShooAction = new ToolStripMenuItem(
+                (_shooPhase != 0) ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)") : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner"),
+                null,
+                delegate
+                {
+                    if (_shooPhase != 0) RecallFromCorner(true);
+                    else ShooToCorner();
+                });
+            menu.Items.Add(_miShooAction);
 
             _miAutoHideFs = new ToolStripMenuItem(T("全屏游戏/视频自动隐身", "Auto-Hide in Fullscreen"), null, delegate
             {
@@ -582,16 +610,23 @@ namespace CatCursorApp
 | `purr.gif` | `shake_gently` | 轻晃鼠标（撸它） | 眯眼开心摇摆/蹭蹭 | 进阶 |
 | `dizzy.gif` | `shake_hard` / `fall` | 猛烈甩动鼠标 | 四脚朝天翻倒晕菜（蚊香眼/X眼） | 进阶 |
 | `load.gif` | `loading` | 系统鼠标变转圈等待时 | 歪头盯视/思考状 | 进阶 |
+| `tired.gif` | `pant` | 连续狂奔跑累了 | 原地趴平喘气歇息 | 进阶 |
+| `pounce_crouch.gif` | `crouch` | 逗猫准备扑跳蓄力 | 压低前胸翘屁股扭动蓄力 | 进阶 |
+| `pounce_leap.gif` | `pounce` / `jump` | 腾空扑跳抓光标 | 空中伸展前扑状 | 进阶 |
 | `meow.wav` | *(可选音频)* | 调音量时播放 | 0.3~0.5 秒专属短音效 | 可选 |
 
 ---
 
-## ✨ 直接复制给 Muse / 其他 AI 生图软件的 Prompt
+## ✨ 直接复制给 AI Agent / Muse / 生图软件的 Prompt
 
-> 把下面的【角色设定】替换成你想要的角色，整段发给 Muse / 即梦 / GPT / Gemini 即可。
+> 把下面的【角色设定】替换成你想要的角色（也可以直接附上你家宠物或角色照片），整段发给 AI Agent / Muse / 即梦 / GPT / Gemini 即可。
 
 ```markdown
-我要为一个 Windows 桌面鼠标伴侣程序制作一套自定义皮肤素材（透明底 GIF 或 PNG），请严格按照以下技术规格和动作清单生成。
+" + AiSkinPromptText + @"
+```
+";
+
+        private const string AiSkinPromptText = @"我要为一个桌面鼠标伴侣程序（CatCursor）制作一套自定义皮肤素材（透明底 GIF 或 PNG），请严格按照以下技术规格和动作清单生成。
 
 ## 1. 角色设定（按需替换）
 - 角色：【把这里换成你想要的角色，例如：一只圆滚滚的橘白胖猫 / 戴墨镜的柴犬 / 像素风小幽灵】
@@ -630,10 +665,10 @@ namespace CatCursorApp
 14. `purr` — 轻晃鼠标被撸：幸福眯成弯弯眼、身体轻微陶醉晃动（不要画爱心）。
 15. `dizzy` — 猛晃鼠标晕倒：四脚朝天仰面翻倒、眼睛变晕眩状（不要画星星）。
 16. `load` — 系统加载等待：坐正歪头专注思考/盯视。
+17. `tired` — 跑累喘气：原地趴平吐舌歇息（不要画汗滴）。
+18. `pounce_crouch` / `pounce_leap` — 逗猫伏低扭屁股蓄力 / 腾空前扑。
 
-请先确认角色三视图与 `idle` 样图，我确认画风后再批量生成其余动作并按上述文件名打包给我。
-```
-";
+请先确认角色三视图与 `idle` 样图，我确认画风后再批量生成其余动作并按上述文件名打包成 `.zip` 给我。";
 
         private void RebuildCustomSkinsMenu()
         {
@@ -664,6 +699,14 @@ namespace CatCursorApp
             {
                 ImportSkinDialog();
             });
+            _miCustomSkinsRoot.DropDownItems.Add(T("一键复制 AI Agent 生图 Prompt", "Copy AI Agent Skin Prompt"), null, delegate
+            {
+                CopyAiSkinPrompt();
+            });
+            _miCustomSkinsRoot.DropDownItems.Add(T("如何用 AI Agent 制作专属皮肤...", "How to Create Skins with AI Agent..."), null, delegate
+            {
+                ShowAiSkinGuide();
+            });
             _miCustomSkinsRoot.DropDownItems.Add(T("打开皮肤目录...", "Open Skins Folder..."), null, delegate
             {
                 try
@@ -677,6 +720,53 @@ namespace CatCursorApp
             {
                 RebuildCustomSkinsMenu();
             });
+        }
+
+        private void CopyAiSkinPrompt()
+        {
+            try
+            {
+                EnsureSkinsFolderWithReadme();
+                Clipboard.SetText(AiSkinPromptText);
+                MessageBox.Show(
+                    T("已复制 AI Agent 生图 Prompt 到剪贴板！\r\n\r\n直接粘贴发给你的 AI Agent / Muse / 生图工具（可顺手附上你家宠物或角色照片），把生成的 .zip / .gif / .png 通过「导入皮肤...」导入即可秒换。",
+                      "AI Agent skin prompt copied to clipboard!\r\n\r\nPaste it into your AI Agent / Muse / image tool (attach a photo of your pet or character if you like), then import the generated .zip / .gif / .png via 'Import Skin...'."),
+                    "CatCursor",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            catch { }
+        }
+
+        private void ShowAiSkinGuide()
+        {
+            EnsureSkinsFolderWithReadme();
+            string msg = T(
+                "本程序内置了作者家的两只小猫（暹罗 + 黑烟虎斑狸花），\r\n" +
+                "如果你想换成自己家的宠物、二次元角色或任意形象，3 步就能搞定：\r\n\r\n" +
+                "【第 1 步】点菜单里的「一键复制 AI Agent 生图 Prompt」\r\n" +
+                "   发给你的 AI Agent / Muse / 生图工具（可附上宠物或角色参考图），\r\n" +
+                "   让它按规范生成透明底 GIF / PNG 并打包成 .zip。\r\n" +
+                "   （懒人版：哪怕只生成 1 张透明底 idle.gif / .png 也能直接用！）\r\n\r\n" +
+                "【第 2 步】点「导入皮肤 (.zip / GIF / PNG)...」\r\n" +
+                "   直接选中 .zip 压缩包或单张图，无需手动解压，立刻自动切换生效。\r\n\r\n" +
+                "【第 3 步】完整动作命名规范与可选音效 (meow.wav)\r\n" +
+                "   已自动写入皮肤目录的 skins\\README.md，随时可打开查看。\r\n\r\n" +
+                "要现在直接复制 AI 生图 Prompt 到剪贴板吗？",
+                "CatCursor ships with 2 built-in cats (Siamese & Dark Tabby).\r\n" +
+                "Want your own pet or character? Make any skin with an AI Agent in 3 steps:\r\n\r\n" +
+                "1. Click 'Copy AI Agent Skin Prompt' and send it to your AI Agent / Muse\r\n" +
+                "   (attach your pet or character reference photo if you like).\r\n" +
+                "   Even a single transparent .gif or .png works right away!\r\n\r\n" +
+                "2. Click 'Import Skin (.zip / GIF / PNG)...' and pick the generated file.\r\n" +
+                "   No manual unzipping needed — it switches immediately.\r\n\r\n" +
+                "3. Full action filename list & optional meow.wav guide are saved in skins\\README.md.\r\n\r\n" +
+                "Copy the AI Agent prompt to your clipboard now?");
+            DialogResult res = MessageBox.Show(msg, T("用 AI Agent 制作专属皮肤", "Create Skins with AI Agent"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (res == DialogResult.Yes)
+            {
+                try { Clipboard.SetText(AiSkinPromptText); } catch { }
+            }
         }
 
         private void ImportSkinDialog()
@@ -747,13 +837,8 @@ namespace CatCursorApp
         private void UpdateBuiltInSkinChecks()
         {
             bool builtIn = (_customSkin == null);
-            if (_miBlack != null) _miBlack.Checked = builtIn && (_skin == CatSkin.Black);
-            if (_miOrange != null) _miOrange.Checked = builtIn && (_skin == CatSkin.Orange);
-            if (_miTuxedo != null) _miTuxedo.Checked = builtIn && (_skin == CatSkin.Tuxedo);
-            if (_miCalico != null) _miCalico.Checked = builtIn && (_skin == CatSkin.Calico);
             if (_miSiamese != null) _miSiamese.Checked = builtIn && (_skin == CatSkin.Siamese);
             if (_miDarkTabby != null) _miDarkTabby.Checked = builtIn && (_skin == CatSkin.DarkTabby);
-            if (_miSmoke != null) _miSmoke.Checked = builtIn && (_skin == CatSkin.Smoke);
         }
 
         private void OnTrayClick(object sender, MouseEventArgs e)
@@ -762,12 +847,11 @@ namespace CatCursorApp
             {
                 if (_customSkin != null)
                 {
-                    SetSkin(CatSkin.Black);
+                    SetSkin(CatSkin.Siamese);
                 }
                 else
                 {
-                    int next = ((int)_skin + 1) % 7;
-                    SetSkin((CatSkin)next);
+                    SetSkin((_skin == CatSkin.Siamese) ? CatSkin.DarkTabby : CatSkin.Siamese);
                 }
                 TriggerState(CatState.Meow, 0.9f);
                 _meowBubbleTimer = 0.9f;
@@ -781,13 +865,8 @@ namespace CatCursorApp
             _miPartnerSkinRoot.DropDownItems.Clear();
             AddPartnerSkinItem(-1, T("自动配对 (暹罗 ↔ 胖狸花)", "Smart Auto-Pair (Siamese ↔ Dark Tabby)"));
             _miPartnerSkinRoot.DropDownItems.Add(new ToolStripSeparator());
-            AddPartnerSkinItem((int)CatSkin.Siamese, T("瘦长暹罗猫 (Siamese)", "Slender Siamese"));
-            AddPartnerSkinItem((int)CatSkin.DarkTabby, T("胖黑虎斑狸花 (Dark Tabby)", "Chonky Dark Tabby"));
-            AddPartnerSkinItem((int)CatSkin.Black, T("黑猫 (Midnight)", "Midnight (Black)"));
-            AddPartnerSkinItem((int)CatSkin.Orange, T("橘猫 (Marmalade)", "Marmalade (Orange)"));
-            AddPartnerSkinItem((int)CatSkin.Tuxedo, T("奶牛猫 (Tuxedo)", "Tuxedo (Bow Tie)"));
-            AddPartnerSkinItem((int)CatSkin.Calico, T("三花猫 (Calico)", "Calico"));
-            AddPartnerSkinItem((int)CatSkin.Smoke, T("银渐层蓝猫 (Smoke)", "Smoke Tabby"));
+            AddPartnerSkinItem((int)CatSkin.Siamese, T("暹罗猫 (Siamese)", "Siamese"));
+            AddPartnerSkinItem((int)CatSkin.DarkTabby, T("黑烟虎斑狸花 (Dark Tabby)", "Dark Tabby"));
         }
 
         private void AddPartnerSkinItem(int skinVal, string label)
@@ -835,6 +914,10 @@ namespace CatCursorApp
         private void SetPersonality(CatPersonality p)
         {
             _personality = p;
+            _shooPhase = 0;
+            _pouncePhase = 0;
+            _pounceArcLift = 0f;
+            _pounceTeaseAccum = 0f;
             _moodIgnoreTimer = 0f;
             _chasePendingTime = 0f;
             _wasCursorOnCat = false;
@@ -880,6 +963,7 @@ namespace CatCursorApp
         private void SetFollowMode(FollowMode mode)
         {
             _followMode = mode;
+            if (mode == FollowMode.InstantLock) _shooPhase = 0;
             _forceRender = true;
             if (_miFollowYarn != null) _miFollowYarn.Checked = (mode == FollowMode.YarnChase);
             if (_miFollowSnappy != null) _miFollowSnappy.Checked = (mode == FollowMode.Snappy);

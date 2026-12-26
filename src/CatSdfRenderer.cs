@@ -305,35 +305,8 @@ namespace CatCursorApp
             dTail = Math.Min(dTail, SdRoundCone(p, sc.T5, sc.T6, 2.7f * tl, 2.5f * tl));
             d = Smin(d, dTail, 3.0f);
 
-            // 6. Optional cute collar / bow-tie for Tuxedo & Smoke!
-            float dCollar = 1e6f;
-            if (sc.Skin == CatSkin.Tuxedo || sc.Skin == CatSkin.Smoke)
-            {
-                Vec3 collarC = Vec3.Lerp(sc.Chest, sc.Neck, 0.55f) + sc.BodyF * 1.5f;
-                Vec3 cp = p - collarC;
-                float cy = Vec3.Dot(cp, sc.BodyU);
-                float cr = (float)Math.Sqrt(cp.X * cp.X + cp.Y * cp.Y + cp.Z * cp.Z - cy * cy + 1e-6f);
-                float dBand = (float)Math.Sqrt((cr - 10.6f) * (cr - 10.6f) + cy * cy) - 1.9f;
-                if (sc.Skin == CatSkin.Tuxedo)
-                {
-                    // Cute red bow tie in front of neck
-                    Vec3 bowC = collarC + sc.BodyF * 11.2f - sc.BodyU * 1.2f;
-                    float dBowL = SdRoundCone(p, bowC, bowC + sc.BodyR * 5.2f + sc.BodyU * 0.6f, 2.0f, 3.4f);
-                    float dBowR = SdRoundCone(p, bowC, bowC - sc.BodyR * 5.2f + sc.BodyU * 0.6f, 2.0f, 3.4f);
-                    dCollar = Math.Min(dBand, Math.Min(dBowL, dBowR));
-                }
-                else
-                {
-                    // Cute red collar + little silver bell for Smoke tabby
-                    Vec3 bellC = collarC + sc.BodyF * 11.5f - sc.BodyU * 2.5f;
-                    dCollar = Math.Min(dBand, SdSphere(p, bellC, 3.1f));
-                }
-                d = Math.Min(d, dCollar);
-            }
-
             // Identify closest material region
-            if (dCollar <= d + 0.05f) matId = 5;
-            else if (dEars < dHead - 0.5f && dEars <= d + 1.2f) matId = 2;
+            if (dEars < dHead - 0.5f && dEars <= d + 1.2f) matId = 2;
             else if (dHead <= dBody + 1.0f && dHead <= dLegs && dHead <= dTail) matId = 1;
             else if (dTail <= dBody && dTail <= dLegs) matId = 4;
             else
@@ -389,224 +362,76 @@ namespace CatCursorApp
             float rimR = 0.42f, rimG = 0.42f, rimB = 0.45f;
             float diffBoost = 0.26f;
 
-            switch (sc.Skin)
+            if (sc.Skin == CatSkin.Siamese)
             {
-                case CatSkin.Orange:
-                    // Marmalade orange tabby with 3D stripes + warm cream belly/muzzle
-                    cr = 0.93f; cg = 0.56f; cb = 0.21f;
-                    rimR = 1.0f; rimG = 0.80f; rimB = 0.50f; rimStrength = 0.30f;
-                    if (matId == 4)
-                    {
-                        // Tail stripes
-                        float wave = (float)Math.Sin((p - sc.T0).Length() * 0.72f);
-                        if (wave > 0.22f) { cr = 0.76f; cg = 0.36f; cb = 0.08f; }
-                    }
-                    else if (matId == 1)
-                    {
-                        // Cream muzzle & cheeks + forehead M tabby stripes
-                        float muzzle = SmoothStep(11f, 16f, hlz) * SmoothStep(2f, -9f, hly) * SmoothStep(13f, 5f, Math.Abs(hlx));
-                        cr += (0.99f - cr) * muzzle * 0.75f;
-                        cg += (0.91f - cg) * muzzle * 0.75f;
-                        cb += (0.76f - cb) * muzzle * 0.75f;
-                        if (hly > 6.5f && hlz > 4f && Math.Abs(hlx) < 11f)
-                        {
-                            float s3 = (float)Math.Cos(hlx * 0.72f);
-                            if (s3 > 0.48f) { cr = 0.76f; cg = 0.36f; cb = 0.08f; }
-                        }
-                    }
-                    else if (matId == 3)
-                    {
-                        // Cute lighter paws
-                        cr = 0.98f; cg = 0.87f; cb = 0.70f;
-                    }
-                    else if (matId == 0)
-                    {
-                        // Back stripes + cream belly
-                        if (bly > 2f)
-                        {
-                            float stripe = (float)Math.Sin(blz * 0.44f);
-                            if (stripe > 0.25f) { cr = 0.76f; cg = 0.36f; cb = 0.08f; }
-                        }
-                        float belly = SmoothStep(0f, -8f, bly) * SmoothStep(10f, 3f, Math.Abs(blx));
-                        cr += (0.99f - cr) * belly * 0.8f;
-                        cg += (0.90f - cg) * belly * 0.8f;
-                        cb += (0.74f - cb) * belly * 0.8f;
-                    }
-                    break;
-
-                case CatSkin.Tuxedo:
-                    // Sleek black coat + white bib, white muzzle blaze, white socks, red bow tie!
-                    cr = 0.08f; cg = 0.085f; cb = 0.10f;
-                    rimR = 0.40f; rimG = 0.42f; rimB = 0.48f; rimStrength = 0.34f;
-                    if (matId == 5)
-                    {
-                        cr = 0.85f; cg = 0.16f; cb = 0.18f; rimR = 1.0f; rimG = 0.55f; rimB = 0.55f;
-                    }
-                    else if (matId == 3)
-                    {
-                        // White socks!
-                        cr = 0.96f; cg = 0.96f; cb = 0.95f;
-                    }
-                    else if (matId == 1)
-                    {
-                        // Classic inverted-V tuxedo face blaze
-                        float blaze = SmoothStep(9f, 14f, hlz) * SmoothStep(6f, -5f, hly) * SmoothStep(11f - hly * 0.6f, 4f, Math.Abs(hlx));
-                        if (blaze > 0.35f) { cr = 0.96f; cg = 0.96f; cb = 0.95f; }
-                    }
-                    else if (matId == 0)
-                    {
-                        float bib = SmoothStep(2f, 10f, blz) * SmoothStep(10f, 3f, Math.Abs(blx)) * SmoothStep(6f, -4f, bly);
-                        if (bib > 0.25f) { cr = 0.96f; cg = 0.96f; cb = 0.95f; }
-                    }
-                    break;
-
-                case CatSkin.Calico:
-                    // Creamy white with warm ginger & espresso patches
-                    cr = 0.97f; cg = 0.95f; cb = 0.91f;
-                    rimR = 1.0f; rimG = 0.98f; rimB = 0.94f; rimStrength = 0.16f;
-                    if (matId == 4)
-                    {
-                        float td = (p - sc.T0).Length();
-                        if (td > 26f) { cr = 0.22f; cg = 0.15f; cb = 0.12f; }
-                        else if (td > 10f) { cr = 0.90f; cg = 0.50f; cb = 0.18f; }
-                    }
-                    else if (matId == 1 || matId == 2)
-                    {
-                        // Ginger patch over left ear/side, dark chocolate patch over right ear
-                        if (hlx > 3f && hly > 2f) { cr = 0.91f; cg = 0.51f; cb = 0.18f; }
-                        else if (hlx < -5f && hly > 5f) { cr = 0.24f; cg = 0.16f; cb = 0.13f; }
-                    }
-                    else if (matId == 0)
-                    {
-                        float n1 = (float)Math.Sin(blx * 0.18f + blz * 0.14f) * (float)Math.Cos(bly * 0.16f);
-                        if (n1 > 0.32f && bly > -2f) { cr = 0.90f; cg = 0.50f; cb = 0.18f; }
-                        else if (n1 < -0.42f && bly > -1f) { cr = 0.23f; cg = 0.16f; cb = 0.13f; }
-                    }
-                    break;
-
-                case CatSkin.Siamese:
-                    // Adorable Seal-Point Siamese: warm cream fur, soft toasted mocha back saddle, warm espresso-chocolate mask/ears/paws/tail
-                    cr = 0.93f; cg = 0.88f; cb = 0.79f;
-                    rimR = 1.0f; rimG = 0.96f; rimB = 0.88f; rimStrength = 0.18f;
-                    if (matId == 2 || matId == 3 || matId == 4)
-                    {
-                        cr = 0.21f; cg = 0.15f; cb = 0.12f;
-                        rimR = 0.54f; rimG = 0.43f; rimB = 0.35f; rimStrength = 0.26f;
-                    }
-                    else if (matId == 1)
-                    {
-                        // Soft fuzzy espresso-chocolate mask blending gently into creamy cheeks
-                        float rFace = (float)Math.Sqrt(hlx * hlx + (hly + 0.8f) * (hly + 0.8f));
-                        float mask = SmoothStep(6.0f, 15.2f, hlz) * SmoothStep(16.2f, 6.8f, rFace);
-                        cr += (0.20f - cr) * mask;
-                        cg += (0.145f - cg) * mask;
-                        cb += (0.115f - cb) * mask;
-                    }
-                    else if (matId == 0)
-                    {
-                        // Gentle toasted warm mocha back saddle fading smoothly to creamy chest & belly
-                        float saddle = SmoothStep(-2.5f, 6.5f, bly) * SmoothStep(14.5f, 4.5f, Math.Abs(blx)) * SmoothStep(15.0f, -1.0f, blz);
-                        cr += (0.48f - cr) * saddle * 0.72f;
-                        cg += (0.40f - cg) * saddle * 0.72f;
-                        cb += (0.34f - cb) * saddle * 0.72f;
-                    }
-                    break;
-
-                case CatSkin.DarkTabby:
-                    // Chonky Black-Smoke Ghost Tabby (黑烟虎斑狸花): charcoal-smoke undercoat, obsidian tiger stripes, signature silvery chest ruff!
-                    cr = 0.19f; cg = 0.195f; cb = 0.205f;
-                    rimR = 0.60f; rimG = 0.62f; rimB = 0.65f; rimStrength = 0.34f; diffBoost = 0.24f;
-                    if (matId == 3)
-                    {
-                        // Solid velvet black paws
-                        cr = 0.048f; cg = 0.050f; cb = 0.056f;
-                    }
-                    else if (matId == 2)
-                    {
-                        // Charcoal-black ears
-                        cr = 0.082f; cg = 0.084f; cb = 0.090f;
-                    }
-                    else if (matId == 4)
-                    {
-                        // Obsidian ringed tabby tail
-                        float td = (p - sc.T0).Length();
-                        if (td > 34f || (float)Math.Sin(td * 0.78f) > 0.08f) { cr = 0.048f; cg = 0.050f; cb = 0.056f; }
-                    }
-                    else if (matId == 1)
-                    {
-                        // Subtle silvery cheek dust + dark forehead M-mark & cheek tabby stripes
-                        float cheekDust = SmoothStep(2.0f, -8.0f, hly) * SmoothStep(7.0f, 15.0f, Math.Abs(hlx)) * 0.22f;
-                        cr += 0.12f * cheekDust; cg += 0.12f * cheekDust; cb += 0.13f * cheekDust;
-                        float mStripe = (hly > 4.5f && hlz > 3.0f && Math.Abs(hlx) < 13.0f) ? SmoothStep(0.18f, 0.58f, (float)Math.Cos(hlx * 0.74f)) : 0f;
-                        float cheekStripe = (hly < 2.5f && hly > -9.0f && Math.Abs(hlx) > 8.0f) ? SmoothStep(0.15f, 0.55f, (float)Math.Sin(hly * 0.85f)) : 0f;
-                        float sAmt = Math.Max(mStripe, cheekStripe);
-                        cr += (0.048f - cr) * sAmt;
-                        cg += (0.050f - cg) * sAmt;
-                        cb += (0.056f - cb) * sAmt;
-                    }
-                    else if (matId == 0)
-                    {
-                        // Silvery smoke undercoat sheen + signature silver-white throat/chest ruff + bold obsidian tiger stripes
-                        float flankSheen = SmoothStep(5.0f, -6.0f, bly) * 0.42f;
-                        cr += 0.10f * flankSheen; cg += 0.105f * flankSheen; cb += 0.11f * flankSheen;
-                        float spine = SmoothStep(5.8f, 2.2f, Math.Abs(blx)) * SmoothStep(3.0f, 8.5f, bly);
-                        float wave = (float)Math.Sin(blz * 0.46f + Math.Abs(blx) * 0.22f + (float)Math.Sin(bly * 0.28f) * 1.0f);
-                        float ribs = SmoothStep(0.18f, 0.62f, wave) * SmoothStep(-9.5f, -0.5f, bly);
-                        float stripe = Math.Max(spine, ribs * SmoothStep(14.0f, 6.5f, blz));
-                        cr += (0.046f - cr) * stripe;
-                        cg += (0.048f - cg) * stripe;
-                        cb += (0.054f - cb) * stripe;
-                        // Signature silver-grey throat/chest tuft right under the chin!
-                        float ruff = SmoothStep(4.5f, 12.0f, blz) * SmoothStep(9.5f, 2.5f, Math.Abs(blx)) * SmoothStep(-6.5f, 1.5f, bly) * SmoothStep(7.5f, 2.5f, bly);
-                        cr += (0.64f - cr) * ruff * 0.68f;
-                        cg += (0.66f - cg) * ruff * 0.68f;
-                        cb += (0.68f - cb) * ruff * 0.68f;
-                    }
-                    break;
-
-                case CatSkin.Smoke:
-                    // Cool silver-grey tabby + red collar & silver bell
-                    cr = 0.54f; cg = 0.57f; cb = 0.62f;
-                    rimR = 0.82f; rimG = 0.86f; rimB = 0.92f; rimStrength = 0.28f;
-                    if (matId == 5)
-                    {
-                        Vec3 collarC = Vec3.Lerp(sc.Chest, sc.Neck, 0.55f) + sc.BodyF * 1.5f;
-                        Vec3 bellC = collarC + sc.BodyF * 11.5f - sc.BodyU * 2.5f;
-                        if (SdSphere(p, bellC, 3.4f) < 0.25f) { cr = 0.95f; cg = 0.95f; cb = 0.92f; } // bell!
-                        else { cr = 0.84f; cg = 0.18f; cb = 0.20f; } // red collar
-                    }
-                    else if (matId == 4)
-                    {
-                        if ((float)Math.Sin((p - sc.T0).Length() * 0.72f) > 0.25f) { cr = 0.35f; cg = 0.38f; cb = 0.44f; }
-                    }
-                    else if (matId == 1 && hly > 6.5f && hlz > 4f && Math.Abs(hlx) < 11f)
-                    {
-                        if ((float)Math.Cos(hlx * 0.72f) > 0.48f) { cr = 0.34f; cg = 0.37f; cb = 0.43f; }
-                    }
-                    else if (matId == 0 && bly > 1f)
-                    {
-                        if ((float)Math.Sin(blz * 0.44f) > 0.28f) { cr = 0.36f; cg = 0.39f; cb = 0.45f; }
-                    }
-                    break;
-
-                default: // CatSkin.Black (Midnight iconic sculpted black cat!)
-                    cr = 0.045f; cg = 0.048f; cb = 0.058f;
-                    rimR = 0.36f; rimG = 0.37f; rimB = 0.42f;
-                    rimStrength = 0.42f;
-                    diffBoost = 0.16f;
-                    break;
-            }
-
-            // Cute soft pink inner ear on front face of ears for light/striped coats
-            if (matId == 2 && sc.Skin != CatSkin.Black && sc.Skin != CatSkin.Siamese && sc.Skin != CatSkin.DarkTabby)
-            {
-                float frontEar = Vec3.Dot(n, sc.HeadF);
-                if (frontEar > 0.55f)
+                // Adorable Seal-Point Siamese: warm cream fur, soft toasted mocha back saddle, warm espresso-chocolate mask/ears/paws/tail
+                cr = 0.93f; cg = 0.88f; cb = 0.79f;
+                rimR = 1.0f; rimG = 0.96f; rimB = 0.88f; rimStrength = 0.18f;
+                if (matId == 2 || matId == 3 || matId == 4)
                 {
-                    float eBlend = SmoothStep(0.55f, 0.88f, frontEar) * 0.65f;
-                    cr += (0.96f - cr) * eBlend;
-                    cg += (0.72f - cg) * eBlend;
-                    cb += (0.75f - cb) * eBlend;
+                    cr = 0.21f; cg = 0.15f; cb = 0.12f;
+                    rimR = 0.54f; rimG = 0.43f; rimB = 0.35f; rimStrength = 0.26f;
+                }
+                else if (matId == 1)
+                {
+                    float rFace = (float)Math.Sqrt(hlx * hlx + (hly + 0.8f) * (hly + 0.8f));
+                    float mask = SmoothStep(6.0f, 15.2f, hlz) * SmoothStep(16.2f, 6.8f, rFace);
+                    cr += (0.20f - cr) * mask;
+                    cg += (0.145f - cg) * mask;
+                    cb += (0.115f - cb) * mask;
+                }
+                else if (matId == 0)
+                {
+                    float saddle = SmoothStep(-2.5f, 6.5f, bly) * SmoothStep(14.5f, 4.5f, Math.Abs(blx)) * SmoothStep(15.0f, -1.0f, blz);
+                    cr += (0.48f - cr) * saddle * 0.72f;
+                    cg += (0.40f - cg) * saddle * 0.72f;
+                    cb += (0.34f - cb) * saddle * 0.72f;
+                }
+            }
+            else
+            {
+                // Chonky Black-Smoke Ghost Tabby (黑烟虎斑狸花): charcoal-smoke undercoat, obsidian tiger stripes, signature silvery chest ruff!
+                cr = 0.19f; cg = 0.195f; cb = 0.205f;
+                rimR = 0.60f; rimG = 0.62f; rimB = 0.65f; rimStrength = 0.34f; diffBoost = 0.24f;
+                if (matId == 3)
+                {
+                    cr = 0.048f; cg = 0.050f; cb = 0.056f;
+                }
+                else if (matId == 2)
+                {
+                    cr = 0.082f; cg = 0.084f; cb = 0.090f;
+                }
+                else if (matId == 4)
+                {
+                    float td = (p - sc.T0).Length();
+                    if (td > 34f || (float)Math.Sin(td * 0.78f) > 0.08f) { cr = 0.048f; cg = 0.050f; cb = 0.056f; }
+                }
+                else if (matId == 1)
+                {
+                    float cheekDust = SmoothStep(2.0f, -8.0f, hly) * SmoothStep(7.0f, 15.0f, Math.Abs(hlx)) * 0.22f;
+                    cr += 0.12f * cheekDust; cg += 0.12f * cheekDust; cb += 0.13f * cheekDust;
+                    float mStripe = (hly > 4.5f && hlz > 3.0f && Math.Abs(hlx) < 13.0f) ? SmoothStep(0.18f, 0.58f, (float)Math.Cos(hlx * 0.74f)) : 0f;
+                    float cheekStripe = (hly < 2.5f && hly > -9.0f && Math.Abs(hlx) > 8.0f) ? SmoothStep(0.15f, 0.55f, (float)Math.Sin(hly * 0.85f)) : 0f;
+                    float sAmt = Math.Max(mStripe, cheekStripe);
+                    cr += (0.048f - cr) * sAmt;
+                    cg += (0.050f - cg) * sAmt;
+                    cb += (0.056f - cb) * sAmt;
+                }
+                else if (matId == 0)
+                {
+                    float flankSheen = SmoothStep(5.0f, -6.0f, bly) * 0.42f;
+                    cr += 0.10f * flankSheen; cg += 0.105f * flankSheen; cb += 0.11f * flankSheen;
+                    float spine = SmoothStep(5.8f, 2.2f, Math.Abs(blx)) * SmoothStep(3.0f, 8.5f, bly);
+                    float wave = (float)Math.Sin(blz * 0.46f + Math.Abs(blx) * 0.22f + (float)Math.Sin(bly * 0.28f) * 1.0f);
+                    float ribs = SmoothStep(0.18f, 0.62f, wave) * SmoothStep(-9.5f, -0.5f, bly);
+                    float stripe = Math.Max(spine, ribs * SmoothStep(14.0f, 6.5f, blz));
+                    cr += (0.046f - cr) * stripe;
+                    cg += (0.048f - cg) * stripe;
+                    cb += (0.054f - cb) * stripe;
+                    float ruff = SmoothStep(4.5f, 12.0f, blz) * SmoothStep(9.5f, 2.5f, Math.Abs(blx)) * SmoothStep(-6.5f, 1.5f, bly) * SmoothStep(7.5f, 2.5f, bly);
+                    cr += (0.64f - cr) * ruff * 0.68f;
+                    cg += (0.66f - cg) * ruff * 0.68f;
+                    cb += (0.68f - cb) * ruff * 0.68f;
                 }
             }
 
@@ -649,21 +474,16 @@ namespace CatCursorApp
                 {
                     Pose3D pose = sc.Pose;
                     // Eye colors per coat
-                    float erR, erG, erB; // ring / iris
+                    float erR, erG, erB; // iris
                     float puR, puG, puB; // pupil
-                    bool hollow = (sc.Skin == CatSkin.Black);
+                    bool hollow = false;
 
-                    if (sc.Skin == CatSkin.Black) { erR = 0.92f; erG = 0.72f; erB = 0.24f; puR = 0.04f; puG = 0.04f; puB = 0.05f; }
-                    else if (sc.Skin == CatSkin.Tuxedo) { erR = 0.42f; erG = 0.84f; erB = 0.34f; puR = 0.05f; puG = 0.06f; puB = 0.07f; }
-                    else if (sc.Skin == CatSkin.Siamese) { erR = 0.52f; erG = 0.79f; erB = 0.98f; puR = 0.04f; puG = 0.06f; puB = 0.12f; }
-                    else if (sc.Skin == CatSkin.Calico) { erR = 0.40f; erG = 0.76f; erB = 0.58f; puR = 0.06f; puG = 0.06f; puB = 0.06f; }
-                    else if (sc.Skin == CatSkin.Smoke) { erR = 0.95f; erG = 0.78f; erB = 0.24f; puR = 0.06f; puG = 0.06f; puB = 0.07f; }
-                    else if (sc.Skin == CatSkin.DarkTabby) { erR = 0.84f; erG = 0.87f; erB = 0.46f; puR = 0.05f; puG = 0.05f; puB = 0.06f; }
-                    else { erR = 0.99f; erG = 0.95f; erB = 0.85f; puR = 0.10f; puG = 0.05f; puB = 0.02f; } // Orange
+                    if (sc.Skin == CatSkin.Siamese) { erR = 0.52f; erG = 0.79f; erB = 0.98f; puR = 0.04f; puG = 0.06f; puB = 0.12f; }
+                    else { erR = 0.84f; erG = 0.87f; erB = 0.46f; puR = 0.05f; puG = 0.05f; puB = 0.06f; }
 
-                    float lidR = hollow ? erR : 0.18f;
-                    float lidG = hollow ? erG : 0.11f;
-                    float lidB = hollow ? erB : 0.08f;
+                    float lidR = (sc.Skin == CatSkin.DarkTabby) ? erR : 0.18f;
+                    float lidG = (sc.Skin == CatSkin.DarkTabby) ? erG : 0.11f;
+                    float lidB = (sc.Skin == CatSkin.DarkTabby) ? erB : 0.08f;
 
                     if (pose.EyeDizzy > 0.4f)
                     {
@@ -763,20 +583,16 @@ namespace CatCursorApp
                         b += (mb - b) * mm;
                     }
                 }
-                else if (sc.Skin != CatSkin.Black)
+                else
                 {
-                    // Tiny cute pink/dark nose on non-black coats
+                    // Tiny cute espresso/charcoal nose on both Siamese & Dark Tabby
                     float nd = (float)Math.Sqrt((noseX / 2.2f) * (noseX / 2.2f) + (noseY / 1.5f) * (noseY / 1.5f));
                     float nm = SmoothStep(1.1f, 0.72f, nd);
                     if (nm > 0.01f)
                     {
-                    bool darkNose = (sc.Skin == CatSkin.Siamese || sc.Skin == CatSkin.DarkTabby);
-                    float nr = darkNose ? 0.11f : 0.90f;
-                    float ng = darkNose ? 0.09f : 0.50f;
-                    float nb = darkNose ? 0.09f : 0.54f;
-                        r += (nr - r) * nm;
-                        g += (ng - g) * nm;
-                        b += (nb - b) * nm;
+                        r += (0.11f - r) * nm;
+                        g += (0.09f - g) * nm;
+                        b += (0.09f - b) * nm;
                     }
                 }
 

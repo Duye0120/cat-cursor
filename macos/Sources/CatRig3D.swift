@@ -500,6 +500,90 @@ enum CatRig3D {
             p.mouthOpen = 0.34 + max(0, pant) * 0.42
             p.fxSweat = 1
             p.shadowScale = 1.15
+
+        case .pounceCrouch:
+            let u = clamp(stateTime / 0.85, 0, 1)
+            let wigPhase = stateTime * 23 + stateTime * stateTime * 11
+            let wigAmp = smoothStep(0.06, 0.24, u) * (1 - 0.30 * smoothStep(0.88, 1.0, u))
+            let wig = sinf(wigPhase) * wigAmp
+            let coil = smoothStep(0.82, 1.0, u)
+
+            p.rootY = -coil * 2.2
+            p.squash = 1 - coil * 0.13
+            p.pelvisX = wig * 5.8
+            p.pelvisY = 27.5 + u * 3.0 - coil * 2.5
+            p.pelvisZ = -15.5 - coil * 1.8
+            p.pelvisRoll = wig * 0.28
+
+            p.chestX = -wig * 0.9
+            p.chestY = 13.8 - coil * 1.5
+            p.chestZ = 15.2 + coil * 1.2
+            p.chestRoll = -wig * 0.08
+
+            p.headX = 0
+            p.headY = 26.8 - coil * 1.6
+            p.headZ = 25.0 + coil * 1.4
+            p.headYaw = clamp(lookX * 0.30, -0.32, 0.32)
+            p.headPitch = clamp(-0.20 + lookY * 0.20, -0.34, 0.12)
+            p.headRoll = -wig * 0.05
+
+            p.earLPitch = -0.22 - coil * 0.12; p.earRPitch = -0.22 - coil * 0.12
+            p.earLSplay = 0.24; p.earRSplay = 0.24
+
+            p.legFL = LegPose(9.4, 0, 22.0, 0.10)
+            p.legFR = LegPose(-9.4, 0, 22.0, 0.10)
+            p.legBL = LegPose(9.0 + wig * 1.6, max(0, wig) * 2.4, -15.0, 0.25)
+            p.legBR = LegPose(-9.0 + wig * 1.6, max(0, -wig) * 2.4, -15.0, 0.25)
+
+            p.tailLift = 0.22 + u * 0.14
+            p.tailSide = wig * 1.25
+            p.tailCurlUp = 0.26
+            p.tailCurlSide = wig * 0.85
+            p.tailWave = 0.95
+            p.tailPhase = stateTime * 16
+            p.eyeOpen = 1
+            p.shadowScale = 1.18
+
+        case .pounceLeap:
+            let u = clamp(stateTime / 0.42, 0, 1)
+            let arc = sinf(u * pi)
+            let launch = 1 - smoothStep(0.0, 0.42, u)
+            let land = smoothStep(0.62, 1.0, u)
+            let impact = smoothStep(0.84, 0.98, u)
+
+            p.rootY = arc * 25.0
+            p.rootPitch = -launch * 0.34 + land * 0.28
+            p.squash = 1 + arc * 0.15 - impact * 0.16
+
+            p.pelvisY = 23.0 + arc * 2.5
+            p.pelvisZ = -16.5 - arc * 2.5
+            p.chestY = 25.0 + arc * 3.0 - land * 4.0
+            p.chestZ = 14.5 + arc * 3.0
+
+            p.headY = 41.5 + arc * 2.5 - land * 5.0
+            p.headZ = 25.5 + arc * 3.0
+            p.headYaw = clamp(lookX * 0.22, -0.24, 0.24)
+            p.headPitch = 0.10 + land * 0.14
+
+            p.earLPitch = -0.46; p.earRPitch = -0.46
+            p.earLSplay = 0.24; p.earRSplay = 0.24
+
+            p.legFL = LegPose(10.2, 3.0 + arc * 10.5, 23.0 + arc * 11.5, 0)
+            p.legFR = LegPose(-10.2, 3.0 + arc * 10.5, 23.0 + arc * 11.5, 0)
+            p.legBL = LegPose(8.8, arc * 8.5, -17.0 - arc * 10.5 + land * 6.0, 0.15)
+            p.legBR = LegPose(-8.8, arc * 8.5, -17.0 - arc * 10.5 + land * 6.0, 0.15)
+
+            p.tailLift = 0.38 + arc * 0.26
+            p.tailCurlUp = 0.12
+            p.tailWave = 0.55
+            p.tailPhase = stateTime * 13
+            p.tailGround = 0
+
+            p.eyeOpen = 1
+            p.fxImpactL = impact
+            p.fxImpactR = impact
+            p.shadowScale = 1.0 - arc * 0.36
+            p.shadowAlpha = 1.0 - arc * 0.40
         }
 
         if showMeowBubble && p.fxMeow < 0.1 { p.fxMeow = 1 }

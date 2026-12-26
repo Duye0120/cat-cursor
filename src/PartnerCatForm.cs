@@ -96,11 +96,7 @@ namespace CatCursorApp
         {
             if (overrideSkinIndex >= 0 && overrideSkinIndex <= (int)CatSkin.DarkTabby)
                 return (CatSkin)overrideSkinIndex;
-            if (mainSkin == CatSkin.Siamese) return CatSkin.DarkTabby;
-            if (mainSkin == CatSkin.DarkTabby) return CatSkin.Siamese;
-            if (mainSkin == CatSkin.Black) return CatSkin.Orange;
-            if (mainSkin == CatSkin.Orange) return CatSkin.Black;
-            return CatSkin.Siamese;
+            return (mainSkin == CatSkin.Siamese) ? CatSkin.DarkTabby : CatSkin.Siamese;
         }
 
         public void ResetNear(float mainX, float mainY, float scale)

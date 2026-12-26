@@ -4,13 +4,8 @@ namespace CatCursorApp
 {
     public enum CatSkin
     {
-        Black = 0,
-        Orange = 1,
-        Tuxedo = 2,
-        Calico = 3,
-        Siamese = 4,
-        Smoke = 5,
-        DarkTabby = 6
+        Siamese = 0,
+        DarkTabby = 1
     }
 
     public enum CatState
@@ -33,7 +28,9 @@ namespace CatCursorApp
         SpinAndFall,
         Stretch,
         Typing,
-        Tired
+        Tired,
+        PounceCrouch,
+        PounceLeap
     }
 
     public enum FollowMode

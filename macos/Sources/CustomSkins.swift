@@ -276,6 +276,8 @@ final class CustomSkinPack {
         case .lieDown: return (pick("lie_down", "liedown", "sleep", "rest", "idle"), false)
         case .sleep: return (pick("sleep", "rest", "idle"), false)
         case .tired: return (pick("tired", "pant", "rest", "sleep", "sit", "idle"), false)
+        case .pounceCrouch: return (pick("pounce_crouch", "crouch", "drag", "stretch", "idle"), false)
+        case .pounceLeap: return (pick("pounce_leap", "pounce", "jump", "click", "run", "idle"), false)
         case .wakeUp: return (pick("wake_up", "wakeup", "stretch", "idle"), false)
         case .sit: return pickDirectional(dir, "sit", "idle")
         case .typing: return (pick("typing", "type", "bongo", "idle"), false)
@@ -376,6 +378,19 @@ final class CustomSkinPack {
         case .meow:
             let p = sin(min(1, st / 0.25) * .pi)
             offsetY = p * 4.5 * scale * animAmt
+        case .pounceCrouch:
+            let wig = sin(st * 26 + st * st * 10)
+            offsetX = wig * 3.8 * scale
+            offsetY = -5.5 * scale
+            squashX = 1.12
+            squashY = 0.84
+            rotDeg = -wig * 5.5
+        case .pounceLeap:
+            let arc = sin(min(1, st / 0.42) * .pi)
+            offsetY = arc * 22 * scale
+            squashX = 1.10
+            squashY = 0.92 + arc * 0.14
+            rotDeg = (facingX >= 0 ? -1 : 1) * (10 * arc - 6)
         default:
             break
         }

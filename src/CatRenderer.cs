@@ -69,22 +69,22 @@ namespace CatCursorApp
                 sg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 sg.Clear(Color.FromArgb(255, 238, 238, 236));
 
-                // Row 0: Bespoke real-life Siamese & Chonky Dark Tabby showcase (front + side + sleep) + other coats!
+                // Row 0: Real-life Siamese & Chonky Dark Tabby showcase (sit + side + sleep)
                 CatSkin[] coats = new CatSkin[]
                 {
-                    CatSkin.Siamese, CatSkin.Siamese, CatSkin.DarkTabby,
-                    CatSkin.DarkTabby, CatSkin.Black, CatSkin.Orange
+                    CatSkin.Siamese, CatSkin.Siamese, CatSkin.Siamese,
+                    CatSkin.DarkTabby, CatSkin.DarkTabby, CatSkin.DarkTabby
                 };
                 CatState[] cStates = new CatState[]
                 {
-                    CatState.Sit, CatState.Walk, CatState.Sit,
-                    CatState.Walk, CatState.Sit, CatState.Walk
+                    CatState.Sit, CatState.Walk, CatState.PounceCrouch,
+                    CatState.Sit, CatState.Walk, CatState.PounceLeap
                 };
-                float[] cYaws = new float[] { -18f, 68f, -18f, 52f, 18f, 35f };
+                float[] cYaws = new float[] { -18f, 68f, 62f, -18f, 52f, 62f };
                 string[] coatNames = new string[]
                 {
-                    "Siamese (Sit)", "Siamese (Side)", "Dark Tabby (Sit)",
-                    "Dark Tabby (Side)", "Midnight (Black)", "Marmalade (Orange)"
+                    "Siamese (Sit)", "Siamese (Side)", "Siamese (Pounce)",
+                    "Dark Tabby (Sit)", "Dark Tabby (Side)", "Dark Tabby (Leap)"
                 };
                 for (int c = 0; c < 6; c++)
                 {
@@ -110,7 +110,7 @@ namespace CatCursorApp
                 for (int c = 0; c < 6; c++)
                 {
                     Pose3D pose = CatRig3D.EvaluateClip(r1States[c], r1Times[c], 0.9f, 2.2f, 28f, 0f, 0f, r1States[c] == CatState.Meow, 0.7f, 0, 0);
-                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.56f, 1.02f, CatSkin.Black, pose, r1Yaws[c], false);
+                    CatSdfRenderer.RenderToBitmap(cellBmp, cg, cellW * 0.5f, cellW * 0.56f, 1.02f, (c % 2 == 0) ? CatSkin.Siamese : CatSkin.DarkTabby, pose, r1Yaws[c], false);
                     sg.DrawImageUnscaled(cellBmp, c * cellW, cellH);
                     sg.DrawString(r1Names[c], labelFont, labelBrush, new RectangleF(c * cellW, cellH + cellW - 8, cellW, 24), sf);
                 }
@@ -119,7 +119,7 @@ namespace CatCursorApp
                 for (int c = 0; c < 6; c++)
                 {
                     Pose3D pose;
-                    CatSkin sk = CatSkin.Black;
+                    CatSkin sk = CatSkin.DarkTabby;
                     float yaw = 22f;
                     bool bones = false;
                     string title;
@@ -141,13 +141,13 @@ namespace CatCursorApp
                     else if (c == 3)
                     {
                         pose = CatRig3D.EvaluateClip(CatState.Typing, 0.08f, 0.4f, 0f, 0f, 0f, 0f, false, 0.5f, 0, 10);
-                        sk = CatSkin.Orange;
+                        sk = CatSkin.Siamese;
                         title = "Typing Bongo";
                     }
                     else if (c == 4)
                     {
                         pose = CatRig3D.EvaluateClip(CatState.Walk, 0.4f, 0.4f, 1.8f, 0f, 0f, 0f, false, 0.5f, 0, 0);
-                        sk = CatSkin.Orange;
+                        sk = CatSkin.Siamese;
                         yaw = 135f;
                         title = "Walk Rear 135°";
                     }
@@ -307,7 +307,7 @@ namespace CatCursorApp
                         {
                             Pose3D pose = CatRig3D.EvaluateClip(CatState.Walk, (i * 0.02f) % 2.2f, i * 0.02f, i * 0.3f, 0f, 0.3f, -0.2f, false, 0.5f, 0, 0);
                             sw.Restart();
-                            gpu.RenderToBuffer(bd.Scan0, bd.Stride, g, 110f, 128f, 0.78f, (CatSkin)(i % 6), pose, (i * 12f) % 360f - 180f, false);
+                            gpu.RenderToBuffer(bd.Scan0, bd.Stride, g, 110f, 128f, 0.78f, (CatSkin)(i % 2), pose, (i * 12f) % 360f - 180f, false);
                             sw.Stop();
                             times[i] = sw.Elapsed.TotalMilliseconds;
                         }
@@ -333,14 +333,14 @@ namespace CatCursorApp
 
                 // CPU 4-thread fallback benchmark
                 Pose3D cp = CatRig3D.EvaluateClip(CatState.Walk, 0.3f, 0.3f, 1.5f, 0f, 0f, 0f, false, 0.5f, 0, 0);
-                CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, CatSkin.Orange, cp, 35f, false);
+                CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, CatSkin.DarkTabby, cp, 35f, false);
                 double[] cpuTimes = new double[frames];
                 Stopwatch csw = new Stopwatch();
                 for (int i = 0; i < frames; i++)
                 {
                     Pose3D pose = CatRig3D.EvaluateClip(CatState.Walk, (i * 0.02f) % 2.2f, i * 0.02f, i * 0.3f, 0f, 0.3f, -0.2f, false, 0.5f, 0, 0);
                     csw.Restart();
-                    CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, (CatSkin)(i % 6), pose, (i * 12f) % 360f - 180f, false);
+                    CatSdfRenderer.RenderToBitmap(bmp, g, 110f, 128f, 0.78f, (CatSkin)(i % 2), pose, (i * 12f) % 360f - 180f, false);
                     csw.Stop();
                     cpuTimes[i] = csw.Elapsed.TotalMilliseconds;
                 }

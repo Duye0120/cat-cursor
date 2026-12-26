@@ -411,6 +411,8 @@ namespace CatCursorApp
                 case CatState.LieDown: return Pick("lie_down", "liedown", "sleep", "rest", "idle");
                 case CatState.Sleep: return Pick("sleep", "rest", "idle");
                 case CatState.Tired: return Pick("tired", "pant", "rest", "sleep", "sit", "idle");
+                case CatState.PounceCrouch: return Pick("pounce_crouch", "crouch", "drag", "stretch", "idle");
+                case CatState.PounceLeap: return Pick("pounce_leap", "pounce", "jump", "click", "run", "idle");
                 case CatState.WakeUp: return Pick("wake_up", "wakeup", "stretch", "idle");
                 case CatState.Sit: return PickDirectional(dir, out matchedDir, "sit", "idle");
                 case CatState.Typing: return Pick("typing", "type", "bongo", "idle");
@@ -545,6 +547,23 @@ namespace CatCursorApp
                 float p = (float)Math.Sin(Math.Min(1f, st / 0.25f) * Math.PI);
                 offsetY = -p * 4.5f * scale * animAmt;
             }
+            else if (state == CatState.PounceCrouch)
+            {
+                float wig = (float)Math.Sin(st * 26.0 + st * st * 10.0);
+                offsetX = wig * 3.8f * scale;
+                offsetY = 5.5f * scale;
+                squashX = 1.12f;
+                squashY = 0.84f;
+                rotDeg = wig * 5.5f;
+            }
+            else if (state == CatState.PounceLeap)
+            {
+                float arc = (float)Math.Sin(Math.Min(1f, st / 0.42f) * Math.PI);
+                offsetY = -arc * 22f * scale;
+                squashX = 1.10f;
+                squashY = 0.92f + arc * 0.14f;
+                rotDeg = (facingX >= 0f ? 1f : -1f) * (10f * arc - 6f);
+            }
 
             bool flipH = !matchedDir
                          && (facingX < -0.15f)
@@ -561,7 +580,7 @@ namespace CatCursorApp
             g.Restore(gs);
 
             // Reuse all comic overlays (MEOW! bubble, hearts, dizzy stars, typing sparks, Sleep Zz)
-            CatRenderer.DrawOverlays(g, cx, cy, scale, CatSkin.Black, state, st, gt, showSpeechMeow, volumeScalar, typingHand, typingCombo);
+            CatRenderer.DrawOverlays(g, cx, cy, scale, CatSkin.Siamese, state, st, gt, showSpeechMeow, volumeScalar, typingHand, typingCombo);
         }
 
         public void Dispose()

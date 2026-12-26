@@ -1,12 +1,7 @@
 import Foundation
 
 enum CatSkin: String, CaseIterable {
-    case black
-    case orange
-    case tuxedo
-    case calico
     case siamese
-    case smoke
     case darkTabby
 }
 
@@ -30,6 +25,8 @@ enum CatState {
     case stretch
     case typing
     case tired
+    case pounceCrouch
+    case pounceLeap
 }
 
 enum FollowMode: String {

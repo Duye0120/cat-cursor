@@ -779,6 +779,111 @@ namespace CatCursorApp
                     p.ShadowScale = 1.15f;
                     break;
                 }
+
+                case CatState.PounceCrouch:
+                {
+                    // Iconic cat pre-pounce crouch: chest & chin pressed low, butt raised high & wiggling fast,
+                    // tail swishing low behind, hind paws treading for traction, wide locked-on hunter eyes!
+                    float u = Clamp(stateTime / 0.85f, 0f, 1f);
+                    float wigPhase = stateTime * 23f + stateTime * stateTime * 11f;
+                    float wigAmp = SmoothStep(0.06f, 0.24f, u) * (1f - 0.30f * SmoothStep(0.88f, 1.0f, u));
+                    float wig = (float)Math.Sin(wigPhase) * wigAmp;
+                    float coil = SmoothStep(0.82f, 1.0f, u);
+
+                    p.RootY = -coil * 2.2f;
+                    p.Squash = 1f - coil * 0.13f;
+
+                    // High wiggling haunches, super-low stealth chest
+                    p.PelvisX = wig * 5.8f;
+                    p.PelvisY = 27.5f + u * 3.0f - coil * 2.5f;
+                    p.PelvisZ = -15.5f - coil * 1.8f;
+                    p.PelvisRoll = wig * 0.28f;
+
+                    p.ChestX = -wig * 0.9f;
+                    p.ChestY = 13.8f - coil * 1.5f;
+                    p.ChestZ = 15.2f + coil * 1.2f;
+                    p.ChestRoll = -wig * 0.08f;
+
+                    // Chin tucked near ground, head steady like a gimbal locked on the yarn ball
+                    p.HeadX = 0f;
+                    p.HeadY = 26.8f - coil * 1.6f;
+                    p.HeadZ = 25.0f + coil * 1.4f;
+                    p.HeadYaw = Clamp(lookX * 0.30f, -0.32f, 0.32f);
+                    p.HeadPitch = Clamp(-0.20f + lookY * 0.20f, -0.34f, 0.12f);
+                    p.HeadRoll = -wig * 0.05f;
+
+                    // Focused predator ears angled forward/low
+                    p.EarLPitch = -0.22f - coil * 0.12f;
+                    p.EarRPitch = -0.22f - coil * 0.12f;
+                    p.EarLSplay = 0.24f;
+                    p.EarRSplay = 0.24f;
+
+                    // Front paws planted wide & forward; hind paws doing tiny alternating traction shuffles
+                    p.LegFL = new LegPose(9.4f, 0f, 22.0f, 0.10f);
+                    p.LegFR = new LegPose(-9.4f, 0f, 22.0f, 0.10f);
+                    p.LegBL = new LegPose(9.0f + wig * 1.6f, Math.Max(0f, wig) * 2.4f, -15.0f, 0.25f);
+                    p.LegBR = new LegPose(-9.0f + wig * 1.6f, Math.Max(0f, -wig) * 2.4f, -15.0f, 0.25f);
+
+                    // Tail held low and twitching briskly side-to-side
+                    p.TailLift = 0.22f + u * 0.14f;
+                    p.TailSide = wig * 1.25f;
+                    p.TailCurlUp = 0.26f;
+                    p.TailCurlSide = wig * 0.85f;
+                    p.TailWave = 0.95f;
+                    p.TailPhase = stateTime * 16f;
+                    p.EyeOpen = 1f; // zero blinking when locked on target!
+                    p.ShadowScale = 1.18f;
+                    break;
+                }
+
+                case CatState.PounceLeap:
+                {
+                    // Full parabolic mid-air cat pounce: spring off hind legs -> stretched superman glide -> paws-first catch!
+                    float u = Clamp(stateTime / 0.42f, 0f, 1f);
+                    float arc = (float)Math.Sin(u * (float)Math.PI);
+                    float launch = 1f - SmoothStep(0.0f, 0.42f, u);
+                    float land = SmoothStep(0.62f, 1.0f, u);
+                    float impact = SmoothStep(0.84f, 0.98f, u);
+
+                    p.RootY = arc * 25.0f;
+                    p.RootPitch = -launch * 0.34f + land * 0.28f;
+                    p.Squash = 1f + arc * 0.15f - impact * 0.16f;
+
+                    p.PelvisY = 23.0f + arc * 2.5f;
+                    p.PelvisZ = -16.5f - arc * 2.5f;
+                    p.ChestY = 25.0f + arc * 3.0f - land * 4.0f;
+                    p.ChestZ = 14.5f + arc * 3.0f;
+
+                    p.HeadY = 41.5f + arc * 2.5f - land * 5.0f;
+                    p.HeadZ = 25.5f + arc * 3.0f;
+                    p.HeadYaw = Clamp(lookX * 0.22f, -0.24f, 0.24f);
+                    p.HeadPitch = 0.10f + land * 0.14f;
+
+                    p.EarLPitch = -0.46f;
+                    p.EarRPitch = -0.46f;
+                    p.EarLSplay = 0.24f;
+                    p.EarRSplay = 0.24f;
+
+                    // Front paws reach far forward to grab the yarn ball; hind legs trail straight back then tuck for landing
+                    p.LegFL = new LegPose(10.2f, 3.0f + arc * 10.5f, 23.0f + arc * 11.5f, 0f);
+                    p.LegFR = new LegPose(-10.2f, 3.0f + arc * 10.5f, 23.0f + arc * 11.5f, 0f);
+                    p.LegBL = new LegPose(8.8f, arc * 8.5f, -17.0f - arc * 10.5f + land * 6.0f, 0.15f);
+                    p.LegBR = new LegPose(-8.8f, arc * 8.5f, -17.0f - arc * 10.5f + land * 6.0f, 0.15f);
+
+                    // Tail streams out behind like a rudder
+                    p.TailLift = 0.38f + arc * 0.26f;
+                    p.TailCurlUp = 0.12f;
+                    p.TailWave = 0.55f;
+                    p.TailPhase = stateTime * 13f;
+                    p.TailGround = 0f;
+
+                    p.EyeOpen = 1f;
+                    p.FxImpactL = impact;
+                    p.FxImpactR = impact;
+                    p.ShadowScale = 1.0f - arc * 0.36f;
+                    p.ShadowAlpha = 1.0f - arc * 0.40f;
+                    break;
+                }
             }
 
             if (showMeowBubble && p.FxMeow < 0.1f) p.FxMeow = 1f;

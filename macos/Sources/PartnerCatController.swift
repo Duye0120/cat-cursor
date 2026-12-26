@@ -75,13 +75,7 @@ final class PartnerCatController {
         if let raw = overrideRaw, let parsed = CatSkin(rawValue: raw) {
             return parsed
         }
-        switch mainSkin {
-        case .siamese: return .darkTabby
-        case .darkTabby: return .siamese
-        case .black: return .orange
-        case .orange: return .black
-        default: return .siamese
-        }
+        return (mainSkin == .siamese) ? .darkTabby : .siamese
     }
 
     func showNear(mainX: CGFloat, mainY: CGFloat, scale: CGFloat) {
