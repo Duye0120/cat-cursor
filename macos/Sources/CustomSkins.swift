@@ -160,8 +160,9 @@ final class CustomSkinPack {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
             proc.arguments = ["-qq", "-o", entry.url.path, "-d", tempDir.path]
-            try? proc.run()
+            guard (try? proc.run()) != nil else { return nil }
             proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
 
             loadFromDirectoryTree(pack: pack, dir: tempDir)
             return pack.fallback != nil ? pack : nil

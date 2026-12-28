@@ -40,6 +40,7 @@ namespace CatCursorApp
                     }
                     else if (k == "window_perch") _perchEnabled = (v != "0");
                     else if (k == "shoo_enabled") _shooEnabled = (v != "0");
+                    else if (k == "click_through") _fullClickThrough = (v == "1");
                     else if (k == "autohide_fullscreen") _autoHideFullscreen = (v != "0");
                     else if (k == "scale")
                     {
@@ -119,6 +120,7 @@ namespace CatCursorApp
                     "partner_skin=" + _partnerSkinOverride.ToString() + "\r\n" +
                     "window_perch=" + (_perchEnabled ? "1" : "0") + "\r\n" +
                     "shoo_enabled=" + (_shooEnabled ? "1" : "0") + "\r\n" +
+                    "click_through=" + (_fullClickThrough ? "1" : "0") + "\r\n" +
                     "autohide_fullscreen=" + (_autoHideFullscreen ? "1" : "0") + "\r\n" +
                     "bones=" + (_showBones ? "1" : "0") + "\r\n" +
                     "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
@@ -151,37 +153,81 @@ namespace CatCursorApp
             _isChinese = chinese;
             ContextMenuStrip oldMenu = _tray.ContextMenuStrip;
             _tray.ContextMenuStrip = BuildTrayMenu();
-            _tray.Text = T("桌面小猫光标（左键切猫｜右键菜单）", "Cat Cursor (Left-click: switch | Right-click: menu)");
+            _tray.Text = T("桌面小猫光标（左键设置面板｜右键快捷菜单）", "Cat Cursor (Left-click: Settings | Right-click: Menu)");
             if (oldMenu != null) oldMenu.Dispose();
             SaveSettings();
+            NotifySettingsForm();
         }
 
+        private void NotifySettingsForm()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.RefreshAll(true);
+            }
+        }
+
+        public void OpenSettingsWindow()
+        {
+            if (_settingsForm == null || _settingsForm.IsDisposed)
+            {
+                _settingsForm = new SettingsForm(this);
+                _settingsForm.FormClosed += delegate
+                {
+                    _settingsForm = null;
+                    TrimWorkingSet();
+                };
+                _settingsForm.Show();
+            }
+            else
+            {
+                if (_settingsForm.WindowState == FormWindowState.Minimized)
+                    _settingsForm.WindowState = FormWindowState.Normal;
+                _settingsForm.RefreshAll(true);
+            }
+            _settingsForm.Activate();
+            _settingsForm.BringToFront();
+        }
+
+        // Streamlined quick tray menu (full controls live cleanly in SettingsForm)
         private ContextMenuStrip BuildTrayMenu()
         {
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Opening += delegate
             {
+                if (_miSelfPlayAction != null)
+                {
+                    _miSelfPlayAction.Text = _selfPlayMode
+                        ? T("解除专注待机 · 叫小猫回来", "Wake from Solo Standby")
+                        : T("去任务栏专注待机", "Go to Taskbar Solo Standby");
+                }
                 if (_miShooAction != null)
                 {
-                    _miShooAction.Text = _selfPlayMode
-                        ? T("解除待机 · 叫小猫回来 (正在自己玩)", "Wake from Self-Play Standby")
-                        : ((_shooPhase != 0)
-                            ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
-                            : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner"));
+                    _miShooAction.Text = (_shooPhase != 0)
+                        ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
+                        : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner");
                 }
+                if (_miClickThrough != null) _miClickThrough.Checked = _fullClickThrough;
+                if (_miMuteSound != null) _miMuteSound.Checked = !_soundEnabled;
+                if (_miPause != null) _miPause.Checked = _paused;
             };
 
-            _miSiamese = new ToolStripMenuItem(T("暹罗猫 (Siamese)", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
-            _miDarkTabby = new ToolStripMenuItem(T("黑烟虎斑狸花 (Dark Tabby)", "Dark Tabby"), null, delegate { SetSkin(CatSkin.DarkTabby); });
+            ToolStripMenuItem miSettings = new ToolStripMenuItem(T("打开设置面板", "Open Preferences"), null, delegate { OpenSettingsWindow(); });
+            miSettings.Font = ModernTrayMenu.BoldFont;
+            menu.Items.Add(miSettings);
+            menu.Items.Add(new ToolStripSeparator());
+
+            _miSiamese = new ToolStripMenuItem(T("暹罗猫", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
+            _miDarkTabby = new ToolStripMenuItem(T("黑烟虎斑狸花", "Dark Tabby"), null, delegate { SetSkin(CatSkin.DarkTabby); });
             UpdateBuiltInSkinChecks();
             menu.Items.Add(_miSiamese);
             menu.Items.Add(_miDarkTabby);
 
-            ToolStripMenuItem accMenu = new ToolStripMenuItem(T("配饰换装 (3D 挂件)", "Dress Up (3D Accessories)"));
+            ToolStripMenuItem accMenu = new ToolStripMenuItem(T("配饰换装", "Dress Up"));
             _miAccNone = new ToolStripMenuItem(T("无配饰 (原生态裸猫)", "None (Natural)"), null, delegate { SetAccessory(CatAccessory.None); });
             _miAccBell = new ToolStripMenuItem(T("红项圈 + 小金铃铛", "Red Collar && Gold Bell"), null, delegate { SetAccessory(CatAccessory.BellCollar); });
             _miAccScarf = new ToolStripMenuItem(T("薄荷绿针织围巾", "Mint Knit Scarf"), null, delegate { SetAccessory(CatAccessory.Scarf); });
-            _miAccShades = new ToolStripMenuItem(T("酷炫飞行员墨镜 (合照同款)", "Aviator Sunglasses"), null, delegate { SetAccessory(CatAccessory.Sunglasses); });
+            _miAccShades = new ToolStripMenuItem(T("酷炫飞行员墨镜", "Aviator Sunglasses"), null, delegate { SetAccessory(CatAccessory.Sunglasses); });
             _miAccBow = new ToolStripMenuItem(T("樱花粉蝴蝶结", "Sakura Pink Bow"), null, delegate { SetAccessory(CatAccessory.PinkBow); });
             UpdateAccessoryChecks();
             accMenu.DropDownItems.Add(_miAccNone);
@@ -191,17 +237,12 @@ namespace CatCursorApp
             accMenu.DropDownItems.Add(_miAccBow);
             menu.Items.Add(accMenu);
 
-            _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤 (AI 生成 / 导入)", "Custom Skins (AI Agent / Import)"));
-            RebuildCustomSkinsMenu();
-            menu.Items.Add(_miCustomSkinsRoot);
-            menu.Items.Add(new ToolStripSeparator());
-
             ToolStripMenuItem persMenu = new ToolStripMenuItem(T("猫咪性格", "Cat Personality"));
-            _miPersAloof = new ToolStripMenuItem(T("高冷主子 (爱跟不跟 · 别碰本喵)", "Aloof Boss (Follows on Whim · No Touch)"), null, delegate { SetPersonality(CatPersonality.Aloof); });
-            _miPersCurious = new ToolStripMenuItem(T("好奇宝宝 (看情况慢半拍 · 默认)", "Curious Kitty (Balanced · Default)"), null, delegate { SetPersonality(CatPersonality.Curious); });
-            _miPersClingy = new ToolStripMenuItem(T("热情粘人 (百分百紧跟 · 秒呼噜)", "Clingy Puppy-Cat (Always Follows)"), null, delegate { SetPersonality(CatPersonality.Clingy); });
-            _miPersLazy = new ToolStripMenuItem(T("佛系懒猫 (慢吞吞 · 秒睡易喘气)", "Lazy Loaf (Slow · Naps Fast)"), null, delegate { SetPersonality(CatPersonality.Lazy); });
-            _miPersChaotic = new ToolStripMenuItem(T("跑酷戏精 (精力过剩 · 随机发疯)", "Chaotic Zoomies (Hyper · Random Spins)"), null, delegate { SetPersonality(CatPersonality.Chaotic); });
+            _miPersAloof = new ToolStripMenuItem(T("高冷主子", "Aloof Boss"), null, delegate { SetPersonality(CatPersonality.Aloof); });
+            _miPersCurious = new ToolStripMenuItem(T("好奇宝宝 (默认)", "Curious Kitty"), null, delegate { SetPersonality(CatPersonality.Curious); });
+            _miPersClingy = new ToolStripMenuItem(T("热情粘人", "Clingy Puppy-Cat"), null, delegate { SetPersonality(CatPersonality.Clingy); });
+            _miPersLazy = new ToolStripMenuItem(T("佛系懒猫", "Lazy Loaf"), null, delegate { SetPersonality(CatPersonality.Lazy); });
+            _miPersChaotic = new ToolStripMenuItem(T("跑酷戏精", "Chaotic Zoomies"), null, delegate { SetPersonality(CatPersonality.Chaotic); });
             UpdatePersonalityChecks();
             persMenu.DropDownItems.Add(_miPersAloof);
             persMenu.DropDownItems.Add(_miPersCurious);
@@ -210,190 +251,64 @@ namespace CatCursorApp
             persMenu.DropDownItems.Add(_miPersChaotic);
             menu.Items.Add(persMenu);
 
-            ToolStripMenuItem followMenu = new ToolStripMenuItem(T("跟随手感", "Follow Feel"));
-            _miFollowYarn = new ToolStripMenuItem(T("逗毛线球追逐 (Yarn Play)", "Yarn-Ball Play (Default)"), null, delegate { SetFollowMode(FollowMode.YarnChase); });
-            _miFollowSnappy = new ToolStripMenuItem(T("敏捷扑抓 (Snappy)", "Snappy Pounce"), null, delegate { SetFollowMode(FollowMode.Snappy); });
-            _miFollowChase = new ToolStripMenuItem(T("慵懒漫步 (Lazy Stroll)", "Lazy Stroll"), null, delegate { SetFollowMode(FollowMode.Chase); });
-            _miFollowLock = new ToolStripMenuItem(T("零延迟紧跟 (Instant Lock)", "Instant Lock (0-Lag)"), null, delegate { SetFollowMode(FollowMode.InstantLock); });
-            _miFollowYarn.Checked = (_followMode == FollowMode.YarnChase);
-            _miFollowSnappy.Checked = (_followMode == FollowMode.Snappy);
-            _miFollowChase.Checked = (_followMode == FollowMode.Chase);
-            _miFollowLock.Checked = (_followMode == FollowMode.InstantLock);
-            followMenu.DropDownItems.Add(_miFollowYarn);
-            followMenu.DropDownItems.Add(_miFollowSnappy);
-            followMenu.DropDownItems.Add(_miFollowChase);
-            followMenu.DropDownItems.Add(_miFollowLock);
-            menu.Items.Add(followMenu);
+            _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤", "Custom Skins"));
+            RebuildCustomSkinsMenu();
+            menu.Items.Add(_miCustomSkinsRoot);
 
-            ToolStripMenuItem sizeMenu = new ToolStripMenuItem(T("小猫大小", "Size"));
-            _miCompact = new ToolStripMenuItem(T("迷你 (62%)", "Compact (62%)"), null, delegate { SetScale(0.62f); });
-            _miSmall = new ToolStripMenuItem(T("小号 (78%)", "Small (78%)"), null, delegate { SetScale(0.78f); });
-            _miMedium = new ToolStripMenuItem(T("中号 (100%)", "Medium (100%)"), null, delegate { SetScale(1.0f); });
-            _miLarge = new ToolStripMenuItem(T("大号 (125%)", "Large (125%)"), null, delegate { SetScale(1.25f); });
-            _miCompact.Checked = Math.Abs(_scale - 0.62f) < 0.01f;
-            _miSmall.Checked = Math.Abs(_scale - 0.78f) < 0.01f;
-            _miMedium.Checked = Math.Abs(_scale - 1.0f) < 0.01f;
-            _miLarge.Checked = Math.Abs(_scale - 1.25f) < 0.01f;
-            sizeMenu.DropDownItems.Add(_miCompact);
-            sizeMenu.DropDownItems.Add(_miSmall);
-            sizeMenu.DropDownItems.Add(_miMedium);
-            sizeMenu.DropDownItems.Add(_miLarge);
-            menu.Items.Add(sizeMenu);
+            menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem testMenu = new ToolStripMenuItem(T("预览动作", "Trigger Pose"));
-            testMenu.DropDownItems.Add(T("转圈呼噜 360° (Purr & Turn)", "Purr && Turn (360° Spin)"), null, delegate { TriggerState(CatState.Purr, 2.2f); if (_soundEnabled) CatSound.PlayPurr(); });
-            testMenu.DropDownItems.Add(T("猛晃旋转晕倒 360° (Spin & Fall)", "Spin && Fall (360° Tumble)"), null, delegate { TriggerState(CatState.SpinAndFall, 2.8f); });
-            testMenu.DropDownItems.Add(T("滚轮翻滚 (Roll)", "Roll (Scroll)"), null, delegate { _rollVel = 540f; TriggerState(CatState.Roll, 1.4f); });
-            testMenu.DropDownItems.Add(T("喵叫！(Meow)", "Meow!"), null, delegate { TriggerState(CatState.Meow, 1.25f); _meowBubbleTimer = 1.25f; if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav()); });
-            testMenu.DropDownItems.Add(new ToolStripSeparator());
-            testMenu.DropDownItems.Add(T("左爪拍 (Left Paw)", "Left Paw"), null, delegate { TriggerState(CatState.LeftPaw, 0.55f); });
-            testMenu.DropDownItems.Add(T("右爪拍 (Right Paw)", "Right Paw"), null, delegate { TriggerState(CatState.RightPaw, 0.58f); });
-            testMenu.DropDownItems.Add(T("双爪跳拍 (Both Paws)", "Both Paws"), null, delegate { TriggerState(CatState.BothPaws, 0.72f); });
-            testMenu.DropDownItems.Add(T("伏低扭屁股扑跳 (Pounce!)", "Butt-Wiggle Pounce!"), null, delegate { BeginPounceCrouch(true); });
-            testMenu.DropDownItems.Add(T("伸懒腰 (Stretch)", "Stretch"), null, delegate { TriggerState(CatState.Stretch, 1.8f); });
-            testMenu.DropDownItems.Add(T("打字拍爪 (Bongo)", "Typing (Bongo Paws)"), null, delegate { _typingHand = (_typingHand + 1) % 2; _typingCombo = 10; TriggerState(CatState.Typing, 1.2f); });
-            testMenu.DropDownItems.Add(new ToolStripSeparator());
-            testMenu.DropDownItems.Add(T("坐下 (Sit)", "Sit"), null, delegate { TriggerState(CatState.Sit, 3.0f); });
-            testMenu.DropDownItems.Add(T("加载中 (Loading)", "Loading"), null, delegate { TriggerState(CatState.Loading, 2.8f); });
-            testMenu.DropDownItems.Add(T("累了喘气歇息 (Tired / Panting)", "Tired / Catching Breath"), null, delegate { TriggerState(CatState.Tired, 4.0f); });
-            testMenu.DropDownItems.Add(T("揪后颈皮拎起晃荡 (Pick Up Demo)", "Pick Up by Scruff (Demo)"), null, delegate { _carrySwing = 0.65f; TriggerState(CatState.Carried, 2.6f); });
-            testMenu.DropDownItems.Add(T("莫名其妙抓蝴蝶 (Catch Butterfly)", "Catch Butterfly (Solo Play)"), null, delegate { TriggerState(CatState.Butterfly, 4.8f); });
-            testMenu.DropDownItems.Add(T("挂窗口边沿晃尾巴偷看 (Window Peek)", "Window Edge Peek (Perch Now)"), null, delegate { StartPerchNow(); });
-            testMenu.DropDownItems.Add(T("趴下睡觉 (Lie Down -> Sleep)", "Lie Down -> Sleep"), null, delegate { _idleSeconds = 9.9f; TriggerState(CatState.LieDown, 0f); });
-            testMenu.DropDownItems.Add(T("起床伸展 (Wake Up)", "Wake Up"), null, delegate { TriggerState(CatState.WakeUp, 0.9f); });
-            menu.Items.Add(testMenu);
-
-            _miDualCat = new ToolStripMenuItem(T("双猫同屏陪伴 (暹罗 + 狸花)", "Dual-Cat Companion (Two Cats)"), null, delegate
-            {
-                _dualCatEnabled = !_dualCatEnabled;
-                _miDualCat.Checked = _dualCatEnabled;
-                SyncPartnerVisibility();
-                SaveSettings();
-            });
-            _miDualCat.Checked = _dualCatEnabled;
-            menu.Items.Add(_miDualCat);
-
-            _miPartnerSkinRoot = new ToolStripMenuItem(T("第二只猫花色", "Partner Cat Coat"));
-            RebuildPartnerSkinMenu();
-            menu.Items.Add(_miPartnerSkinRoot);
-
-            _miPerch = new ToolStripMenuItem(T("闲置坐到窗口顶边发呆", "Perch on Window Edge When Idle"), null, delegate
-            {
-                _perchEnabled = !_perchEnabled;
-                if (!_perchEnabled) { _perchPhase = 0; _perchHwnd = IntPtr.Zero; }
-                _miPerch.Checked = _perchEnabled;
-                SaveSettings();
-            });
-            _miPerch.Checked = _perchEnabled;
-            menu.Items.Add(_miPerch);
-
-            _miShoo = new ToolStripMenuItem(T("点击小猫驱赶去右下角睡觉", "Click Cat to Shoo to Corner Nap"), null, delegate
-            {
-                _shooEnabled = !_shooEnabled;
-                if (!_shooEnabled && _shooPhase != 0) RecallFromCorner(false);
-                _miShoo.Checked = _shooEnabled;
-                SaveSettings();
-            });
-            _miShoo.Checked = _shooEnabled;
-            menu.Items.Add(_miShoo);
-
-            _miShooAction = new ToolStripMenuItem(
-                _selfPlayMode ? T("解除待机 · 叫小猫回来 (正在自己玩)", "Wake from Self-Play Standby")
-                : ((_shooPhase != 0) ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)") : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner")),
+            _miSelfPlayAction = new ToolStripMenuItem(
+                _selfPlayMode ? T("解除专注待机 · 叫小猫回来", "Wake from Solo Standby") : T("去任务栏专注待机", "Go to Taskbar Solo Standby"),
                 null,
                 delegate
                 {
                     if (_selfPlayMode) ExitSelfPlayMode(true);
-                    else if (_shooPhase != 0) RecallFromCorner(true);
+                    else SendToTaskbarSelfPlay();
+                    NotifySettingsForm();
+                });
+            menu.Items.Add(_miSelfPlayAction);
+
+            _miShooAction = new ToolStripMenuItem(
+                (_shooPhase != 0) ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)") : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner"),
+                null,
+                delegate
+                {
+                    if (_shooPhase != 0) RecallFromCorner(true);
                     else ShooToCorner();
+                    NotifySettingsForm();
                 });
             menu.Items.Add(_miShooAction);
 
-            _miAutoHideFs = new ToolStripMenuItem(T("全屏游戏/视频自动隐身", "Auto-Hide in Fullscreen"), null, delegate
+            _miClickThrough = new ToolStripMenuItem(T("完全鼠标穿透（绝不挡鼠标）", "Full Click-Through (Never Block Mouse)"), null, delegate
             {
-                _autoHideFullscreen = !_autoHideFullscreen;
-                _miAutoHideFs.Checked = _autoHideFullscreen;
-                if (!_autoHideFullscreen && _hiddenForFullscreen)
-                {
-                    _hiddenForFullscreen = false;
-                    Visible = !_paused;
-                    SyncPartnerVisibility();
-                    _forceRender = true;
-                }
-                SaveSettings();
+                SetFullClickThroughFromUi(!_fullClickThrough);
+                NotifySettingsForm();
             });
-            _miAutoHideFs.Checked = _autoHideFullscreen;
-            menu.Items.Add(_miAutoHideFs);
+            _miClickThrough.Checked = _fullClickThrough;
+            menu.Items.Add(_miClickThrough);
 
-            _miKeyboard = new ToolStripMenuItem(T("打字联动拍爪", "Keyboard Bongo Paws"), null, delegate
+            _miMuteSound = new ToolStripMenuItem(T("静音模式", "Mute Sound"), null, delegate
             {
-                _keyboardEnabled = !_keyboardEnabled;
-                _miKeyboard.Checked = _keyboardEnabled;
-                SaveSettings();
+                SetSoundEnabledFromUi(!_soundEnabled);
+                NotifySettingsForm();
             });
-            _miKeyboard.Checked = _keyboardEnabled;
-            menu.Items.Add(_miKeyboard);
-
-            _miSound = new ToolStripMenuItem(T("喵叫与呼噜音效", "Meow && Purr Sound"), null, delegate
-            {
-                _soundEnabled = !_soundEnabled;
-                _miSound.Checked = _soundEnabled;
-                SaveSettings();
-            });
-            _miSound.Checked = _soundEnabled;
-            menu.Items.Add(_miSound);
-
-            _miFatigue = new ToolStripMenuItem(T("跑步疲劳歇息 (Stamina)", "Stamina && Rest When Tired"), null, delegate
-            {
-                _fatigueEnabled = !_fatigueEnabled;
-                if (!_fatigueEnabled) { _stamina = 1.0f; _isExhausted = false; }
-                _miFatigue.Checked = _fatigueEnabled;
-                SaveSettings();
-            });
-            _miFatigue.Checked = _fatigueEnabled;
-            menu.Items.Add(_miFatigue);
-
-            _miShowBones = new ToolStripMenuItem(T("显示 3D 骨骼 (Mechanism)", "Show 3D Bones"), null, delegate
-            {
-                _showBones = !_showBones;
-                _miShowBones.Checked = _showBones;
-                _forceRender = true;
-                SaveSettings();
-            });
-            _miShowBones.Checked = _showBones;
-            menu.Items.Add(_miShowBones);
-
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(T("打开互动测试场", "Open Interactive Playground"), null, delegate { OpenPlayground(); });
-
-            _miStartup = new ToolStripMenuItem(T("开机自动启动", "Run at Windows Startup"), null, delegate { ToggleStartup(); });
-            _miStartup.Checked = IsStartupEnabled();
-            menu.Items.Add(_miStartup);
+            _miMuteSound.Checked = !_soundEnabled;
+            menu.Items.Add(_miMuteSound);
 
             _miPause = new ToolStripMenuItem(T("暂停 / 隐藏小猫", "Pause / Hide Cat"), null, delegate
             {
-                _paused = !_paused;
-                _miPause.Checked = _paused;
-                Visible = !_paused && !_hiddenForFullscreen;
-                SyncPartnerVisibility();
+                SetPausedFromUi(!_paused);
+                NotifySettingsForm();
             });
             _miPause.Checked = _paused;
             menu.Items.Add(_miPause);
-
-            ToolStripMenuItem langMenu = new ToolStripMenuItem(T("语言 / Language", "Language / 语言"));
-            ToolStripMenuItem miZh = new ToolStripMenuItem("简体中文", null, delegate { SetLanguage(true); });
-            ToolStripMenuItem miEn = new ToolStripMenuItem("English", null, delegate { SetLanguage(false); });
-            miZh.Checked = _isChinese;
-            miEn.Checked = !_isChinese;
-            langMenu.DropDownItems.Add(miZh);
-            langMenu.DropDownItems.Add(miEn);
-            menu.Items.Add(langMenu);
 
             _miUpdate = new ToolStripMenuItem(GetUpdateMenuLabel(), null, delegate { CheckForUpdates(false); });
             menu.Items.Add(_miUpdate);
 
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(T("退出", "Exit"), null, delegate { Close(); });
+            menu.Items.Add(T("退出 CatCursor", "Quit CatCursor"), null, delegate { Close(); });
+            ModernTrayMenu.Apply(menu);
             return menu;
         }
 
@@ -626,14 +541,14 @@ namespace CatCursorApp
 | `idle.gif` | *(必选兜底)* | 鼠标静止、默认待机 | 乖巧坐姿、轻微呼吸/眨眼/摇尾 | **核心必做** |
 | `walk.gif` | `move` | 正常移动鼠标 | 轻快小步走 | **核心必做** |
 | `typing.gif` | `type` / `bongo` | 敲键盘打字时 | 低头双爪交替拍打（Bongo Cat 感） | **核心必做** |
-| `sleep.gif` | `rest` | 静止 9.5s+ 趴下/睡觉 | 蜷成一团闭眼打盹 | **核心必做** |
+| `sleep.gif` | `rest` | 按性格随机闲置作息后蜷睡 | 蜷成一团闭眼打盹 | **核心必做** |
 | `click.gif` | *(左/右/中通用)* | 任意点击（无细分时） | 抬爪拍一下/小跳跃 | **核心必做** |
 | `run.gif` | *(缺省退回 `walk`)* | 快速移动鼠标 | 伸展身子飞奔 | 进阶 |
 | `left.gif` | `left_click` | 鼠标左键点击 | 举起一只前爪（左/前）拍击 | 进阶 |
 | `right.gif` | `right_click` | 鼠标右键点击 | 举起另一只前爪挥爪/拍击 | 进阶 |
 | `middle.gif` | `middle_click` | 鼠标中键点击 | 高举双爪惊喜/投降状 | 进阶 |
 | `drag.gif` | `stretch` | 按住左键拖拽文件/窗口 | 压低前身伸长扒拉/拖拽感 | 进阶 |
-| `stretch.gif` | *(缺省退回 `drag`)* | 静止 7.8s 准备睡前 | 伸大懒腰（翘屁股压前爪） | 进阶 |
+| `stretch.gif` | *(缺省退回 `drag`)* | 准备去休息前伸懒腰过渡 | 伸大懒腰（翘屁股压前爪） | 进阶 |
 | `scroll.gif` | `roll` | 滚动鼠标滚轮 | 缩成圆球向前翻滚 | 进阶 |
 | `meow.gif` | `volume` | 调节系统音量 | 抬头张嘴叫唤 | 进阶 |
 | `purr.gif` | `shake_gently` | 轻晃鼠标（撸它） | 眯眼开心摇摆/蹭蹭 | 进阶 |
@@ -642,7 +557,7 @@ namespace CatCursorApp
 | `tired.gif` | `pant` | 连续狂奔跑累了 | 原地趴平喘气歇息 | 进阶 |
 | `pounce_crouch.gif` | `crouch` | 逗猫准备扑跳蓄力 | 压低前胸翘屁股扭动蓄力 | 进阶 |
 | `pounce_leap.gif` | `pounce` / `jump` | 腾空扑跳抓光标 | 空中伸展前扑状 | 进阶 |
-| `meow.wav` | *(可选音频)* | 调音量时播放 | 0.3~0.5 秒专属短音效 | 可选 |
+| `meow.wav` | *(可选音频)* | 调音量时播放（目前仅文件夹格式皮肤支持；ZIP 皮肤包仅加载图片帧） | 0.3~0.5 秒专属短音效 | 可选 |
 
 ---
 
@@ -749,6 +664,7 @@ namespace CatCursorApp
             {
                 RebuildCustomSkinsMenu();
             });
+            ModernTrayMenu.StyleDropDown(_miCustomSkinsRoot.DropDown);
         }
 
         private void CopyAiSkinPrompt()
@@ -808,26 +724,111 @@ namespace CatCursorApp
                     ofd.Filter = T("皮肤文件 (*.zip;*.gif;*.png)|*.zip;*.gif;*.png|所有文件 (*.*)|*.*", "Skin Files (*.zip;*.gif;*.png)|*.zip;*.gif;*.png|All Files (*.*)|*.*");
                     if (ofd.ShowDialog() != DialogResult.OK) return;
 
-                    EnsureSkinsFolderWithReadme();
                     string src = ofd.FileName;
-                    string dest = Path.Combine(GetSkinsDir(), Path.GetFileName(src));
-                    if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                    string ext = Path.GetExtension(src).ToLowerInvariant();
+                    CustomSkinEntry probe = new CustomSkinEntry
                     {
-                        File.Copy(src, dest, true);
+                        Name = Path.GetFileNameWithoutExtension(src),
+                        Path = src,
+                        IsFolder = false,
+                        IsZip = (ext == ".zip")
+                    };
+
+                    int spriteCount = 0;
+                    CustomSkinPack testPack = null;
+                    try
+                    {
+                        testPack = CustomSkinPack.Load(probe);
+                        if (testPack == null || testPack.Fallback == null)
+                        {
+                            MessageBox.Show(
+                                T("皮肤加载失败：未在该文件中找到有效的图片帧（支持 .zip / .gif / .png）。\r\n现有皮肤未被修改。",
+                                  "Failed to load skin: no valid image frames found (.zip / .gif / .png).\r\nExisting skins were not modified."),
+                                "CatCursor",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                            return;
+                        }
+                        spriteCount = testPack.Sprites.Count;
                     }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(
+                            T("皮肤加载失败，未能识别该文件：\r\n", "Failed to load skin file:\r\n")
+                            + ex.Message
+                            + T("\r\n\r\n现有皮肤未被修改。", "\r\n\r\nExisting skins were not modified."),
+                            "CatCursor",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                        return;
+                    }
+                    finally
+                    {
+                        if (testPack != null) testPack.Dispose();
+                    }
+
+                    EnsureSkinsFolderWithReadme();
+                    string skinsDir = GetSkinsDir();
+                    string fullSrc = Path.GetFullPath(src);
+                    string baseName = Path.GetFileNameWithoutExtension(src);
+                    string origExt = Path.GetExtension(src);
+                    string dest = Path.Combine(skinsDir, baseName + origExt);
+                    if (!string.Equals(fullSrc, Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                    {
+                        System.Collections.Generic.List<CustomSkinEntry> existingSkins = CustomSkinPack.Discover(skinsDir);
+                        int suffix = 2;
+                        while (true)
+                        {
+                            string candidateName = Path.GetFileNameWithoutExtension(dest);
+                            bool nameTaken = File.Exists(dest) || Directory.Exists(Path.Combine(skinsDir, candidateName));
+                            if (!nameTaken)
+                            {
+                                for (int k = 0; k < existingSkins.Count; k++)
+                                {
+                                    if (string.Equals(existingSkins[k].Name, candidateName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        nameTaken = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!nameTaken) break;
+                            dest = Path.Combine(skinsDir, baseName + " (" + suffix + ")" + origExt);
+                            suffix++;
+                        }
+                        File.Copy(src, dest, false);
+                    }
+
                     RebuildCustomSkinsMenu();
-                    string importedName = Path.GetFileNameWithoutExtension(dest);
+                    string fullDest = Path.GetFullPath(dest);
                     for (int i = 0; i < _discoveredSkins.Count; i++)
                     {
-                        if (string.Equals(_discoveredSkins[i].Name, importedName, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(Path.GetFullPath(_discoveredSkins[i].Path), fullDest, StringComparison.OrdinalIgnoreCase))
                         {
                             SelectCustomSkin(_discoveredSkins[i], false);
+                            try
+                            {
+                                _tray.ShowBalloonTip(
+                                    3500,
+                                    T("自定义皮肤导入成功", "Custom Skin Imported"),
+                                    T("已导入 2D 皮肤「" + _discoveredSkins[i].Name + "」，识别到 " + spriteCount + " 个动作，其余使用默认图。",
+                                      "Imported 2D skin \"" + _discoveredSkins[i].Name + "\" (" + spriteCount + " actions recognized; others use default)."),
+                                    ToolTipIcon.Info);
+                            }
+                            catch { }
                             break;
                         }
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    T("导入皮肤时发生错误：\r\n", "Error importing skin:\r\n") + ex.Message,
+                    "CatCursor",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
 
         private void SelectCustomSkin(CustomSkinEntry entry, bool silent)
@@ -840,7 +841,7 @@ namespace CatCursorApp
                     loaded.Dispose();
                     return;
                 }
-                if (_customSkin != null) _customSkin.Dispose();
+                CustomSkinPack oldCustom = _customSkin;
                 _customSkin = loaded;
                 _savedCustomSkinName = loaded.Name;
                 UpdateBuiltInSkinChecks();
@@ -851,6 +852,10 @@ namespace CatCursorApp
                 if (old != null) old.Dispose();
 
                 _forceRender = true;
+                InvalidatePaperCatSnapshot();
+                ResetLiquidAndCrushState();
+                NotifySettingsForm();
+                if (oldCustom != null) oldCustom.Dispose();
                 if (!silent)
                 {
                     SaveSettings();
@@ -870,6 +875,7 @@ namespace CatCursorApp
             _forceRender = true;
             if (_partnerCat != null && _partnerCat.Visible) _partnerCat.MarkDirty();
             SaveSettings();
+            NotifySettingsForm();
         }
 
         private void UpdateAccessoryChecks()
@@ -892,53 +898,19 @@ namespace CatCursorApp
         {
             if (e.Button == MouseButtons.Left)
             {
-                if (_customSkin != null)
-                {
-                    SetSkin(CatSkin.Siamese);
-                }
-                else
-                {
-                    SetSkin((_skin == CatSkin.Siamese) ? CatSkin.DarkTabby : CatSkin.Siamese);
-                }
-                TriggerState(CatState.Meow, 0.9f);
-                _meowBubbleTimer = 0.9f;
-                if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
+                OpenSettingsWindow();
             }
-        }
-
-        private void RebuildPartnerSkinMenu()
-        {
-            if (_miPartnerSkinRoot == null) return;
-            _miPartnerSkinRoot.DropDownItems.Clear();
-            AddPartnerSkinItem(-1, T("自动配对 (暹罗 ↔ 胖狸花)", "Smart Auto-Pair (Siamese ↔ Dark Tabby)"));
-            _miPartnerSkinRoot.DropDownItems.Add(new ToolStripSeparator());
-            AddPartnerSkinItem((int)CatSkin.Siamese, T("暹罗猫 (Siamese)", "Siamese"));
-            AddPartnerSkinItem((int)CatSkin.DarkTabby, T("黑烟虎斑狸花 (Dark Tabby)", "Dark Tabby"));
-        }
-
-        private void AddPartnerSkinItem(int skinVal, string label)
-        {
-            ToolStripMenuItem item = new ToolStripMenuItem(label, null, delegate
-            {
-                _partnerSkinOverride = skinVal;
-                RebuildPartnerSkinMenu();
-                if (_partnerCat != null) _partnerCat.MarkDirty();
-                SaveSettings();
-            });
-            item.Checked = (_partnerSkinOverride == skinVal);
-            _miPartnerSkinRoot.DropDownItems.Add(item);
         }
 
         private void SetSkin(CatSkin s)
         {
-            if (_customSkin != null)
-            {
-                _customSkin.Dispose();
-                _customSkin = null;
-            }
+            CustomSkinPack oldCustom = _customSkin;
+            _customSkin = null;
             _savedCustomSkinName = null;
             _skin = s;
             _forceRender = true;
+            InvalidatePaperCatSnapshot();
+            ResetLiquidAndCrushState();
             if (_partnerCat != null) _partnerCat.MarkDirty();
             UpdateBuiltInSkinChecks();
             RebuildCustomSkinsMenu();
@@ -946,6 +918,8 @@ namespace CatCursorApp
             _tray.Icon = CatRenderer.CreateTrayIcon(_skin);
             if (old != null) old.Dispose();
             SaveSettings();
+            NotifySettingsForm();
+            if (oldCustom != null) oldCustom.Dispose();
             TrimWorkingSet();
         }
 
@@ -972,10 +946,7 @@ namespace CatCursorApp
             _zoomiesActiveTimer = 0f;
             _isExhausted = false;
             _stamina = Math.Max(_stamina, 0.7f);
-            if (_followMode == FollowMode.InstantLock)
-            {
-                SetFollowMode(FollowMode.YarnChase);
-            }
+            RollAllBehaviorBudgets();
             UpdatePersonalityChecks();
             // Signature preview reaction so user feels the personality immediately
             if (p == CatPersonality.Aloof)
@@ -1005,6 +976,7 @@ namespace CatCursorApp
             }
             _forceRender = true;
             SaveSettings();
+            NotifySettingsForm();
         }
 
         private void SetFollowMode(FollowMode mode)
@@ -1012,36 +984,31 @@ namespace CatCursorApp
             _followMode = mode;
             if (mode == FollowMode.InstantLock) _shooPhase = 0;
             _forceRender = true;
-            if (_miFollowYarn != null) _miFollowYarn.Checked = (mode == FollowMode.YarnChase);
-            if (_miFollowSnappy != null) _miFollowSnappy.Checked = (mode == FollowMode.Snappy);
-            if (_miFollowChase != null) _miFollowChase.Checked = (mode == FollowMode.Chase);
-            if (_miFollowLock != null) _miFollowLock.Checked = (mode == FollowMode.InstantLock);
             SaveSettings();
+            NotifySettingsForm();
         }
 
-        private void SetScale(float sc)
+        private void SetScale(float sc, bool save)
         {
-            _scale = sc;
+            _scale = Math.Max(0.50f, Math.Min(1.50f, sc));
+            if (_shooPhase != 0 || _selfPlayMode || _perchPhase != 0)
+            {
+                Rectangle wa;
+                if (_hasLockedWorkArea)
+                {
+                    wa = _lockedWorkArea;
+                }
+                else
+                {
+                    Native.POINT cur;
+                    Native.GetCursorPos(out cur);
+                    wa = GetWorkAreaFast(cur);
+                }
+                ReclampActiveTargets(wa, false);
+            }
             _forceRender = true;
             if (_partnerCat != null) _partnerCat.MarkDirty();
-            _miCompact.Checked = Math.Abs(sc - 0.62f) < 0.01f;
-            _miSmall.Checked = Math.Abs(sc - 0.78f) < 0.01f;
-            _miMedium.Checked = Math.Abs(sc - 1.0f) < 0.01f;
-            _miLarge.Checked = Math.Abs(sc - 1.25f) < 0.01f;
-            SaveSettings();
-        }
-
-        private void OpenPlayground()
-        {
-            try
-            {
-                string pg = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playground.html");
-                if (File.Exists(pg))
-                {
-                    Process.Start(new ProcessStartInfo(pg) { UseShellExecute = true });
-                }
-            }
-            catch { }
+            if (save) SaveSettings();
         }
 
         private bool IsStartupEnabled()
@@ -1066,16 +1033,248 @@ namespace CatCursorApp
                     if (IsStartupEnabled())
                     {
                         key.DeleteValue("CatCursor", false);
-                        _miStartup.Checked = false;
                     }
                     else
                     {
                         key.SetValue("CatCursor", "\"" + Application.ExecutablePath + "\"");
-                        _miStartup.Checked = true;
                     }
                 }
             }
             catch { }
+        }
+
+        // =====================================================================
+        // SettingsForm UI Bridge (Clean internal getters/setters)
+        // =====================================================================
+        internal bool IsChinese { get { return _isChinese; } }
+        internal bool HasUpdateAvailable { get { return _availableRelease != null && !string.IsNullOrEmpty(_availableRelease.TagName); } }
+        internal bool IsUsingCustomSkin { get { return _customSkin != null; } }
+        internal string ActiveCustomSkinName { get { return _customSkin != null ? _customSkin.Name : null; } }
+        internal Bitmap ActiveCustomSkinFrame { get { return (_customSkin != null && _customSkin.Fallback != null && _customSkin.Fallback.Frames.Length > 0) ? _customSkin.Fallback.Frames[0] : null; } }
+        internal CatSkin CurrentSkin { get { return _skin; } }
+        internal CatAccessory CurrentAccessory { get { return _accessory; } }
+        internal CatPersonality CurrentPersonality { get { return _personality; } }
+        internal FollowMode CurrentFollowMode { get { return _followMode; } }
+        internal float CurrentScale { get { return _scale; } }
+        internal bool PerchEnabled { get { return _perchEnabled; } }
+        internal bool ShooEnabled { get { return _shooEnabled; } }
+        internal bool FullClickThrough { get { return _fullClickThrough; } }
+        internal bool FatigueEnabled { get { return _fatigueEnabled; } }
+        internal bool KeyboardEnabled { get { return _keyboardEnabled; } }
+        internal bool SoundEnabled { get { return _soundEnabled; } }
+        internal bool AutoHideFullscreen { get { return _autoHideFullscreen; } }
+        internal bool ShowBones { get { return _showBones; } }
+        internal bool DualCatEnabled { get { return _dualCatEnabled; } }
+        internal int PartnerSkinOverride { get { return _partnerSkinOverride; } }
+        internal bool IsPaused { get { return _paused; } }
+        internal bool IsInSelfPlay { get { return _selfPlayMode; } }
+        internal bool IsInCornerShoo { get { return _shooPhase != 0; } }
+
+        internal System.Collections.Generic.List<CustomSkinEntry> GetDiscoveredSkins()
+        {
+            _discoveredSkins = CustomSkinPack.Discover(GetSkinsDir());
+            return _discoveredSkins;
+        }
+
+        internal void SelectBuiltInSkinFromUi(CatSkin s) { SetSkin(s); }
+        internal void SelectCustomSkinFromUi(CustomSkinEntry entry) { SelectCustomSkin(entry, false); }
+        internal void SetAccessoryFromUi(CatAccessory acc) { SetAccessory(acc); }
+        internal void SetScaleFromUi(float sc, bool save) { SetScale(sc, save); }
+        internal void SetPersonalityFromUi(CatPersonality p) { SetPersonality(p); }
+        internal void SetFollowModeFromUi(FollowMode m) { SetFollowMode(m); }
+        internal void ImportSkinFromUi() { ImportSkinDialog(); }
+        internal void CopyAiSkinPromptFromUi() { CopyAiSkinPrompt(); }
+        internal void ShowAiSkinGuideFromUi() { ShowAiSkinGuide(); }
+        internal void OpenSkinsFolderFromUi()
+        {
+            try
+            {
+                EnsureSkinsFolderWithReadme();
+                Process.Start(new ProcessStartInfo(GetSkinsDir()) { UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        internal void SetPerchEnabledFromUi(bool v)
+        {
+            _perchEnabled = v;
+            if (!_perchEnabled)
+            {
+                if (_perchTravelMode != 0 && _perchTravelTargetWindow)
+                {
+                    if (_perchTravelMode == 3)
+                    {
+                        _windowAnchor.Detach();
+                        _perchTravelMode = 0;
+                        _perchTravelTargetWindow = false;
+                        TriggerAnchorStepOffFall(false, IntPtr.Zero);
+                    }
+                    else
+                    {
+                        _windowAnchor.Detach();
+                        _perchTravelTargetWindow = false;
+                        Native.POINT cur;
+                        Native.GetCursorPos(out cur);
+                        Rectangle wa = GetWorkAreaFast(cur);
+                        float catHalfW = 38f * _scale;
+                        float tbMinX = wa.Left + catHalfW + 40f * _scale;
+                        float tbMaxX = wa.Right - catHalfW - 40f * _scale;
+                        _perchX = PickOrganicPerchX(tbMinX, tbMaxX);
+                        _perchY = wa.Bottom - 34f * _scale;
+                        LockWorkArea(wa);
+                    }
+                }
+                else
+                {
+                    _perchPhase = 0;
+                    _perchTravelMode = 0;
+                    _perchTravelTargetWindow = false;
+                    // Preserve _windowAnchor while user is in manual drag-to-drop solo standby!
+                    if (!_selfPlayMode)
+                    {
+                        _windowAnchor.Detach();
+                    }
+                }
+            }
+            SaveSettings();
+        }
+
+        internal void SetShooEnabledFromUi(bool v)
+        {
+            _shooEnabled = v;
+            if (!_shooEnabled && _shooPhase != 0) RecallFromCorner(false);
+            SaveSettings();
+        }
+
+        internal void SetFullClickThroughFromUi(bool v)
+        {
+            _fullClickThrough = v;
+            if (_fullClickThrough)
+            {
+                _scruffPending = false;
+                _pressOwnedByCat = false;
+                SetClickThrough(true);
+            }
+            if (_miClickThrough != null) _miClickThrough.Checked = _fullClickThrough;
+            SaveSettings();
+        }
+
+        internal void SetFatigueEnabledFromUi(bool v)
+        {
+            _fatigueEnabled = v;
+            if (!_fatigueEnabled) { _stamina = 1.0f; _isExhausted = false; }
+            SaveSettings();
+        }
+
+        internal void SetKeyboardEnabledFromUi(bool v) { _keyboardEnabled = v; SaveSettings(); }
+        internal void SetSoundEnabledFromUi(bool v)
+        {
+            _soundEnabled = v;
+            if (_miMuteSound != null) _miMuteSound.Checked = !_soundEnabled;
+            SaveSettings();
+        }
+
+        internal void SetAutoHideFullscreenFromUi(bool v)
+        {
+            _autoHideFullscreen = v;
+            if (!_autoHideFullscreen && _hiddenForFullscreen)
+            {
+                _hiddenForFullscreen = false;
+                ClearPendingInteractionQueues();
+                Visible = !_paused;
+                SyncPartnerVisibility();
+                _forceRender = true;
+            }
+            SaveSettings();
+        }
+
+        internal void SetShowBonesFromUi(bool v) { _showBones = v; _forceRender = true; SaveSettings(); }
+
+        internal void SetDualCatEnabledFromUi(bool v)
+        {
+            _dualCatEnabled = v;
+            SyncPartnerVisibility();
+            SaveSettings();
+        }
+
+        internal void SetPartnerSkinFromUi(int pid)
+        {
+            _partnerSkinOverride = pid;
+            if (_partnerCat != null) _partnerCat.MarkDirty();
+            SaveSettings();
+        }
+
+        internal bool IsStartupEnabledFromUi() { return IsStartupEnabled(); }
+        internal bool IsGpuActive { get { return _gpuSdf != null && _gpuSdf.IsAvailable; } }
+
+        internal void SetStartupEnabledFromUi(bool v)
+        {
+            if (IsStartupEnabled() != v) ToggleStartup();
+        }
+
+        internal void SetPausedFromUi(bool v)
+        {
+            if (_paused != v) ClearPendingInteractionQueues();
+            _paused = v;
+            if (_miPause != null) _miPause.Checked = _paused;
+            Visible = !_paused && !_hiddenForFullscreen;
+            SyncPartnerVisibility();
+        }
+
+        internal void SetLanguageFromUi(bool zh) { SetLanguage(zh); }
+
+        internal void ToggleStandbyOrShooFromUi()
+        {
+            if (_selfPlayMode) ExitSelfPlayMode(true);
+            else if (_shooPhase != 0) RecallFromCorner(true);
+            else ShooToCorner();
+        }
+
+        internal string GetUpdateButtonLabelFromUi()
+        {
+            if (_availableRelease != null && !string.IsNullOrEmpty(_availableRelease.TagName))
+                return T("升级到 " + _availableRelease.TagName, "Update to " + _availableRelease.TagName);
+            return T("检查更新", "Check Updates");
+        }
+
+        internal void CheckUpdatesFromUi() { CheckForUpdates(false); }
+
+        internal void TriggerDemoActionFromUi(int idx)
+        {
+            if (_paused)
+            {
+                SetPausedFromUi(false);
+                NotifySettingsForm();
+            }
+            System.Threading.Interlocked.Exchange(ref _pendingLeftClick, 0);
+            _demoSleepPending = false;
+            if (_selfPlayMode) ExitSelfPlayMode(false);
+            if (_shooPhase != 0) RecallFromCorner(false);
+            switch (idx)
+            {
+                case 0: BeginPounceCrouch(true); break;
+                case 1: TriggerState(CatState.Butterfly, 4.8f); break;
+                case 2: TriggerState(CatState.Purr, 2.2f); if (_soundEnabled) CatSound.PlayPurr(); break;
+                case 3: TriggerState(CatState.SpinAndFall, 2.8f); break;
+                case 4: _rollVel = 540f; TriggerState(CatState.Roll, 1.4f); break;
+                case 5: TriggerState(CatState.Meow, 1.25f); _meowBubbleTimer = 1.25f; if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav()); break;
+                case 6: TriggerState(CatState.Stretch, 1.8f); break;
+                case 7: TriggerState(CatState.Tired, 4.0f); break;
+                case 8: _carrySwing = 0.65f; TriggerState(CatState.Carried, 2.6f); break;
+                case 9: StartPerchNow(); break;
+                case 10:
+                    _isChasing = false;
+                    _settlingCircle = false;
+                    _perchPhase = 0;
+                    _windowAnchor.Detach();
+                    _catVx = 0f;
+                    _catVy = 0f;
+                    _demoSleepPending = true;
+                    TriggerState(CatState.LieDown, 1.65f);
+                    break;
+                case 11: TriggerState(CatState.WakeUp, 0.9f); break;
+            }
+            _forceRender = true;
         }
     }
 }

@@ -91,6 +91,7 @@ jobs:
           path: |
             dist/CatCursor-*-macos-universal.dmg
             dist/CatCursor-*-macos-universal.zip
+            dist/CatCursor-*-macos-universal.zip.sha256
 
   publish-release:
     needs: [resolve, build-windows, build-macos]
@@ -136,6 +137,17 @@ jobs:
               section = "## What's Changed\n" + ("\n".join(lines) if lines else "- Maintenance release")
           if prev_tag:
               section += f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}\n"
+          section = section.rstrip() + (
+              "\n\n### macOS 一键安装 / 升级\n\n"
+              "由于暂未购买 Apple 开发者证书，推荐在「终端」运行一行命令自动安装或覆盖升级（自动去除隔离属性，避免“已损坏”提示）：\n\n"
+              "```bash\n"
+              "curl -fsSL https://raw.githubusercontent.com/Duye0120/cat-cursor/main/install-macos.sh | bash\n"
+              "```\n\n"
+              "若手动下载 DMG 拖入「应用程序」后提示「已损坏，无法打开」，请在终端运行：\n\n"
+              "```bash\n"
+              "xattr -cr /Applications/CatCursor.app\n"
+              "```\n"
+          )
           with open("release_notes.md", "w", encoding="utf-8") as f:
               f.write(section)
           PY

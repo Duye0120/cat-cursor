@@ -21,13 +21,14 @@ namespace CatCursorApp
         private IntPtr _context;
         private IntPtr _vs;
         private IntPtr _ps;
+        private IntPtr _psResolve;
         private IntPtr _cbuffer;
+        private IntPtr _ssaaTex;
+        private IntPtr _ssaaRtv;
+        private IntPtr _ssaaSrv;
         private IntPtr _rtTex;
         private IntPtr _rtView;
-        private IntPtr _stagingTex0;
-        private IntPtr _stagingTex1;
-        private int _stagingIdx;
-        private bool _hasPrevFrame;
+        private IntPtr _stagingTex;
         private bool _ready;
         public string InitError { get; private set; }
         public bool IsAvailable { get { return _ready; } }
@@ -72,6 +73,7 @@ namespace CatCursorApp
             public float EyeDizzy, EyePhase, MouthOpen, SpinnerAlpha;
             public float SpinnerPhase, ShadowAlpha, ShadowScale, OutlineWorld;
             public float AaWorld, ResW, ResH, HeadSquash;
+            public float LiquidMelt, Pad32A, Pad32B, Pad32C;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -121,10 +123,12 @@ namespace CatCursorApp
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate UIntPtr DelBlobSize(IntPtr self);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateBuffer(IntPtr dev, ref D3D11_BUFFER_DESC desc, IntPtr initData, out IntPtr buf);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateTex2D(IntPtr dev, ref D3D11_TEXTURE2D_DESC desc, IntPtr initData, out IntPtr tex);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateSRV(IntPtr dev, IntPtr res, IntPtr desc, out IntPtr srv);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateRTV(IntPtr dev, IntPtr res, IntPtr desc, out IntPtr rtv);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateVS(IntPtr dev, IntPtr code, UIntPtr len, IntPtr linkage, out IntPtr vs);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreatePS(IntPtr dev, IntPtr code, UIntPtr len, IntPtr linkage, out IntPtr ps);
 
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelPSSetSRV(IntPtr ctx, uint startSlot, uint num, ref IntPtr srv);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelSetPS(IntPtr ctx, IntPtr ps, IntPtr ci, uint num);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelSetVS(IntPtr ctx, IntPtr vs, IntPtr ci, uint num);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelDraw(IntPtr ctx, uint count, uint start);
@@ -150,6 +154,7 @@ namespace CatCursorApp
             uint Flags1, uint Flags2, out IntPtr ppCode, out IntPtr ppErrorMsgs);
 
         // Cached COM delegates (zero per-frame GetDelegateForFunctionPointer overhead!)
+        private DelPSSetSRV _fnPSSetSRV;
         private DelSetVS _fnSetVS;
         private DelSetPS _fnSetPS;
         private DelDraw _fnDraw;
@@ -187,7 +192,7 @@ namespace CatCursorApp
 
         private void TryInit()
         {
-            IntPtr vsBlob = IntPtr.Zero, psBlob = IntPtr.Zero, errBlob = IntPtr.Zero;
+            IntPtr vsBlob = IntPtr.Zero, psBlob = IntPtr.Zero, psResBlob = IntPtr.Zero, errBlob = IntPtr.Zero;
             try
             {
                 uint[] levels = new uint[] { 0xb100, 0xb000, 0xa100, 0xa000 }; // 11.1, 11.0, 10.1, 10.0
@@ -201,8 +206,9 @@ namespace CatCursorApp
                 }
 
                 byte[] srcBytes = Encoding.UTF8.GetBytes(HlslShaderSource);
-                // D3DCOMPILE_OPTIMIZATION_LEVEL3 = (1 << 15)
-                hr = D3DCompile(srcBytes, (UIntPtr)srcBytes.Length, "cat_sdf.hlsl", IntPtr.Zero, IntPtr.Zero, "VSMain", "vs_4_0", 1u << 15, 0, out vsBlob, out errBlob);
+                // D3DCOMPILE_OPTIMIZATION_LEVEL1 = (1 << 14) -> fast ~60ms compile, zero FXC stall!
+                const uint optFlags = 1u << 14;
+                hr = D3DCompile(srcBytes, (UIntPtr)srcBytes.Length, "cat_sdf.hlsl", IntPtr.Zero, IntPtr.Zero, "VSMain", "vs_4_0", optFlags, 0, out vsBlob, out errBlob);
                 if (hr < 0)
                 {
                     InitError = "VS compile failed: " + ReadBlobString(errBlob);
@@ -210,10 +216,18 @@ namespace CatCursorApp
                 }
                 SafeRelease(ref errBlob);
 
-                hr = D3DCompile(srcBytes, (UIntPtr)srcBytes.Length, "cat_sdf.hlsl", IntPtr.Zero, IntPtr.Zero, "PSMain", "ps_4_0", 1u << 15, 0, out psBlob, out errBlob);
+                hr = D3DCompile(srcBytes, (UIntPtr)srcBytes.Length, "cat_sdf.hlsl", IntPtr.Zero, IntPtr.Zero, "PSMain", "ps_4_0", optFlags, 0, out psBlob, out errBlob);
                 if (hr < 0)
                 {
                     InitError = "PS compile failed: " + ReadBlobString(errBlob);
+                    return;
+                }
+                SafeRelease(ref errBlob);
+
+                hr = D3DCompile(srcBytes, (UIntPtr)srcBytes.Length, "cat_sdf.hlsl", IntPtr.Zero, IntPtr.Zero, "PSResolve", "ps_4_0", optFlags, 0, out psResBlob, out errBlob);
+                if (hr < 0)
+                {
+                    InitError = "PSResolve compile failed: " + ReadBlobString(errBlob);
                     return;
                 }
                 SafeRelease(ref errBlob);
@@ -222,6 +236,7 @@ namespace CatCursorApp
                 var fnCreatePS = GetVTableFn<DelCreatePS>(_device, 15);
                 var fnCreateBuf = GetVTableFn<DelCreateBuffer>(_device, 3);
                 var fnCreateTex = GetVTableFn<DelCreateTex2D>(_device, 5);
+                var fnCreateSRV = GetVTableFn<DelCreateSRV>(_device, 7);
                 var fnCreateRTV = GetVTableFn<DelCreateRTV>(_device, 9);
 
                 hr = fnCreateVS(_device, GetVTableFn<DelBlobPtr>(vsBlob, 3)(vsBlob), GetVTableFn<DelBlobSize>(vsBlob, 4)(vsBlob), IntPtr.Zero, out _vs);
@@ -229,6 +244,9 @@ namespace CatCursorApp
 
                 hr = fnCreatePS(_device, GetVTableFn<DelBlobPtr>(psBlob, 3)(psBlob), GetVTableFn<DelBlobSize>(psBlob, 4)(psBlob), IntPtr.Zero, out _ps);
                 if (hr < 0) { InitError = "CreatePixelShader failed: 0x" + hr.ToString("X8"); return; }
+
+                hr = fnCreatePS(_device, GetVTableFn<DelBlobPtr>(psResBlob, 3)(psResBlob), GetVTableFn<DelBlobSize>(psResBlob, 4)(psResBlob), IntPtr.Zero, out _psResolve);
+                if (hr < 0) { InitError = "CreatePixelShader(Resolve) failed: 0x" + hr.ToString("X8"); return; }
 
                 uint cbSize = (uint)Marshal.SizeOf(typeof(GpuConstants));
                 cbSize = (cbSize + 15u) & ~15u;
@@ -244,7 +262,29 @@ namespace CatCursorApp
                 hr = fnCreateBuf(_device, ref cbDesc, IntPtr.Zero, out _cbuffer);
                 if (hr < 0) { InitError = "CreateBuffer failed: 0x" + hr.ToString("X8"); return; }
 
-                // Render target texture: DXGI_FORMAT_B8G8R8A8_UNORM = 87 (exact Windows DIBSection byte order!)
+                // Pass 1: 2x2 Supersampled RenderTarget (440x440) for razor-sharp 4x SSAA!
+                D3D11_TEXTURE2D_DESC ssaaDesc = new D3D11_TEXTURE2D_DESC
+                {
+                    Width = (uint)(_width * 2),
+                    Height = (uint)(_height * 2),
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = 87, // DXGI_FORMAT_B8G8R8A8_UNORM
+                    SampleCount = 1,
+                    SampleQuality = 0,
+                    Usage = 0, // DEFAULT
+                    BindFlags = 0x28, // D3D11_BIND_RENDER_TARGET (0x20) | D3D11_BIND_SHADER_RESOURCE (0x08)
+                    CPUAccessFlags = 0,
+                    MiscFlags = 0
+                };
+                hr = fnCreateTex(_device, ref ssaaDesc, IntPtr.Zero, out _ssaaTex);
+                if (hr < 0) { InitError = "CreateTexture2D(SSAA) failed: 0x" + hr.ToString("X8"); return; }
+                hr = fnCreateRTV(_device, _ssaaTex, IntPtr.Zero, out _ssaaRtv);
+                if (hr < 0) { InitError = "CreateRTV(SSAA) failed: 0x" + hr.ToString("X8"); return; }
+                hr = fnCreateSRV(_device, _ssaaTex, IntPtr.Zero, out _ssaaSrv);
+                if (hr < 0) { InitError = "CreateSRV(SSAA) failed: 0x" + hr.ToString("X8"); return; }
+
+                // Pass 2: Resolved 1x RenderTarget (220x220) matching Windows DIBSection exact dimensions
                 D3D11_TEXTURE2D_DESC rtDesc = new D3D11_TEXTURE2D_DESC
                 {
                     Width = (uint)_width,
@@ -265,17 +305,16 @@ namespace CatCursorApp
                 hr = fnCreateRTV(_device, _rtTex, IntPtr.Zero, out _rtView);
                 if (hr < 0) { InitError = "CreateRenderTargetView failed: 0x" + hr.ToString("X8"); return; }
 
-                // Ping-pong double-buffered staging textures: eliminates synchronous GPU->CPU pipeline flush & driver spin-wait!
+                // Staging readback texture (zero-latency direct readback; safe for dual-cat sharing)
                 D3D11_TEXTURE2D_DESC stDesc = rtDesc;
                 stDesc.Usage = 3; // D3D11_USAGE_STAGING
                 stDesc.BindFlags = 0;
                 stDesc.CPUAccessFlags = 0x20000; // D3D11_CPU_ACCESS_READ
-                hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out _stagingTex0);
-                if (hr < 0) { InitError = "CreateTexture2D(Staging0) failed: 0x" + hr.ToString("X8"); return; }
-                hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out _stagingTex1);
-                if (hr < 0) { InitError = "CreateTexture2D(Staging1) failed: 0x" + hr.ToString("X8"); return; }
+                hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out _stagingTex);
+                if (hr < 0) { InitError = "CreateTexture2D(Staging) failed: 0x" + hr.ToString("X8"); return; }
 
                 // Cache ID3D11DeviceContext vtable delegates once
+                _fnPSSetSRV = GetVTableFn<DelPSSetSRV>(_context, 8);
                 _fnSetPS = GetVTableFn<DelSetPS>(_context, 9);
                 _fnSetVS = GetVTableFn<DelSetVS>(_context, 11);
                 _fnDraw = GetVTableFn<DelDraw>(_context, 13);
@@ -288,13 +327,8 @@ namespace CatCursorApp
                 _fnCopyRes = GetVTableFn<DelCopyRes>(_context, 47);
                 _fnUpdateSub = GetVTableFn<DelUpdateSub>(_context, 48);
 
-                // Bind static pipeline state once!
-                D3D11_VIEWPORT vp = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width, Height = _height, MinDepth = 0, MaxDepth = 1 };
-                _fnOMSetRT(_context, 1, ref _rtView, IntPtr.Zero);
-                _fnRSSetVP(_context, 1, ref vp);
                 _fnIASetTopo(_context, 4); // D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
                 _fnSetVS(_context, _vs, IntPtr.Zero, 0);
-                _fnSetPS(_context, _ps, IntPtr.Zero, 0);
                 _fnPSSetCB(_context, 0, 1, ref _cbuffer);
 
                 _ready = true;
@@ -308,7 +342,9 @@ namespace CatCursorApp
             {
                 SafeRelease(ref vsBlob);
                 SafeRelease(ref psBlob);
+                SafeRelease(ref psResBlob);
                 SafeRelease(ref errBlob);
+                if (!_ready) Dispose();
             }
         }
 
@@ -365,27 +401,46 @@ namespace CatCursorApp
 
                 HeadRX = sc.HeadR.X, HeadRY = sc.HeadR.Y, HeadRZ = sc.HeadR.Z, BoundR = sc.BoundRadius,
                 HeadUX = sc.HeadU.X, HeadUY = sc.HeadU.Y, HeadUZ = sc.HeadU.Z, SkinId = (float)(int)skin,
-                HeadFX = sc.HeadF.X, HeadFY = sc.HeadF.Y, HeadFZ = sc.HeadF.Z, ScaleS = s,
-                BodyRX = sc.BodyR.X, BodyRY = sc.BodyR.Y, BodyRZ = sc.BodyR.Z, InvScaleS = invS,
-                BodyUX = sc.BodyU.X, BodyUY = sc.BodyU.Y, BodyUZ = sc.BodyU.Z, CenterX = cx,
-                BodyFX = sc.BodyF.X, BodyFY = sc.BodyF.Y, BodyFZ = sc.BodyF.Z, GroundCy = groundCy,
+                HeadFX = sc.HeadF.X, HeadFY = sc.HeadF.Y, HeadFZ = sc.HeadF.Z, ScaleS = s * 2f,
+                BodyRX = sc.BodyR.X, BodyRY = sc.BodyR.Y, BodyRZ = sc.BodyR.Z, InvScaleS = invS * 0.5f,
+                BodyUX = sc.BodyU.X, BodyUY = sc.BodyU.Y, BodyUZ = sc.BodyU.Z, CenterX = cx * 2f,
+                BodyFX = sc.BodyF.X, BodyFY = sc.BodyF.Y, BodyFZ = sc.BodyF.Z, GroundCy = groundCy * 2f,
 
                 EyeOpen = pose.EyeOpen, EyeLookX = pose.EyeLookX, EyeLookY = pose.EyeLookY, EyeHappy = pose.EyeHappy,
                 EyeDizzy = pose.EyeDizzy, EyePhase = pose.EyePhase, MouthOpen = pose.MouthOpen, SpinnerAlpha = pose.SpinnerAlpha,
-                SpinnerPhase = pose.SpinnerPhase, ShadowAlpha = pose.ShadowAlpha, ShadowScale = Math.Max(0.35f, pose.ShadowScale), OutlineWorld = 5.35f,
-                AaWorld = Math.Max(0.65f, 0.92f * invS), ResW = _width, ResH = _height, HeadSquash = pose.HeadSquash
+                SpinnerPhase = pose.SpinnerPhase, ShadowAlpha = pose.ShadowAlpha, ShadowScale = Math.Max(0.35f, pose.ShadowScale), OutlineWorld = 3.65f,
+                AaWorld = Math.Max(0.45f, 0.85f * invS), ResW = _width * 2, ResH = _height * 2, HeadSquash = pose.HeadSquash,
+                LiquidMelt = Math.Max(0f, Math.Min(1f, pose.LiquidMelt)), Pad32A = 0f, Pad32B = 0f, Pad32C = 0f
             };
 
-            IntPtr writeTex = (_stagingIdx == 0) ? _stagingTex0 : _stagingTex1;
-            IntPtr readTex = _hasPrevFrame ? ((_stagingIdx == 0) ? _stagingTex1 : _stagingTex0) : writeTex;
-
+            // Pass 1: Render crisp 2x2 supersampled (440x440) SDF scene
+            IntPtr nullSrv = IntPtr.Zero;
+            _fnPSSetSRV(_context, 0, 1, ref nullSrv);
+            D3D11_VIEWPORT vp2x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width * 2, Height = _height * 2, MinDepth = 0, MaxDepth = 1 };
+            _fnOMSetRT(_context, 1, ref _ssaaRtv, IntPtr.Zero);
+            _fnRSSetVP(_context, 1, ref vp2x);
+            _fnSetPS(_context, _ps, IntPtr.Zero, 0);
             _fnUpdateSub(_context, _cbuffer, 0, IntPtr.Zero, (IntPtr)(&cb), 0, 0);
             _fnDraw(_context, 3, 0);
-            _fnCopyRes(_context, writeTex, _rtTex);
+
+            // Pass 2: Hardware 4-tap SSAA resolve (440x440 -> 220x220)
+            D3D11_VIEWPORT vp1x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width, Height = _height, MinDepth = 0, MaxDepth = 1 };
+            _fnOMSetRT(_context, 1, ref _rtView, IntPtr.Zero);
+            _fnRSSetVP(_context, 1, ref vp1x);
+            _fnSetPS(_context, _psResolve, IntPtr.Zero, 0);
+            _fnPSSetSRV(_context, 0, 1, ref _ssaaSrv);
+            _fnDraw(_context, 3, 0);
+            _fnPSSetSRV(_context, 0, 1, ref nullSrv);
+            _fnCopyRes(_context, _stagingTex, _rtTex);
 
             D3D11_MAPPED_SUBRESOURCE mapped;
-            int hr = _fnMap(_context, readTex, 0, 1, 0, out mapped); // D3D11_MAP_READ = 1 (instant on already-finished prev frame!)
-            if (hr < 0 || mapped.pData == IntPtr.Zero) return false;
+            int hr = _fnMap(_context, _stagingTex, 0, 1, 0, out mapped); // D3D11_MAP_READ = 1 (zero frame lag, zero dual-cat bleed)
+            if (hr < 0 || mapped.pData == IntPtr.Zero)
+            {
+                InitError = "Map(Staging) failed: 0x" + hr.ToString("X8");
+                Dispose();
+                return false;
+            }
             try
             {
                 int rowBytes = _width * 4;
@@ -406,10 +461,8 @@ namespace CatCursorApp
             }
             finally
             {
-                _fnUnmap(_context, readTex, 0);
+                _fnUnmap(_context, _stagingTex, 0);
             }
-            _stagingIdx ^= 1;
-            _hasPrevFrame = true;
 
             if (CatSdfRenderer.HasActiveFx(pose, showBones))
             {
@@ -424,11 +477,14 @@ namespace CatCursorApp
         public void Dispose()
         {
             _ready = false;
-            SafeRelease(ref _stagingTex0);
-            SafeRelease(ref _stagingTex1);
+            SafeRelease(ref _stagingTex);
             SafeRelease(ref _rtView);
             SafeRelease(ref _rtTex);
+            SafeRelease(ref _ssaaSrv);
+            SafeRelease(ref _ssaaRtv);
+            SafeRelease(ref _ssaaTex);
             SafeRelease(ref _cbuffer);
+            SafeRelease(ref _psResolve);
             SafeRelease(ref _ps);
             SafeRelease(ref _vs);
             SafeRelease(ref _context);
@@ -473,6 +529,7 @@ cbuffer CB : register(b0)
     float4 c29; // EyeDizzy, EyePhase, MouthOpen, SpinnerAlpha
     float4 c30; // SpinnerPhase, ShadowAlpha, ShadowScale, OutlineWorld
     float4 c31; // AaWorld, ResW, ResH, pad
+    float4 c32; // LiquidMelt, pad, pad, pad
 };
 
 struct VSOut { float4 pos : SV_Position; };
@@ -535,26 +592,42 @@ float mapSdf(float3 p, out int matId)
 
     float dBody = smin(smin(sdRoundCone(p, Pelvis, Mid, 12.6 * ts, 13.0 * ts), sdRoundCone(p, Mid, Chest, 13.0 * ts, 12.8 * ts), 5.5),
                        sdRoundCone(p, Chest, Neck, 10.8 * ts, 9.2 * ts), 4.5);
+    float liq = saturate(c32.x);
+    if (liq > 0.01)
+    {
+        float3 puddleC = float3((Pelvis.x + Chest.x) * 0.5, 4.6 + (1.0 - liq) * 3.4, (Pelvis.z + Chest.z) * 0.5);
+        float3 dp = p - puddleC;
+        float dpY = (dp.y < 0.0) ? (dp.y * 1.55) : dp.y;
+        float3 puddleR = float3(14.5 + liq * 20.0, 9.8 - liq * 3.8, 16.5 + liq * 15.5) * ts;
+        float dPuddle = sdEllipsoidLocal(float3(dp.x, dpY, dp.z), puddleR);
+        dBody = smin(dBody, dPuddle, 5.5 + liq * 7.5);
+    }
 
     float3 hp = p - Head;
     float3 hl = float3(dot(hp, HeadR), dot(hp, HeadU), dot(hp, HeadF));
     float hsq = saturate(c31.w);
-    float cheek = smoothstep(4.0, -10.0, hl.y) * (isSlender ? 1.9 : (isChonky ? 2.9 : 2.4));
+    float cheek = smoothstep(4.0, -10.0, hl.y) * (isSlender ? 2.0 : (isChonky ? 3.1 : 2.5));
     float3 headRad = isSlender ? float3(20.4 + cheek, 17.2, 19.0) : (isChonky ? float3(22.4 + cheek, 18.1, 19.0) : float3(21.8 + cheek, 17.8, 19.0));
     headRad *= float3(1.0 + hsq * 0.08, 1.0 - hsq * 0.14, 1.0 + hsq * 0.04);
     float dHead = sdEllipsoidLocal(hl + float3(0.0, hsq * 2.2, 0.0), headRad);
 
+    // Sculpted soft 3D feline muzzle puffs & tiny rounded chin for rich profile/3/4 anatomy
+    float3 hlSq = float3(abs(hl.x), hl.y + hsq * 2.0, hl.z);
+    float dMuzzle = sdEllipsoidLocal(hlSq - float3(3.4, -4.6, 16.4), float3(4.3, 3.3, 4.1));
+    float dChin = sdEllipsoidLocal(float3(hl.x, hl.y + hsq * 2.0 + 8.4, hl.z - 14.5), float3(4.5, 2.8, 3.6));
+    dHead = smin(dHead, min(dMuzzle, dChin), 2.3);
+
     float earR0 = isSlender ? 8.0 : (isChonky ? 8.4 : 8.2);
-    float earR1 = isSlender ? 2.1 : (isChonky ? 2.4 : 2.2);
+    float earR1 = isSlender ? 1.9 : (isChonky ? 2.2 : 2.0);
     float dEars = min(sdRoundCone(p, EarL0, EarL1, earR0, earR1), sdRoundCone(p, EarR0, EarR1, earR0, earR1));
-    float d = smin(dBody, smin(dHead, dEars, 3.2), 5.0);
+    float d = smin(dBody, smin(dHead, dEars, 3.0), 4.8 + liq * 3.4);
 
     float dFL = min(sdRoundCone(p, ShL, ElL, 5.6 * ls, 4.5 * ls), sdRoundCone(p, ElL, FtL, 4.5 * ls, 4.4 * ls));
     float dFR = min(sdRoundCone(p, ShR, ElR, 5.6 * ls, 4.5 * ls), sdRoundCone(p, ElR, FtR, 4.5 * ls, 4.4 * ls));
     float dBL = min(sdRoundCone(p, HipL, KnL, 7.2 * ls, 5.2 * ls), sdRoundCone(p, KnL, BkL, 5.1 * ls, 4.5 * ls));
     float dBR = min(sdRoundCone(p, HipR, KnR, 7.2 * ls, 5.2 * ls), sdRoundCone(p, KnR, BkR, 5.1 * ls, 4.5 * ls));
     float dLegs = min(min(dFL, dFR), min(dBL, dBR));
-    d = smin(d, dLegs, 3.2);
+    d = smin(d, dLegs, 3.2 + liq * 5.0);
 
     float dTail = sdRoundCone(p, T0, T1, 4.6 * tl, 4.2 * tl);
     dTail = min(dTail, sdRoundCone(p, T1, T2, 4.2 * tl, 3.8 * tl));
@@ -562,7 +635,7 @@ float mapSdf(float3 p, out int matId)
     dTail = min(dTail, sdRoundCone(p, T3, T4, 3.4 * tl, 3.0 * tl));
     dTail = min(dTail, sdRoundCone(p, T4, T5, 3.0 * tl, 2.7 * tl));
     dTail = min(dTail, sdRoundCone(p, T5, T6, 2.7 * tl, 2.5 * tl));
-    d = smin(d, dTail, 3.0);
+    d = smin(d, dTail, 3.0 + liq * 3.5);
 
     int acc = (int)(c3.w + 0.5);
     float dAcc = 1e5;
@@ -639,7 +712,7 @@ float mapOnly(float3 p) { int m; return mapSdf(p, m); }
 
 float3 calcNormal(float3 p)
 {
-    const float e = 0.45;
+    const float e = 0.22;
     float d1 = mapOnly(p + float3( e, -e, -e));
     float d2 = mapOnly(p + float3(-e, -e,  e));
     float d3 = mapOnly(p + float3(-e,  e, -e));
@@ -647,7 +720,8 @@ float3 calcNormal(float3 p)
     return normalize(float3(d1 - d2 - d3 + d4, -d1 - d2 + d3 + d4, -d1 + d2 - d3 + d4));
 }
 
-float4 PSMain(VSOut inp) : SV_Target
+// Evaluate one sub-pixel sample with precision raymarch + rich plush shading + smooth outline
+float4 EvalSample(float2 sp)
 {
     const float sinElev = 0.40673664; // sin(24 deg)
     const float cosElev = 0.91354546; // cos(24 deg)
@@ -656,18 +730,16 @@ float4 PSMain(VSOut inp) : SV_Target
 
     float s = c24.w, invS = c25.w, cx = c26.w, groundCy = c27.w;
     float outlineWorld = c30.w, aaWorld = c31.x;
-    float outlineLimit = outlineWorld + aaWorld + 1.8;
+    float outlineLimit = outlineWorld + aaWorld + 1.6;
 
-    float px = inp.pos.x;
-    float py = inp.pos.y;
-    float roX = (px - cx) * invS;
-    float syW = (groundCy - py) * invS;
+    float roX = (sp.x - cx) * invS;
+    float syW = (groundCy - sp.y) * invS;
     float roY = syW * cosElev + viewDir.y * 95.0;
     float roZ = -syW * sinElev + viewDir.z * 95.0;
     float3 ro = float3(roX, roY, roZ);
 
     float3 boundC = c21.yzw;
-    float boundR = c22.w + outlineWorld + 2.0;
+    float boundR = c22.w + outlineWorld + 2.5;
     float3 oc = boundC - ro;
     float proj = dot(oc, rayDir);
     float perp2 = dot(oc, oc) - proj * proj;
@@ -683,17 +755,17 @@ float4 PSMain(VSOut inp) : SV_Target
         float t = max(0.0, proj - halfChord);
         float tMax = proj + halfChord;
         [loop]
-        for (int step = 0; step < 30; step++)
+        for (int step = 0; step < 44; step++)
         {
             float3 pos = ro + rayDir * t;
             int m;
             float d = mapSdf(pos, m);
             minDist = min(minDist, d);
-            if (d < 0.22)
+            if (d < 0.085)
             {
                 hit = true; hitPos = pos; hitMat = m; break;
             }
-            t += d * 0.90;
+            t += d * 0.86;
             if (t > tMax) break;
         }
     }
@@ -726,7 +798,10 @@ float4 PSMain(VSOut inp) : SV_Target
         float3 Chest = float3(c1.zw, c2.x);
         float3 Neck = c2.yzw;
         float3 Head = c3.xyz;
+        float3 FtL = float3(c5.zw, c6.x), FtR = float3(c7.w, c8.xy);
+        float3 BkL = c10.xyz, BkR = c12.yzw;
         float3 T0 = c13.xyz;
+        float3 EarL0 = c18.yzw, EarL1 = c19.xyz, EarR0 = float3(c19.w, c20.xy), EarR1 = float3(c20.zw, c21.x);
         float3 HeadR = c22.xyz, HeadU = c23.xyz, HeadF = c24.xyz;
         float3 BodyR = c25.xyz, BodyU = c26.xyz, BodyF = c27.xyz;
 
@@ -735,31 +810,37 @@ float4 PSMain(VSOut inp) : SV_Target
         float3 hp = hitPos - Head;
         float3 hl = float3(dot(hp, HeadR), dot(hp, HeadU), dot(hp, HeadF));
 
+        // Subtle fine directional plush fur micro-grain (high-craft collectible vinyl/plush finish)
+        float furGrain = (sin(bl.x * 1.9 + sin(bl.z * 1.4) * 1.2) * cos(bl.y * 2.1 + bl.z * 0.8)) * 0.018;
+
         float3 col;
         float3 rimCol;
         float rimStr;
         float diffBoost;
+        float specStr = 0.0;
 
         if (hitMat >= 5)
         {
+            furGrain = 0.0;
             if (hitMat == 5)
             {
-                col = float3(0.86, 0.14, 0.18); rimCol = float3(1.0, 0.45, 0.48); rimStr = 0.25; diffBoost = 0.30;
+                col = float3(0.86, 0.14, 0.18); rimCol = float3(1.0, 0.48, 0.50); rimStr = 0.26; diffBoost = 0.30; specStr = 0.12;
             }
             else if (hitMat == 6)
             {
-                col = float3(0.98, 0.78, 0.22); rimCol = float3(1.0, 0.96, 0.70); rimStr = 0.45; diffBoost = 0.34;
+                col = float3(0.98, 0.79, 0.24); rimCol = float3(1.0, 0.97, 0.74); rimStr = 0.48; diffBoost = 0.34; specStr = 0.55;
                 float tsB = (skin == 0) ? 0.89 : 1.12;
                 float3 bellC = Neck * 0.48 + Chest * 0.52 + BodyF * (13.6 * tsB) - BodyU * 4.2;
                 float by = dot(hitPos - bellC, BodyU);
                 float bx = abs(dot(hitPos - bellC, BodyR));
-                if (by < -1.1 && by > -2.3 && bx < 2.2) col = float3(0.24, 0.16, 0.05);
+                if (by < -1.1 && by > -2.3 && bx < 2.2) { col = float3(0.22, 0.14, 0.04); specStr = 0.0; }
             }
             else if (hitMat == 7)
             {
-                float stripe = smoothstep(0.55, 0.85, sin((bl.z + bl.x) * 0.65));
-                col = float3(0.30, 0.72, 0.64) + stripe * float3(0.58, 0.20, 0.24);
-                rimCol = float3(0.85, 0.98, 0.95); rimStr = 0.22; diffBoost = 0.28;
+                float stripe = smoothstep(0.52, 0.86, sin((bl.z + bl.x) * 0.65));
+                float knit = sin((bl.x - bl.y) * 2.4) * 0.025;
+                col = float3(0.28, 0.72, 0.64) + stripe * float3(0.60, 0.20, 0.24) + knit;
+                rimCol = float3(0.86, 0.98, 0.95); rimStr = 0.24; diffBoost = 0.28;
             }
             else if (hitMat == 8)
             {
@@ -769,112 +850,185 @@ float4 PSMain(VSOut inp) : SV_Target
                 bool inLens = (hl.z > 19.2) && ((lx * lx) / (6.0 * 6.0) + (ly * ly) / (4.7 * 4.7) < 1.0);
                 if (inLens)
                 {
-                    float sheen = smoothstep(1.4, 0.2, abs(lx * 0.75 - ly * 0.65 + 1.2));
-                    col = float3(0.07, 0.08, 0.11) + sheen * float3(0.45, 0.58, 0.72);
-                    rimCol = float3(0.55, 0.78, 0.98); rimStr = 0.35; diffBoost = 0.18;
+                    float sheen = smoothstep(1.5, 0.15, abs(lx * 0.75 - ly * 0.65 + 1.2));
+                    float sheen2 = smoothstep(1.2, 0.2, abs(lx * 0.75 - ly * 0.65 - 2.4)) * 0.35;
+                    col = float3(0.06, 0.075, 0.105) + (sheen + sheen2) * float3(0.48, 0.64, 0.82);
+                    rimCol = float3(0.58, 0.82, 1.0); rimStr = 0.38; diffBoost = 0.16; specStr = 0.45;
                 }
                 else
                 {
-                    col = float3(0.88, 0.66, 0.46); rimCol = float3(1.0, 0.88, 0.70); rimStr = 0.42; diffBoost = 0.34;
+                    col = float3(0.90, 0.68, 0.46); rimCol = float3(1.0, 0.90, 0.72); rimStr = 0.44; diffBoost = 0.34; specStr = 0.50;
                 }
             }
             else
             {
-                col = float3(0.96, 0.56, 0.69); rimCol = float3(1.0, 0.85, 0.90); rimStr = 0.28; diffBoost = 0.28;
+                col = float3(0.96, 0.56, 0.70); rimCol = float3(1.0, 0.86, 0.91); rimStr = 0.30; diffBoost = 0.28; specStr = 0.16;
             }
         }
-        else if (skin == 0) // Cute Petite Seal-Point Siamese
+        else if (skin == 0) // Refined Seal-Point Siamese
         {
-            col = float3(0.93, 0.88, 0.79); rimCol = float3(1.0, 0.96, 0.88); rimStr = 0.18; diffBoost = 0.26;
-            if (hitMat == 2 || hitMat == 3 || hitMat == 4) { col = float3(0.21, 0.15, 0.12); rimCol = float3(0.54, 0.43, 0.35); rimStr = 0.26; }
-            else if (hitMat == 1)
+            col = float3(0.945, 0.895, 0.805) + furGrain;
+            rimCol = float3(1.0, 0.97, 0.90); rimStr = 0.22; diffBoost = 0.25;
+            if (hitMat == 2)
             {
-                float mask = smoothstep(6.0, 15.2, hl.z) * smoothstep(16.2, 6.8, length(float2(hl.x, hl.y + 0.8)));
-                col = lerp(col, float3(0.20, 0.145, 0.115), mask);
+                // Velvet espresso ear + soft warm mocha-pink inner ear concavity!
+                col = float3(0.22, 0.155, 0.125) + furGrain * 0.5;
+                rimCol = float3(0.60, 0.48, 0.39); rimStr = 0.28;
+                float frontFace = saturate(dot(n, HeadF));
+                float3 eBase = (hl.x >= 0.0) ? EarL0 : EarR0;
+                float3 eTip  = (hl.x >= 0.0) ? EarL1 : EarR1;
+                float3 eAxis = eTip - eBase;
+                float eLen2 = max(dot(eAxis, eAxis), 1e-4);
+                float eh = saturate(dot(hitPos - eBase, eAxis) / eLen2);
+                float innerEar = smoothstep(0.42, 0.82, frontFace) * smoothstep(0.06, 0.26, eh) * smoothstep(0.86, 0.48, eh);
+                col = lerp(col, float3(0.56, 0.40, 0.34), innerEar * 0.82);
             }
-            else if (hitMat == 0)
+            else if (hitMat == 3)
             {
-                float saddle = smoothstep(-2.5, 6.5, bl.y) * smoothstep(14.5, 4.5, abs(bl.x)) * smoothstep(15.0, -1.0, bl.z);
-                col = lerp(col, float3(0.48, 0.40, 0.34), saddle * 0.72);
+                // Smoothly feathered chocolate socks instead of hard cut!
+                float dPawMin = min(min(length(hitPos - FtL), length(hitPos - FtR)), min(length(hitPos - BkL), length(hitPos - BkR)));
+                float sock = smoothstep(10.5, 4.2, dPawMin);
+                col = lerp(col, float3(0.21, 0.15, 0.12), sock);
+                rimCol = lerp(rimCol, float3(0.56, 0.45, 0.37), sock); rimStr = lerp(0.22, 0.28, sock);
             }
-        }
-        else // skin == 1: Chonky Black-Smoke Ghost Tabby with silvery chest ruff
-        {
-            col = float3(0.19, 0.195, 0.205); rimCol = float3(0.60, 0.62, 0.65); rimStr = 0.34; diffBoost = 0.24;
-            if (hitMat == 3) { col = float3(0.048, 0.050, 0.056); }
-            else if (hitMat == 2) { col = float3(0.082, 0.084, 0.090); }
             else if (hitMat == 4)
             {
                 float td = length(hitPos - T0);
-                if (td > 34.0 || sin(td * 0.78) > 0.08) col = float3(0.048, 0.050, 0.056);
+                float tipGrad = smoothstep(4.0, 20.0, td);
+                col = lerp(float3(0.42, 0.33, 0.27), float3(0.19, 0.135, 0.11), tipGrad) + furGrain * 0.4;
+                rimCol = float3(0.56, 0.45, 0.37); rimStr = 0.28;
             }
             else if (hitMat == 1)
             {
-                float cheekDust = smoothstep(2.0, -8.0, hl.y) * smoothstep(7.0, 15.0, abs(hl.x)) * 0.22;
-                col += float3(0.12, 0.12, 0.13) * cheekDust;
-                float mStripe = (hl.y > 4.5 && hl.z > 3.0 && abs(hl.x) < 13.0) ? smoothstep(0.18, 0.58, cos(hl.x * 0.74)) : 0.0;
-                float cStripe = (hl.y < 2.5 && hl.y > -9.0 && abs(hl.x) > 8.0) ? smoothstep(0.15, 0.55, sin(hl.y * 0.85)) : 0.0;
-                col = lerp(col, float3(0.048, 0.050, 0.056), max(mStripe, cStripe));
+                // Feathered seal-point mask with warm toasted caramel transition halo
+                float rFace = length(float2(hl.x * 0.96, hl.y + 0.8));
+                float outerMask = smoothstep(4.5, 13.5, hl.z) * smoothstep(17.5, 9.2, rFace);
+                float coreMask  = smoothstep(7.2, 15.2, hl.z) * smoothstep(13.8, 5.8, rFace);
+                col = lerp(col, float3(0.46, 0.35, 0.28), outerMask * 0.55);
+                col = lerp(col, float3(0.195, 0.14, 0.11), coreMask);
+                // Soft rosy blush hint on lower cheeks
+                float blush = smoothstep(11.0, 17.0, hl.z) * smoothstep(5.5, 1.5, length(float2(abs(hl.x) - 10.2, hl.y + 3.8)));
+                col = lerp(col, float3(0.86, 0.56, 0.52), blush * 0.16);
             }
             else if (hitMat == 0)
             {
-                float flankSheen = smoothstep(5.0, -6.0, bl.y) * 0.42;
-                col += float3(0.10, 0.105, 0.11) * flankSheen;
-                float spine = smoothstep(5.8, 2.2, abs(bl.x)) * smoothstep(3.0, 8.5, bl.y);
+                float saddle = smoothstep(-2.5, 6.8, bl.y) * smoothstep(15.0, 4.2, abs(bl.x)) * smoothstep(15.5, -1.5, bl.z);
+                col = lerp(col, float3(0.47, 0.38, 0.31), saddle * 0.70);
+                // Creamy plush chest highlight
+                float chestCream = smoothstep(5.0, 12.5, bl.z) * smoothstep(10.0, 2.0, abs(bl.x)) * smoothstep(-5.0, 2.5, bl.y);
+                col = lerp(col, float3(0.98, 0.945, 0.88), chestCream * 0.42);
+            }
+        }
+        else // skin == 1: Refined Chonky Black-Smoke Ghost Tabby
+        {
+            col = float3(0.215, 0.222, 0.236) + furGrain * 0.9;
+            rimCol = float3(0.68, 0.71, 0.76); rimStr = 0.36; diffBoost = 0.26;
+            if (hitMat == 3)
+            {
+                float dPawMin = min(min(length(hitPos - FtL), length(hitPos - FtR)), min(length(hitPos - BkL), length(hitPos - BkR)));
+                float sock = smoothstep(10.0, 4.2, dPawMin);
+                col = lerp(col, float3(0.058, 0.062, 0.070), sock);
+            }
+            else if (hitMat == 2)
+            {
+                col = float3(0.095, 0.100, 0.110);
+                float frontFace = saturate(dot(n, HeadF));
+                float3 eBase = (hl.x >= 0.0) ? EarL0 : EarR0;
+                float3 eTip  = (hl.x >= 0.0) ? EarL1 : EarR1;
+                float3 eAxis = eTip - eBase;
+                float eh = saturate(dot(hitPos - eBase, eAxis) / max(dot(eAxis, eAxis), 1e-4));
+                float innerEar = smoothstep(0.42, 0.82, frontFace) * smoothstep(0.06, 0.26, eh) * smoothstep(0.84, 0.45, eh);
+                col = lerp(col, float3(0.36, 0.34, 0.36), innerEar * 0.82);
+            }
+            else if (hitMat == 4)
+            {
+                float td = length(hitPos - T0);
+                float ring = smoothstep(-0.08, 0.35, sin(td * 0.76));
+                float tip = smoothstep(28.0, 38.0, td);
+                col = lerp(col, float3(0.055, 0.058, 0.066), max(ring, tip));
+            }
+            else if (hitMat == 1)
+            {
+                // Soft silver-smoke cheek & muzzle dust + crisp forehead M-stripes + eye-corner tabby wings
+                float cheekDust = smoothstep(2.0, -8.5, hl.y) * smoothstep(6.0, 15.5, abs(hl.x)) * 0.28;
+                float muzzleSilver = smoothstep(11.0, 17.5, hl.z) * smoothstep(7.5, 2.2, length(float2(hl.x * 0.8, hl.y + 5.2)));
+                col += float3(0.14, 0.145, 0.158) * cheekDust;
+                col = lerp(col, float3(0.36, 0.37, 0.395), muzzleSilver * 0.42);
+                float mStripe = (hl.y > 4.2 && hl.z > 3.5 && abs(hl.x) < 13.0) ? smoothstep(0.22, 0.62, cos(hl.x * 0.76)) * smoothstep(15.5, 8.0, hl.y) : 0.0;
+                float cStripe = (hl.y < 2.2 && hl.y > -8.5 && abs(hl.x) > 8.2) ? smoothstep(0.20, 0.58, sin(hl.y * 0.88)) : 0.0;
+                col = lerp(col, float3(0.055, 0.058, 0.066), max(mStripe, cStripe));
+            }
+            else if (hitMat == 0)
+            {
+                float flankSheen = smoothstep(5.0, -6.5, bl.y) * 0.46;
+                col += float3(0.115, 0.122, 0.132) * flankSheen;
+                float spine = smoothstep(5.8, 2.0, abs(bl.x)) * smoothstep(3.0, 8.5, bl.y);
                 float wave = sin(bl.z * 0.46 + abs(bl.x) * 0.22 + sin(bl.y * 0.28) * 1.0);
                 float ribs = smoothstep(0.18, 0.62, wave) * smoothstep(-9.5, -0.5, bl.y);
                 float stripe = max(spine, ribs * smoothstep(14.0, 6.5, bl.z));
-                col = lerp(col, float3(0.046, 0.048, 0.054), stripe);
-                float ruff = smoothstep(4.5, 12.0, bl.z) * smoothstep(9.5, 2.5, abs(bl.x)) * smoothstep(-6.5, 1.5, bl.y) * smoothstep(7.5, 2.5, bl.y);
-                col = lerp(col, float3(0.64, 0.66, 0.68), ruff * 0.68);
+                col = lerp(col, float3(0.052, 0.056, 0.064), stripe);
+                // Fluffy silvery chest ruff
+                float ruff = smoothstep(4.2, 12.2, bl.z) * smoothstep(10.0, 2.2, abs(bl.x)) * smoothstep(-6.8, 1.5, bl.y) * smoothstep(7.8, 2.2, bl.y);
+                col = lerp(col, float3(0.72, 0.74, 0.77), ruff * 0.74);
             }
         }
 
+        // Studio 3-point soft velvet lighting (wrapped key + warm fill + sky hemi + velvet Fresnel rim + 2-tap AO)
         float3 keyDir = normalize(float3(-0.42, 0.72, 0.55));
-        float ndl = saturate(dot(n, keyDir));
+        float3 fillDir = normalize(float3(0.65, 0.22, 0.42));
+        float ndlWrap = saturate((dot(n, keyDir) + 0.28) / 1.28);
+        float ndlFill = saturate(dot(n, fillDir)) * 0.16;
         float hemi = 0.5 + 0.5 * n.y;
-        float fresnel = pow(1.0 - saturate(dot(n, viewDir)), 2.6);
-        float ao1 = clamp(mapOnly(hitPos + n * 3.0) / 3.0, 0.25, 1.0);
-        float ao2 = clamp(mapOnly(hitPos + n * 7.5) / 7.5, 0.35, 1.0);
-        float ao = 0.45 + 0.55 * (ao1 * 0.65 + ao2 * 0.35);
+        float ndv = saturate(dot(n, viewDir));
+        float fresnel = pow(1.0 - ndv, 2.4);
+        float ao1 = clamp(mapOnly(hitPos + n * 2.8) / 2.8, 0.28, 1.0);
+        float ao2 = clamp(mapOnly(hitPos + n * 7.2) / 7.2, 0.38, 1.0);
+        float ao = 0.48 + 0.52 * (ao1 * 0.62 + ao2 * 0.38);
 
-        float shade = (0.72 + ndl * diffBoost + hemi * 0.14) * ao;
+        float shade = (0.68 + ndlWrap * (diffBoost + 0.06) + ndlFill + hemi * 0.14) * ao;
         outRgb = col * shade + rimCol * (fresnel * rimStr);
+        if (specStr > 0.01)
+        {
+            float3 halfV = normalize(keyDir + viewDir);
+            float spec = pow(saturate(dot(n, halfV)), 28.0) * specStr;
+            outRgb += float3(1.0, 0.98, 0.94) * spec;
+        }
 
-        // 3D Surface-Projected Face (Eyes, Nose, Mouth, Forehead Spinner)
+        // 3D Surface-Projected Face (Jewel Layered Eyes, Sculpted Nose, :3 Cat Smile, Forehead Spinner)
         if (hitMat == 1 && hl.z > 4.0)
         {
             float hLen = length(hl) + 1e-5;
             float az = atan2(hl.x, hl.z);
             float el = asin(clamp(hl.y / hLen, -1.0, 1.0));
             float side = (az >= 0.0) ? 1.0 : -1.0;
-            float2 ev = float2((az - side * 0.43) * 21.0, (el - 0.04) * 18.5);
-            float eyeR = 5.4;
+            float2 ev = float2((az - side * 0.43) * 21.0, (el - 0.045) * 18.5);
+            float eyeR = 5.45;
             float distToEye = length(ev);
 
-            if (distToEye < eyeR + 2.2)
+            if (distToEye < eyeR + 2.4)
             {
-                bool hollow = false;
-                float3 er = (skin == 0) ? float3(0.52, 0.79, 0.98) : float3(0.84, 0.87, 0.46);
-                float3 pu = (skin == 0) ? float3(0.04, 0.06, 0.12) : float3(0.05, 0.05, 0.06);
-                float3 lid = (skin == 1) ? er : float3(0.18, 0.11, 0.08);
+                float3 irisTop = (skin == 0) ? float3(0.18, 0.48, 0.84) : float3(0.48, 0.62, 0.16);
+                float3 irisMid = (skin == 0) ? float3(0.46, 0.78, 0.98) : float3(0.84, 0.89, 0.40);
+                float3 irisGlow = (skin == 0) ? float3(0.76, 0.94, 1.00) : float3(0.95, 0.97, 0.64);
+                float3 pu = (skin == 0) ? float3(0.03, 0.05, 0.10) : float3(0.04, 0.045, 0.055);
+                float3 lid = (skin == 1) ? float3(0.86, 0.90, 0.48) : float3(0.17, 0.105, 0.08);
 
                 if (c29.x > 0.4)
                 {
                     float ang = atan2(ev.y, ev.x) + c29.y * 7.5 * side;
-                    float m = smoothstep(eyeR + 0.4, eyeR - 0.6, distToEye) * smoothstep(0.15, 0.55, sin(distToEye * 1.85 - ang));
-                    outRgb = lerp(outRgb, float3(0.95, 0.76, 0.24), m);
+                    float m = smoothstep(eyeR + 0.35, eyeR - 0.55, distToEye) * smoothstep(0.15, 0.55, sin(distToEye * 1.85 - ang));
+                    outRgb = lerp(outRgb, float3(0.96, 0.78, 0.26), m);
                 }
                 else if (c28.w > 0.45)
                 {
                     float arcY = cos(clamp(ev.x / (eyeR * 0.95), -1.0, 1.0) * 1.45) * 2.4 - 0.6;
-                    float m = smoothstep(1.45, 0.55, abs(ev.y - arcY)) * smoothstep(eyeR, eyeR - 1.2, abs(ev.x));
+                    float m = smoothstep(1.38, 0.48, abs(ev.y - arcY)) * smoothstep(eyeR, eyeR - 1.1, abs(ev.x));
                     outRgb = lerp(outRgb, lid, m);
                 }
                 else if (c28.x < 0.20)
                 {
                     float arcY = -cos(clamp(ev.x / (eyeR * 0.9), -1.0, 1.0) * 1.4) * 1.8 + 0.4;
-                    float m = smoothstep(1.35, 0.5, abs(ev.y - arcY)) * smoothstep(eyeR * 0.95, eyeR * 0.72, abs(ev.x));
+                    float m = smoothstep(1.28, 0.45, abs(ev.y - arcY)) * smoothstep(eyeR * 0.95, eyeR * 0.72, abs(ev.x));
                     outRgb = lerp(outRgb, lid, m);
                 }
                 else
@@ -882,37 +1036,44 @@ float4 PSMain(VSOut inp) : SV_Target
                     float openScale = clamp(c28.x, 0.22, 1.0);
                     float2 evS = float2(ev.x, ev.y / openScale);
                     float dEye = length(evS);
-                    float inside = smoothstep(eyeR + 0.45, eyeR - 0.45, dEye);
+
+                    // Subtle dark feline eyeliner rim around eye socket
+                    float rimMask = smoothstep(eyeR + 0.95, eyeR + 0.15, dEye) * smoothstep(eyeR - 0.65, eyeR + 0.15, dEye);
+                    outRgb = lerp(outRgb, float3(0.06, 0.05, 0.055), rimMask * 0.65);
+
+                    float inside = smoothstep(eyeR + 0.28, eyeR - 0.28, dEye);
                     if (inside > 0.01)
                     {
+                        // Jewel layered iris: deep top lid shadow -> vibrant mid -> translucent lower caustic crescent
+                        float vertT = saturate((evS.y / eyeR) * 0.5 + 0.5);
+                        float3 irisCol = lerp(irisMid, irisTop, smoothstep(0.35, 0.92, vertT));
+                        float lowerCrescent = smoothstep(-0.15, -0.78, evS.y / eyeR) * smoothstep(eyeR * 0.98, eyeR * 0.48, dEye);
+                        irisCol = lerp(irisCol, irisGlow, lowerCrescent * 0.65);
+                        // Limbal ring near outer edge of iris for glassy depth
+                        float limbal = smoothstep(eyeR * 0.66, eyeR * 0.98, dEye);
+                        irisCol = lerp(irisCol, irisTop * 0.52, limbal * 0.58);
+
+                        // Feline gently oval tracking pupil
                         float2 pv = float2(evS.x - c28.y * 2.55, evS.y + c28.z * 2.15);
-                        float dP = length(pv);
-                        if (hollow)
-                        {
-                            float ring = smoothstep(eyeR - 2.45, eyeR - 1.50, dEye);
-                            float pupilTrack = smoothstep(2.55, 1.85, dP);
-                            float3 hcol = lerp(pu, er, saturate(ring + (1.0 - pupilTrack) * 0.38));
-                            float gleam = smoothstep(1.30, 0.35, length(pv + float2(1.0, -1.15)));
-                            hcol = lerp(hcol, float3(1.0, 0.92, 0.55), gleam * 0.55);
-                            outRgb = lerp(outRgb, hcol, inside);
-                        }
-                        else
-                        {
-                            float pm = smoothstep(eyeR * 0.60 + 0.38, eyeR * 0.60 - 0.38, dP);
-                            float3 hcol = lerp(er, pu, pm);
-                            float spec = smoothstep(1.55, 0.55, length(pv + float2(1.6, -1.6)));
-                            hcol = lerp(hcol, float3(1.0, 1.0, 1.0), spec);
-                            outRgb = lerp(outRgb, hcol, inside);
-                        }
+                        float dP = length(float2(pv.x * 1.12, pv.y * 0.96));
+                        float pm = smoothstep(eyeR * 0.57 + 0.28, eyeR * 0.57 - 0.28, dP);
+                        float3 hcol = lerp(irisCol, pu, pm);
+
+                        // Crisp dual catchlights (main glossy star + tiny lower-right jewel sparkle)
+                        float spec1 = smoothstep(1.42, 0.42, length(pv + float2(1.55, -1.55)));
+                        float spec2 = smoothstep(0.72, 0.20, length(pv + float2(-1.25, 1.35))) * 0.65;
+                        hcol = lerp(hcol, float3(1.0, 1.0, 1.0), saturate(spec1 + spec2));
+                        outRgb = lerp(outRgb, hcol, inside);
                     }
                 }
             }
 
-            float2 nv = float2(az * 21.0, (el + 0.24) * 18.5);
+            // Sculpted tiny feline nose + delicate ':3' smile line when mouth is closed
+            float2 nv = float2(az * 21.0, (el + 0.225) * 18.5);
             if (c29.z > 0.12)
             {
                 float2 msz = float2(2.8 + c29.z * 2.0, 1.8 + c29.z * 4.4);
-                float mm = smoothstep(1.08, 0.84, length(float2(nv.x, nv.y + 2.2) / msz));
+                float mm = smoothstep(1.06, 0.84, length(float2(nv.x, nv.y + 2.2) / msz));
                 if (mm > 0.01)
                 {
                     float tongue = smoothstep(0.1, -0.45, (nv.y + 2.2) / msz.y);
@@ -921,10 +1082,28 @@ float4 PSMain(VSOut inp) : SV_Target
             }
             else
             {
-                float nm = smoothstep(1.1, 0.72, length(nv / float2(2.2, 1.5)));
+                // Rounded inverted-triangle cat nose with soft top glint
+                float nx = abs(nv.x) / (2.05 + saturate(nv.y * 0.32) * 0.65);
+                float ny = (nv.y - 0.15) / 1.35;
+                float nd = length(float2(nx, ny));
+                float nm = smoothstep(1.05, 0.68, nd);
                 if (nm > 0.01)
                 {
-                    outRgb = lerp(outRgb, float3(0.11, 0.09, 0.09), nm);
+                    float3 noseCol = (skin == 0) ? float3(0.16, 0.11, 0.105) : float3(0.09, 0.085, 0.095);
+                    float noseGlint = smoothstep(0.75, 0.15, length(nv - float2(-0.35, 0.55)));
+                    noseCol = lerp(noseCol, float3(0.45, 0.38, 0.38), noseGlint * 0.45);
+                    outRgb = lerp(outRgb, noseCol, nm);
+                }
+                // Subtle delicate ':3' feline mouth curve beneath nose
+                float2 mv = float2(abs(nv.x) - 1.55, nv.y + 2.05);
+                float mouthArc = abs(length(mv) - 1.65);
+                float mouthMask = smoothstep(0.46, 0.14, mouthArc) * smoothstep(0.45, -0.35, mv.y) * smoothstep(3.4, 2.6, abs(nv.x));
+                float philtrum = smoothstep(0.36, 0.12, abs(nv.x)) * smoothstep(-0.7, -1.2, nv.y) * smoothstep(-2.4, -1.7, nv.y);
+                float mAll = max(mouthMask, philtrum) * 0.52;
+                if (mAll > 0.01)
+                {
+                    float3 mCol = (skin == 0) ? float3(0.10, 0.07, 0.06) : float3(0.03, 0.03, 0.035);
+                    outRgb = lerp(outRgb, mCol, mAll);
                 }
             }
 
@@ -938,7 +1117,7 @@ float4 PSMain(VSOut inp) : SV_Target
                     float sector = frac(sAng / 6.2831853);
                     float fIdx = frac(sector * 8.0);
                     float dotD = length(float2(abs(fIdx - 0.5) * sr * 0.78, abs(sr - 5.4)));
-                    float m = smoothstep(1.55, 0.75, dotD) * c29.w;
+                    float m = smoothstep(1.50, 0.72, dotD) * c29.w;
                     if (m > 0.01) outRgb = lerp(outRgb, float3(1,1,1) * (0.28 + 0.72 * (1.0 - sector)), m);
                 }
             }
@@ -949,18 +1128,35 @@ float4 PSMain(VSOut inp) : SV_Target
     else if (minDist < outlineLimit)
     {
         float borderAlpha = smoothstep(outlineWorld + aaWorld, outlineWorld - aaWorld, minDist);
-        float haloAlpha = smoothstep(outlineLimit, outlineWorld, minDist) * 0.14;
+        float haloAlpha = smoothstep(outlineLimit, outlineWorld, minDist) * 0.13;
         float bgShadowA = max(shadowA, haloAlpha);
         float totalA = borderAlpha + bgShadowA * (1.0 - borderAlpha);
         if (totalA > 1e-4)
         {
-            outRgb = (float3(0.975, 0.975, 0.965) * borderAlpha) / totalA;
+            outRgb = (float3(0.985, 0.985, 0.980) * borderAlpha) / totalA;
             outA = totalA;
         }
     }
 
-    // Premultiplied alpha output for UpdateLayeredWindow (B8G8R8A8_UNORM)
     return float4(outRgb * outA, outA);
+}
+
+// Pass 1: Single high-precision raymarch per 2x2 SSAA pixel (440x440) -> fast compile & blazing GPU throughput!
+float4 PSMain(VSOut inp) : SV_Target
+{
+    return EvalSample(inp.pos.xy);
+}
+
+// Pass 2: Hardware 2x2 Box Resolve (440x440 -> 220x220 premultiplied BGRA)
+Texture2D<float4> gSsaaTex : register(t0);
+float4 PSResolve(VSOut inp) : SV_Target
+{
+    int2 b = int2(inp.pos.xy) * 2;
+    float4 c = gSsaaTex.Load(int3(b, 0))
+             + gSsaaTex.Load(int3(b + int2(1, 0), 0))
+             + gSsaaTex.Load(int3(b + int2(0, 1), 0))
+             + gSsaaTex.Load(int3(b + int2(1, 1), 0));
+    return c * 0.25;
 }
 ";
     }

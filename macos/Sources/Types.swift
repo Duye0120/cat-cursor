@@ -37,6 +37,10 @@ enum CatState {
     case pounceLeap
     case carried
     case falling
+    case flingAirborne
+    case flingLandCrouch
+    case flingAngryDash
+    case flingBite
     case windowPeek
     case butterfly
 }

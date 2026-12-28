@@ -90,30 +90,53 @@ namespace CatCursorApp
                 }
 
                 Bitmap[] frames = new Bitmap[frameCount];
-                for (int i = 0; i < frameCount; i++)
+                try
                 {
-                    if (frameCount > 1) img.SelectActiveFrame(dim, i);
-                    Bitmap norm = new Bitmap(targetBox, targetBox, PixelFormat.Format32bppPArgb);
-                    using (Graphics g = Graphics.FromImage(norm))
+                    for (int i = 0; i < frameCount; i++)
                     {
-                        g.Clear(Color.Transparent);
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.CompositingQuality = CompositingQuality.HighQuality;
+                        if (frameCount > 1) img.SelectActiveFrame(dim, i);
+                        Bitmap norm = new Bitmap(targetBox, targetBox, PixelFormat.Format32bppPArgb);
+                        try
+                        {
+                            using (Graphics g = Graphics.FromImage(norm))
+                            {
+                                g.Clear(Color.Transparent);
+                                g.SmoothingMode = SmoothingMode.AntiAlias;
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                g.CompositingQuality = CompositingQuality.HighQuality;
 
-                        float iw = Math.Max(1, img.Width);
-                        float ih = Math.Max(1, img.Height);
-                        float fit = Math.Min((targetBox - 4f) / iw, (targetBox - 4f) / ih);
-                        float dw = iw * fit;
-                        float dh = ih * fit;
-                        float dx = (targetBox - dw) * 0.5f;
-                        float dy = (targetBox - dh) * 0.5f;
-                        g.DrawImage(img, dx, dy, dw, dh);
+                                float iw = Math.Max(1, img.Width);
+                                float ih = Math.Max(1, img.Height);
+                                float fit = Math.Min((targetBox - 4f) / iw, (targetBox - 4f) / ih);
+                                float dw = iw * fit;
+                                float dh = ih * fit;
+                                float dx = (targetBox - dw) * 0.5f;
+                                float dy = (targetBox - dh) * 0.5f;
+                                g.DrawImage(img, dx, dy, dw, dh);
+                            }
+                            frames[i] = norm;
+                        }
+                        catch
+                        {
+                            norm.Dispose();
+                            throw;
+                        }
                     }
-                    frames[i] = norm;
+                    return new AnimatedSprite(frames, delays);
                 }
-                return new AnimatedSprite(frames, delays);
+                catch
+                {
+                    for (int i = 0; i < frames.Length; i++)
+                    {
+                        if (frames[i] != null)
+                        {
+                            frames[i].Dispose();
+                            frames[i] = null;
+                        }
+                    }
+                    throw;
+                }
             }
         }
 

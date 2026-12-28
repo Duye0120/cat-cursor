@@ -43,7 +43,11 @@ namespace CatCursorApp
         Carried,
         Falling,
         WindowPeek,
-        Butterfly
+        Butterfly,
+        FlingAirborne,
+        FlingLandCrouch,
+        FlingAngryDash,
+        FlingBite
     }
 
     public enum FollowMode

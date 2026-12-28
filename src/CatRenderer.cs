@@ -13,40 +13,17 @@ namespace CatCursorApp
     {
         public static Icon CreateTrayIcon(CatSkin skin)
         {
-            using (Bitmap hi = new Bitmap(96, 96, PixelFormat.Format32bppPArgb))
-            using (Graphics hg = Graphics.FromImage(hi))
-            {
-                Pose3D pose = CatRig3D.EvaluateClip(CatState.Sit, 0f, 0f, 0f, 0f, 0f, 0f, false, 0.5f, 0, 0);
-                CatSdfRenderer.RenderToBitmap(hi, hg, 48f, 52f, 0.78f, skin, pose, 16f, false);
-                return CreateIconFromBitmap(hi);
-            }
+            return CatIconGenerator.CreateTrayIcon(skin);
+        }
+
+        public static Icon CreateAppWindowIcon()
+        {
+            return CatIconGenerator.CreateAppWindowIcon();
         }
 
         public static Icon CreateIconFromBitmap(Bitmap src)
         {
-            using (Bitmap bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.Clear(Color.Transparent);
-                float ratio = Math.Min(30f / Math.Max(1, src.Width), 30f / Math.Max(1, src.Height));
-                float w = src.Width * ratio;
-                float h = src.Height * ratio;
-                g.DrawImage(src, (32f - w) * 0.5f, (32f - h) * 0.5f, w, h);
-                IntPtr hIcon = bmp.GetHicon();
-                try
-                {
-                    using (Icon tmp = Icon.FromHandle(hIcon))
-                    {
-                        return (Icon)tmp.Clone();
-                    }
-                }
-                finally
-                {
-                    Native.DestroyIcon(hIcon);
-                }
-            }
+            return CatIconGenerator.CreateCustomTrayIcon(src);
         }
 
         // High-res visual QA contact sheet: Row 1 = 6 sculpted coats, Row 2 = 6 reactions, Row 3 = 6 more reactions/360 spin/bones

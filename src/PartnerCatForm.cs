@@ -39,6 +39,11 @@ namespace CatCursorApp
         private float _overrideDuration;
         private float _petRubAccum;
         private float _petSoundCooldown;
+        private readonly Random _rng = new Random();
+        private CatState _queuedReaction = CatState.Idle;
+        private float _queuedDuration = 0f;
+        private float _queuedRollVel = 0f;
+        private float _queuedDelay = 0f;
         private float _stamina = 1.0f;
         private bool _isExhausted;
         private float _sideSign = -1f; // -1 = left of main cat, +1 = right of main cat
@@ -50,6 +55,7 @@ namespace CatCursorApp
         private bool _forceRender = true;
         private bool _initializedPos = false;
         public bool IsCalm { get; private set; }
+        public bool IsCalmOrStationary { get { return _speedSmooth < 45f && _overrideDuration <= 0f && !_isExhausted && _state != CatState.Sleep && _state != CatState.LieDown; } }
 
         public PartnerCatForm()
         {
@@ -111,9 +117,33 @@ namespace CatCursorApp
             _forceRender = true;
         }
 
+        public void ClearQueuedReaction()
+        {
+            _queuedDelay = 0f;
+            _queuedDuration = 0f;
+            _queuedRollVel = 0f;
+            _queuedReaction = CatState.Idle;
+        }
+
         public void TriggerReaction(CatState next, float duration, float rollVel)
         {
             if (_state == CatState.SpinAndFall && next != CatState.SpinAndFall) return;
+            // Urgent/direct self reactions play immediately; mirrored reactions get natural delay & chance to skip
+            if (next == CatState.SpinAndFall || next == CatState.Purr || next == CatState.WakeUp)
+            {
+                ApplyReactionImmediate(next, duration, rollVel);
+                return;
+            }
+            if (_rng.NextDouble() < 0.15) return;
+            _queuedReaction = next;
+            _queuedDuration = duration;
+            _queuedRollVel = rollVel;
+            _queuedDelay = 0.12f + (float)_rng.NextDouble() * 0.24f;
+        }
+
+        private void ApplyReactionImmediate(CatState next, float duration, float rollVel)
+        {
+            _queuedDelay = 0f;
             _state = next;
             _stateTime = 0f;
             _overrideDuration = duration;
@@ -168,6 +198,15 @@ namespace CatCursorApp
             _stateTime += dt;
             if (_overrideDuration > 0f) _overrideDuration -= dt;
             if (_petSoundCooldown > 0f) _petSoundCooldown -= dt;
+            if (_queuedDelay > 0f)
+            {
+                _queuedDelay -= dt;
+                if (_queuedDelay <= 0f)
+                {
+                    _queuedDelay = 0f;
+                    ApplyReactionImmediate(_queuedReaction, _queuedDuration, _queuedRollVel);
+                }
+            }
 
             float catHalfW = 38f * scale;
             float catTop = 42f * scale;
@@ -179,11 +218,14 @@ namespace CatCursorApp
             if (_sideSign < 0f && (mainX - cuddleGap - catHalfW < workArea.Left + 8f)) _sideSign = 1f;
             else if (_sideSign > 0f && (mainX + cuddleGap + catHalfW > workArea.Right - 8f)) _sideSign = -1f;
 
-            // Independent direct petting on Partner Cat!
+            // Independent direct petting on Partner Cat (strictly within head/body + 14px margin)
             float toMouseX = mouseX - _x;
-            float toMouseY = mouseY - _y;
-            float distToMouse = (float)Math.Sqrt(toMouseX * toMouseX + toMouseY * toMouseY);
-            bool cursorOnPartner = (distToMouse <= 54f * scale);
+            float toMouseY = mouseY - (_y - 4f * scale);
+            float petRx = 24f * scale + 14f;
+            float petRy = 26f * scale + 14f;
+            float pnx = toMouseX / petRx;
+            float pny = toMouseY / petRy;
+            bool cursorOnPartner = (pnx * pnx + pny * pny) <= 1.0f;
 
             if (cursorOnPartner && _state != CatState.SpinAndFall && _state != CatState.Meow)
             {
@@ -251,7 +293,12 @@ namespace CatCursorApp
             float gy = goalY - _y;
             float gDist = (float)Math.Sqrt(gx * gx + gy * gy);
 
-            bool canMove = !_isExhausted && !cursorOnPartner && (_state != CatState.SpinAndFall) && (_state != CatState.Purr);
+            bool busyStationary = (_overrideDuration > 0f) && (
+                _state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall
+                || _state == CatState.Butterfly || _state == CatState.Stretch || _state == CatState.Meow
+                || _state == CatState.Typing || _state == CatState.WakeUp
+                || _state == CatState.Sleep || _state == CatState.LieDown);
+            bool canMove = !_isExhausted && !cursorOnPartner && !busyStationary;
             float arriveDeadzone = (mainSpeed > 55f) ? (16f * scale) : (7f * scale);
 
             if (canMove && gDist > arriveDeadzone)
@@ -280,7 +327,7 @@ namespace CatCursorApp
 
             float step = (float)Math.Sqrt((_x - prevX) * (_x - prevX) + (_y - prevY) * (_y - prevY));
             _speedSmooth += ((step / dt) - _speedSmooth) * (1f - (float)Math.Exp(-14.0 * dt));
-            if (step > 0.25f) _walkPhase += step * 0.095f;
+            if (step > 0.001f && _speedSmooth > 12f) _walkPhase += step * 0.095f;
 
             // Fatigue / stamina
             if (!fatigueEnabled)
@@ -389,14 +436,16 @@ namespace CatCursorApp
             }
 
             // Evaluate 3D pose (phase-offset globalTime slightly so two cats breathe naturally, never robotic sync!)
+            float partnerSpeedNorm = Clamp((_speedSmooth - 25f) / 340f, 0f, 1f);
             Pose3D targetPose = CatRig3D.EvaluateClip(
                 _state, _stateTime, globalTime + 0.73f, _walkPhase, _rollAngle,
                 _lookX, _lookY,
                 false, volumeScalar,
-                (typingHand == 0 ? 1 : (typingHand == 1 ? 0 : typingHand)), typingCombo);
+                (typingHand == 0 ? 1 : (typingHand == 1 ? 0 : typingHand)), typingCombo,
+                0f, 0f, 0f, partnerSpeedNorm, 0f, 0f);
             float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall)
                 ? 1f - (float)Math.Exp(-26.0 * dt)
-                : 1f - (float)Math.Exp(-16.0 * dt);
+                : 1f - (float)Math.Exp(-18.0 * dt);
             _blendedPose = Pose3D.Lerp(_blendedPose, targetPose, poseAlpha);
 
             int winX = (int)Math.Round(_x - CanvasPx * 0.5f);
@@ -406,7 +455,8 @@ namespace CatCursorApp
                         && _overrideDuration <= 0f && !moved && (idleSeconds > 3.6f || _state == CatState.WindowPeek);
             IsCalm = calm;
 
-            bool needRender = _forceRender || moved || (_state != _lastRenderedState) || !calm || (nowSec - _lastRenderSec >= 0.080);
+            bool gpuAccelerated = (gpuSdf != null && gpuSdf.IsAvailable);
+            bool needRender = gpuAccelerated || _forceRender || moved || (_state != _lastRenderedState) || !calm || (nowSec - _lastRenderSec >= 0.033);
             if (needRender)
             {
                 _forceRender = false;

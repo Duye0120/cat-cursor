@@ -154,7 +154,7 @@ final class CatSdfRenderer {
         let knBLL = solve2BoneIK(hipLL, ftBLL, 11.8, 11.2, Vec3(0.25, 0.2, 1))
         let knBRL = solve2BoneIK(hipRL, ftBRL, 11.8, 11.2, Vec3(-0.25, 0.2, 1))
 
-        let segLen: Float = (isSlender ? 48.0 : 46.0) / 6.0
+        let segLen: Float = (isSlender ? 40.0 : 38.0) / 6.0
         var cur = pelvisL + Vec3(0, 3.0, -9.5)
         var tArr: [Vec3] = [applyRoot(cur, pose, baseYawRad)]
         for i in 1...6 {
@@ -204,7 +204,7 @@ final class CatSdfRenderer {
             earL0: earL0, earL1: earL1, earR0: earR0, earR1: earR1,
             headR: headR, headU: headU, headF: headF,
             bodyR: bodyR, bodyU: bodyU, bodyF: bodyF,
-            boundCenter: boundCenter, boundRadius: 76
+            boundCenter: boundCenter, boundRadius: 76 + clamp(pose.liquidMelt, 0, 1) * 16
         )
     }
 
@@ -218,33 +218,50 @@ final class CatSdfRenderer {
         let dPelvis = sdRoundCone(p, sc.pelvis, sc.mid, 12.6 * ts, 13.0 * ts)
         let dChest = sdRoundCone(p, sc.mid, sc.chest, 13.0 * ts, 12.8 * ts)
         let dNeck = sdRoundCone(p, sc.chest, sc.neck, 10.8 * ts, 9.2 * ts)
-        let dBody = smin(smin(dPelvis, dChest, 5.5), dNeck, 4.5)
+        var dBody = smin(smin(dPelvis, dChest, 5.5), dNeck, 4.5)
+        let liq = clamp(sc.pose.liquidMelt, 0, 1)
+        if liq > 0.01 {
+            // Flat-bottomed, rounded-top 3D liquid mochi cat puddle fused smoothly into the body
+            let puddleC = Vec3((sc.pelvis.x + sc.chest.x) * 0.5, 4.6 + (1.0 - liq) * 3.4, (sc.pelvis.z + sc.chest.z) * 0.5)
+            let dp = p - puddleC
+            let dpY = dp.y < 0 ? dp.y * 1.55 : dp.y
+            let puddleRx = (14.5 + liq * 20.0) * ts
+            let puddleRy = (9.8 - liq * 3.8) * ts
+            let puddleRz = (16.5 + liq * 15.5) * ts
+            let dPuddle = sdEllipsoidLocal(dp.x, dpY, dp.z, puddleRx, puddleRy, puddleRz)
+            dBody = smin(dBody, dPuddle, 5.5 + liq * 7.5)
+        }
 
         let hp = p - sc.head
         let hlx = Vec3.dot(hp, sc.headR)
         let hly = Vec3.dot(hp, sc.headU)
         let hlz = Vec3.dot(hp, sc.headF)
         let hsq = clamp(sc.pose.headSquash, 0, 1)
-        let cheek = smoothStep(4, -10, hly) * (isSlender ? 1.9 : (isChonky ? 2.9 : 2.4))
+        let cheek = smoothStep(4, -10, hly) * (isSlender ? 2.0 : (isChonky ? 3.1 : 2.5))
         let hRx: Float = ((isSlender ? 20.4 : (isChonky ? 22.4 : 21.8)) + cheek) * (1 + hsq * 0.08)
         let hRy: Float = (isSlender ? 17.2 : (isChonky ? 18.1 : 17.8)) * (1 - hsq * 0.14)
-        let dHead = sdEllipsoidLocal(hlx, hly + hsq * 2.2, hlz, hRx, hRy, 19.0 * (1 + hsq * 0.04))
+        var dHead = sdEllipsoidLocal(hlx, hly + hsq * 2.2, hlz, hRx, hRy, 19.0 * (1 + hsq * 0.04))
+
+        // Sculpted soft 3D feline muzzle puffs & tiny rounded chin
+        let dMuzzle = sdEllipsoidLocal(abs(hlx) - 3.4, hly + hsq * 2.0 + 4.6, hlz - 16.4, 4.3, 3.3, 4.1)
+        let dChin = sdEllipsoidLocal(hlx, hly + hsq * 2.0 + 8.4, hlz - 14.5, 4.5, 2.8, 3.6)
+        dHead = smin(dHead, min(dMuzzle, dChin), 2.3)
 
         let earR0: Float = isSlender ? 8.0 : (isChonky ? 8.4 : 8.2)
-        let earR1: Float = isSlender ? 2.1 : (isChonky ? 2.4 : 2.2)
+        let earR1: Float = isSlender ? 1.9 : (isChonky ? 2.2 : 2.0)
         let dEarL = sdRoundCone(p, sc.earL0, sc.earL1, earR0, earR1)
         let dEarR = sdRoundCone(p, sc.earR0, sc.earR1, earR0, earR1)
         let dEars = min(dEarL, dEarR)
-        let dHeadWithEars = smin(dHead, dEars, 3.2)
+        let dHeadWithEars = smin(dHead, dEars, 3.0)
 
-        var d = smin(dBody, dHeadWithEars, 5.0)
+        var d = smin(dBody, dHeadWithEars, 4.8 + liq * 3.4)
 
         let dFL = min(sdRoundCone(p, sc.shL, sc.elL, 5.6 * ls, 4.5 * ls), sdRoundCone(p, sc.elL, sc.ftL, 4.5 * ls, 4.4 * ls))
         let dFR = min(sdRoundCone(p, sc.shR, sc.elR, 5.6 * ls, 4.5 * ls), sdRoundCone(p, sc.elR, sc.ftR, 4.5 * ls, 4.4 * ls))
         let dBL = min(sdRoundCone(p, sc.hipL, sc.knL, 7.2 * ls, 5.2 * ls), sdRoundCone(p, sc.knL, sc.bkL, 5.1 * ls, 4.5 * ls))
         let dBR = min(sdRoundCone(p, sc.hipR, sc.knR, 7.2 * ls, 5.2 * ls), sdRoundCone(p, sc.knR, sc.bkR, 5.1 * ls, 4.5 * ls))
         let dLegs = min(min(dFL, dFR), min(dBL, dBR))
-        d = smin(d, dLegs, 3.2)
+        d = smin(d, dLegs, 3.2 + liq * 5.0)
 
         var dTail = sdRoundCone(p, sc.t0, sc.t1, 4.6 * tl, 4.2 * tl)
         dTail = min(dTail, sdRoundCone(p, sc.t1, sc.t2, 4.2 * tl, 3.8 * tl))
@@ -252,7 +269,7 @@ final class CatSdfRenderer {
         dTail = min(dTail, sdRoundCone(p, sc.t3, sc.t4, 3.4 * tl, 3.0 * tl))
         dTail = min(dTail, sdRoundCone(p, sc.t4, sc.t5, 3.0 * tl, 2.7 * tl))
         dTail = min(dTail, sdRoundCone(p, sc.t5, sc.t6, 2.7 * tl, 2.5 * tl))
-        d = smin(d, dTail, 3.0)
+        d = smin(d, dTail, 3.0 + liq * 3.5)
 
         var dAcc: Float = 1e5
         var accMat: Int = 0
@@ -320,7 +337,7 @@ final class CatSdfRenderer {
     }
 
     private static func calcNormal(_ sc: SdfScene, _ p: Vec3) -> Vec3 {
-        let e: Float = 0.50
+        let e: Float = 0.24
         let d1 = mapSdf(sc, Vec3(p.x + e, p.y - e, p.z - e)).0
         let d2 = mapSdf(sc, Vec3(p.x - e, p.y - e, p.z + e)).0
         let d3 = mapSdf(sc, Vec3(p.x - e, p.y + e, p.z - e)).0
@@ -339,103 +356,160 @@ final class CatSdfRenderer {
         let hly = Vec3.dot(hp, sc.headU)
         let hlz = Vec3.dot(hp, sc.headF)
 
+        var furGrain: Float = (sinf(blx * 1.9 + sinf(blz * 1.4) * 1.2) * cosf(bly * 2.1 + blz * 0.8)) * 0.018
+
         var cr: Float = 0.045, cg: Float = 0.048, cb: Float = 0.058
         var rimR: Float = 0.36, rimG: Float = 0.37, rimB: Float = 0.42
         var rimStrength: Float = 0.42
         var diffBoost: Float = 0.16
+        var specStr: Float = 0.0
 
         if matId >= 5 {
+            furGrain = 0.0
             if matId == 5 {
                 cr = 0.86; cg = 0.14; cb = 0.18
-                rimR = 1.0; rimG = 0.45; rimB = 0.48; rimStrength = 0.25; diffBoost = 0.30
+                rimR = 1.0; rimG = 0.48; rimB = 0.50; rimStrength = 0.26; diffBoost = 0.30; specStr = 0.12
             } else if matId == 6 {
-                cr = 0.98; cg = 0.78; cb = 0.22
-                rimR = 1.0; rimG = 0.96; rimB = 0.70; rimStrength = 0.45; diffBoost = 0.34
+                cr = 0.98; cg = 0.79; cb = 0.24
+                rimR = 1.0; rimG = 0.97; rimB = 0.74; rimStrength = 0.48; diffBoost = 0.34; specStr = 0.55
                 let tsB: Float = (sc.skin == .siamese) ? 0.89 : 1.12
                 let bellC = sc.neck * 0.48 + sc.chest * 0.52 + sc.bodyF * (13.6 * tsB) - sc.bodyU * 4.2
                 let by = Vec3.dot(p - bellC, sc.bodyU)
                 let bx = abs(Vec3.dot(p - bellC, sc.bodyR))
-                if by < -1.1 && by > -2.3 && bx < 2.2 { cr = 0.24; cg = 0.16; cb = 0.05 }
+                if by < -1.1 && by > -2.3 && bx < 2.2 { cr = 0.22; cg = 0.14; cb = 0.04; specStr = 0.0 }
             } else if matId == 7 {
-                let stripe = smoothStep(0.55, 0.85, sinf((blz + blx) * 0.65))
-                cr = 0.30 + stripe * 0.58; cg = 0.72 + stripe * 0.20; cb = 0.64 + stripe * 0.24
-                rimR = 0.85; rimG = 0.98; rimB = 0.95; rimStrength = 0.22; diffBoost = 0.28
+                let stripe = smoothStep(0.52, 0.86, sinf((blz + blx) * 0.65))
+                let knit = sinf((blx - bly) * 2.4) * 0.025
+                cr = 0.28 + stripe * 0.60 + knit; cg = 0.72 + stripe * 0.20 + knit; cb = 0.64 + stripe * 0.24 + knit
+                rimR = 0.86; rimG = 0.98; rimB = 0.95; rimStrength = 0.24; diffBoost = 0.28
             } else if matId == 8 {
                 let sy = hly + clamp(sc.pose.headSquash, 0, 1) * 1.6
                 let lx = abs(hlx) - 7.8
                 let ly = sy - 0.8
                 let inLens = (hlz > 19.2) && ((lx * lx) / (6.0 * 6.0) + (ly * ly) / (4.7 * 4.7) < 1.0)
                 if inLens {
-                    let sheen = smoothStep(1.4, 0.2, abs(lx * 0.75 - ly * 0.65 + 1.2))
-                    cr = 0.07 + sheen * 0.45; cg = 0.08 + sheen * 0.58; cb = 0.11 + sheen * 0.72
-                    rimR = 0.55; rimG = 0.78; rimB = 0.98; rimStrength = 0.35; diffBoost = 0.18
+                    let sheen = smoothStep(1.5, 0.15, abs(lx * 0.75 - ly * 0.65 + 1.2))
+                    let sheen2 = smoothStep(1.2, 0.2, abs(lx * 0.75 - ly * 0.65 - 2.4)) * 0.35
+                    cr = 0.06 + (sheen + sheen2) * 0.48; cg = 0.075 + (sheen + sheen2) * 0.64; cb = 0.105 + (sheen + sheen2) * 0.82
+                    rimR = 0.58; rimG = 0.82; rimB = 1.0; rimStrength = 0.38; diffBoost = 0.16; specStr = 0.45
                 } else {
-                    cr = 0.88; cg = 0.66; cb = 0.46
-                    rimR = 1.0; rimG = 0.88; rimB = 0.70; rimStrength = 0.42; diffBoost = 0.34
+                    cr = 0.90; cg = 0.68; cb = 0.46
+                    rimR = 1.0; rimG = 0.90; rimB = 0.72; rimStrength = 0.44; diffBoost = 0.34; specStr = 0.50
                 }
             } else {
-                cr = 0.96; cg = 0.56; cb = 0.69
-                rimR = 1.0; rimG = 0.85; rimB = 0.90; rimStrength = 0.28; diffBoost = 0.28
+                cr = 0.96; cg = 0.56; cb = 0.70
+                rimR = 1.0; rimG = 0.86; rimB = 0.91; rimStrength = 0.30; diffBoost = 0.28; specStr = 0.16
             }
         } else {
         switch sc.skin {
         case .siamese:
-            cr = 0.93; cg = 0.88; cb = 0.79
-            rimR = 1.0; rimG = 0.96; rimB = 0.88; rimStrength = 0.18; diffBoost = 0.26
-            if matId == 2 || matId == 3 || matId == 4 {
-                cr = 0.21; cg = 0.15; cb = 0.12; rimR = 0.54; rimG = 0.43; rimB = 0.35; rimStrength = 0.26
+            cr = 0.945 + furGrain; cg = 0.895 + furGrain; cb = 0.805 + furGrain
+            rimR = 1.0; rimG = 0.97; rimB = 0.90; rimStrength = 0.22; diffBoost = 0.25
+            if matId == 2 {
+                cr = 0.22 + furGrain * 0.5; cg = 0.155 + furGrain * 0.5; cb = 0.125 + furGrain * 0.5
+                rimR = 0.60; rimG = 0.48; rimB = 0.39; rimStrength = 0.28
+                let frontFace = clamp(Vec3.dot(n, sc.headF), 0, 1)
+                let eBase = (hlx >= 0) ? sc.earL0 : sc.earR0
+                let eTip = (hlx >= 0) ? sc.earL1 : sc.earR1
+                let eAxis = eTip - eBase
+                let eh = clamp(Vec3.dot(p - eBase, eAxis) / max(Vec3.dot(eAxis, eAxis), 1e-4), 0, 1)
+                let innerEar = smoothStep(0.42, 0.82, frontFace) * smoothStep(0.06, 0.26, eh) * smoothStep(0.86, 0.48, eh)
+                cr += (0.56 - cr) * innerEar * 0.82; cg += (0.40 - cg) * innerEar * 0.82; cb += (0.34 - cb) * innerEar * 0.82
+            } else if matId == 3 {
+                let dPawMin = min(min((p - sc.ftL).length(), (p - sc.ftR).length()), min((p - sc.bkL).length(), (p - sc.bkR).length()))
+                let sock = smoothStep(10.5, 4.2, dPawMin)
+                cr += (0.21 - cr) * sock; cg += (0.15 - cg) * sock; cb += (0.12 - cb) * sock
+                rimR += (0.56 - rimR) * sock; rimG += (0.45 - rimG) * sock; rimB += (0.37 - rimB) * sock
+                rimStrength += (0.28 - rimStrength) * sock
+            } else if matId == 4 {
+                let td = (p - sc.t0).length()
+                let tipGrad = smoothStep(4.0, 20.0, td)
+                cr = 0.42 + (0.19 - 0.42) * tipGrad + furGrain * 0.4
+                cg = 0.33 + (0.135 - 0.33) * tipGrad + furGrain * 0.4
+                cb = 0.27 + (0.11 - 0.27) * tipGrad + furGrain * 0.4
+                rimR = 0.56; rimG = 0.45; rimB = 0.37; rimStrength = 0.28
             } else if matId == 1 {
-                let mask = smoothStep(6.0, 15.2, hlz) * smoothStep(16.2, 6.8, sqrtf(hlx * hlx + (hly + 0.8) * (hly + 0.8)))
-                cr += (0.20 - cr) * mask; cg += (0.145 - cg) * mask; cb += (0.115 - cb) * mask
+                let rFace = sqrtf((hlx * 0.96) * (hlx * 0.96) + (hly + 0.8) * (hly + 0.8))
+                let outerMask = smoothStep(4.5, 13.5, hlz) * smoothStep(17.5, 9.2, rFace)
+                let coreMask = smoothStep(7.2, 15.2, hlz) * smoothStep(13.8, 5.8, rFace)
+                cr += (0.46 - cr) * outerMask * 0.55; cg += (0.35 - cg) * outerMask * 0.55; cb += (0.28 - cb) * outerMask * 0.55
+                cr += (0.195 - cr) * coreMask; cg += (0.14 - cg) * coreMask; cb += (0.11 - cb) * coreMask
+                let bx = abs(hlx) - 10.2, by = hly + 3.8
+                let blush = smoothStep(11.0, 17.0, hlz) * smoothStep(5.5, 1.5, sqrtf(bx * bx + by * by))
+                cr += (0.86 - cr) * blush * 0.16; cg += (0.56 - cg) * blush * 0.16; cb += (0.52 - cb) * blush * 0.16
             } else if matId == 0 {
-                let saddle = smoothStep(-2.5, 6.5, bly) * smoothStep(14.5, 4.5, abs(blx)) * smoothStep(15.0, -1.0, blz)
-                cr += (0.48 - cr) * saddle * 0.72; cg += (0.40 - cg) * saddle * 0.72; cb += (0.34 - cb) * saddle * 0.72
+                let saddle = smoothStep(-2.5, 6.8, bly) * smoothStep(15.0, 4.2, abs(blx)) * smoothStep(15.5, -1.5, blz)
+                cr += (0.47 - cr) * saddle * 0.70; cg += (0.38 - cg) * saddle * 0.70; cb += (0.31 - cb) * saddle * 0.70
+                let chestCream = smoothStep(5.0, 12.5, blz) * smoothStep(10.0, 2.0, abs(blx)) * smoothStep(-5.0, 2.5, bly)
+                cr += (0.98 - cr) * chestCream * 0.42; cg += (0.945 - cg) * chestCream * 0.42; cb += (0.88 - cb) * chestCream * 0.42
             }
 
         case .darkTabby:
-            cr = 0.19; cg = 0.195; cb = 0.205
-            rimR = 0.60; rimG = 0.62; rimB = 0.65; rimStrength = 0.34; diffBoost = 0.24
+            cr = 0.215 + furGrain * 0.9; cg = 0.222 + furGrain * 0.9; cb = 0.236 + furGrain * 0.9
+            rimR = 0.68; rimG = 0.71; rimB = 0.76; rimStrength = 0.36; diffBoost = 0.26
             if matId == 3 {
-                cr = 0.048; cg = 0.050; cb = 0.056
+                let dPawMin = min(min((p - sc.ftL).length(), (p - sc.ftR).length()), min((p - sc.bkL).length(), (p - sc.bkR).length()))
+                let sock = smoothStep(10.0, 4.2, dPawMin)
+                cr += (0.058 - cr) * sock; cg += (0.062 - cg) * sock; cb += (0.070 - cb) * sock
             } else if matId == 2 {
-                cr = 0.082; cg = 0.084; cb = 0.090
+                cr = 0.095; cg = 0.100; cb = 0.110
+                let frontFace = clamp(Vec3.dot(n, sc.headF), 0, 1)
+                let eBase = (hlx >= 0) ? sc.earL0 : sc.earR0
+                let eTip = (hlx >= 0) ? sc.earL1 : sc.earR1
+                let eAxis = eTip - eBase
+                let eh = clamp(Vec3.dot(p - eBase, eAxis) / max(Vec3.dot(eAxis, eAxis), 1e-4), 0, 1)
+                let innerEar = smoothStep(0.42, 0.82, frontFace) * smoothStep(0.06, 0.26, eh) * smoothStep(0.84, 0.45, eh)
+                cr += (0.36 - cr) * innerEar * 0.82; cg += (0.34 - cg) * innerEar * 0.82; cb += (0.36 - cb) * innerEar * 0.82
             } else if matId == 4 {
                 let td = (p - sc.t0).length()
-                if td > 34 || sinf(td * 0.78) > 0.08 { cr = 0.048; cg = 0.050; cb = 0.056 }
+                let ring = smoothStep(-0.08, 0.35, sinf(td * 0.76))
+                let tip = smoothStep(28.0, 38.0, td)
+                let darkT = max(ring, tip)
+                cr += (0.055 - cr) * darkT; cg += (0.058 - cg) * darkT; cb += (0.066 - cb) * darkT
             } else if matId == 1 {
-                let cheekDust = smoothStep(2.0, -8.0, hly) * smoothStep(7.0, 15.0, abs(hlx)) * 0.22
-                cr += 0.12 * cheekDust; cg += 0.12 * cheekDust; cb += 0.13 * cheekDust
-                let mStripe: Float = (hly > 4.5 && hlz > 3.0 && abs(hlx) < 13.0) ? smoothStep(0.18, 0.58, cosf(hlx * 0.74)) : 0
-                let cStripe: Float = (hly < 2.5 && hly > -9.0 && abs(hlx) > 8.0) ? smoothStep(0.15, 0.55, sinf(hly * 0.85)) : 0
+                let cheekDust = smoothStep(2.0, -8.5, hly) * smoothStep(6.0, 15.5, abs(hlx)) * 0.28
+                let mx = hlx * 0.8, my = hly + 5.2
+                let muzzleSilver = smoothStep(11.0, 17.5, hlz) * smoothStep(7.5, 2.2, sqrtf(mx * mx + my * my))
+                cr += 0.14 * cheekDust; cg += 0.145 * cheekDust; cb += 0.158 * cheekDust
+                cr += (0.36 - cr) * muzzleSilver * 0.42; cg += (0.37 - cg) * muzzleSilver * 0.42; cb += (0.395 - cb) * muzzleSilver * 0.42
+                let mStripe: Float = (hly > 4.2 && hlz > 3.5 && abs(hlx) < 13.0) ? smoothStep(0.22, 0.62, cosf(hlx * 0.76)) * smoothStep(15.5, 8.0, hly) : 0
+                let cStripe: Float = (hly < 2.2 && hly > -8.5 && abs(hlx) > 8.2) ? smoothStep(0.20, 0.58, sinf(hly * 0.88)) : 0
                 let sAmt = max(mStripe, cStripe)
-                cr += (0.048 - cr) * sAmt; cg += (0.050 - cg) * sAmt; cb += (0.056 - cb) * sAmt
+                cr += (0.055 - cr) * sAmt; cg += (0.058 - cg) * sAmt; cb += (0.066 - cb) * sAmt
             } else if matId == 0 {
-                let flankSheen = smoothStep(5.0, -6.0, bly) * 0.42
-                cr += 0.10 * flankSheen; cg += 0.105 * flankSheen; cb += 0.11 * flankSheen
-                let spine = smoothStep(5.8, 2.2, abs(blx)) * smoothStep(3.0, 8.5, bly)
+                let flankSheen = smoothStep(5.0, -6.5, bly) * 0.46
+                cr += 0.115 * flankSheen; cg += 0.122 * flankSheen; cb += 0.132 * flankSheen
+                let spine = smoothStep(5.8, 2.0, abs(blx)) * smoothStep(3.0, 8.5, bly)
                 let wave = sinf(blz * 0.46 + abs(blx) * 0.22 + sinf(bly * 0.28) * 1.0)
                 let ribs = smoothStep(0.18, 0.62, wave) * smoothStep(-9.5, -0.5, bly)
                 let stripe = max(spine, ribs * smoothStep(14.0, 6.5, blz))
-                cr += (0.046 - cr) * stripe; cg += (0.048 - cg) * stripe; cb += (0.054 - cb) * stripe
-                let ruff = smoothStep(4.5, 12.0, blz) * smoothStep(9.5, 2.5, abs(blx)) * smoothStep(-6.5, 1.5, bly) * smoothStep(7.5, 2.5, bly)
-                cr += (0.64 - cr) * ruff * 0.68; cg += (0.66 - cg) * ruff * 0.68; cb += (0.68 - cb) * ruff * 0.68
+                cr += (0.052 - cr) * stripe; cg += (0.056 - cg) * stripe; cb += (0.064 - cb) * stripe
+                let ruff = smoothStep(4.2, 12.2, blz) * smoothStep(10.0, 2.2, abs(blx)) * smoothStep(-6.8, 1.5, bly) * smoothStep(7.8, 2.2, bly)
+                cr += (0.72 - cr) * ruff * 0.74; cg += (0.74 - cg) * ruff * 0.74; cb += (0.77 - cb) * ruff * 0.74
             }
         }
         }
 
         let keyDir = Vec3(-0.42, 0.72, 0.55).normalized()
-        let ndl = clamp(Vec3.dot(n, keyDir), 0, 1)
+        let fillDir = Vec3(0.65, 0.22, 0.42).normalized()
+        let ndlWrap = clamp((Vec3.dot(n, keyDir) + 0.28) / 1.28, 0, 1)
+        let ndlFill = clamp(Vec3.dot(n, fillDir), 0, 1) * 0.16
         let hemi = 0.5 + 0.5 * n.y
         let ndv = clamp(Vec3.dot(n, viewDir), 0, 1)
-        let fresnel = powf(1 - ndv, 2.6)
+        let fresnel = powf(1 - ndv, 2.4)
 
-        let ao1 = clamp(mapSdf(sc, p + n * 4.2).0 / 4.2, 0.28, 1)
+        let ao1 = clamp(mapSdf(sc, p + n * 3.2).0 / 3.2, 0.28, 1)
         let ao = 0.48 + 0.52 * ao1
 
-        let shade = (0.72 + ndl * diffBoost + hemi * 0.14) * ao
+        let shade = (0.68 + ndlWrap * (diffBoost + 0.06) + ndlFill + hemi * 0.14) * ao
         var r = cr * shade + rimR * fresnel * rimStrength
         var g = cg * shade + rimG * fresnel * rimStrength
         var b = cb * shade + rimB * fresnel * rimStrength
+        if specStr > 0.01 {
+            let halfV = (keyDir + viewDir).normalized()
+            let spec = powf(clamp(Vec3.dot(n, halfV), 0, 1), 28.0) * specStr
+            r += 1.0 * spec; g += 0.98 * spec; b += 0.94 * spec
+        }
 
         if matId == 1 && hlz > 4.0 {
             let hLen = sqrtf(hlx * hlx + hly * hly + hlz * hlz) + 1e-5
@@ -444,74 +518,75 @@ final class CatSdfRenderer {
 
             let side: Float = (az >= 0) ? 1 : -1
             let ex = (az - side * 0.43) * 21.0
-            let ey = (el - 0.04) * 18.5
-            let eyeR: Float = 5.4
+            let ey = (el - 0.045) * 18.5
+            let eyeR: Float = 5.45
             let distToEye = sqrtf(ex * ex + ey * ey)
 
-            if distToEye < eyeR + 2.2 {
+            if distToEye < eyeR + 2.4 {
                 let pose = sc.pose
-                let hollow = false
-                let erR, erG, erB, puR, puG, puB: Float
-                switch sc.skin {
-                case .siamese:   erR = 0.52; erG = 0.79; erB = 0.98; puR = 0.04; puG = 0.06; puB = 0.12
-                case .darkTabby: erR = 0.84; erG = 0.87; erB = 0.46; puR = 0.05; puG = 0.05; puB = 0.06
-                }
-                let lidR: Float = (sc.skin == .darkTabby) ? erR : 0.18
-                let lidG: Float = (sc.skin == .darkTabby) ? erG : 0.11
-                let lidB: Float = (sc.skin == .darkTabby) ? erB : 0.08
+                let isSiam = (sc.skin == .siamese)
+                let itR: Float = isSiam ? 0.18 : 0.48, itG: Float = isSiam ? 0.48 : 0.62, itB: Float = isSiam ? 0.84 : 0.16
+                let imR: Float = isSiam ? 0.46 : 0.84, imG: Float = isSiam ? 0.78 : 0.89, imB: Float = isSiam ? 0.98 : 0.40
+                let igR: Float = isSiam ? 0.76 : 0.95, igG: Float = isSiam ? 0.94 : 0.97, igB: Float = isSiam ? 1.00 : 0.64
+                let puR: Float = isSiam ? 0.03 : 0.04, puG: Float = isSiam ? 0.05 : 0.045, puB: Float = isSiam ? 0.10 : 0.055
+                let lidR: Float = isSiam ? 0.17 : 0.86, lidG: Float = isSiam ? 0.105 : 0.90, lidB: Float = isSiam ? 0.08 : 0.48
 
                 if pose.eyeDizzy > 0.4 {
                     let ang = atan2f(ey, ex) + pose.eyePhase * 7.5 * side
                     let spiral = sinf(distToEye * 1.85 - ang)
-                    let m = smoothStep(eyeR + 0.4, eyeR - 0.6, distToEye) * smoothStep(0.15, 0.55, spiral)
-                    r += (0.95 - r) * m; g += (0.76 - g) * m; b += (0.24 - b) * m
+                    let m = smoothStep(eyeR + 0.35, eyeR - 0.55, distToEye) * smoothStep(0.15, 0.55, spiral)
+                    r += (0.96 - r) * m; g += (0.78 - g) * m; b += (0.26 - b) * m
                 } else if pose.eyeHappy > 0.45 {
                     let arcY = cosf(clamp(ex / (eyeR * 0.95), -1, 1) * 1.45) * 2.4 - 0.6
-                    let m = smoothStep(1.45, 0.55, abs(ey - arcY)) * smoothStep(eyeR, eyeR - 1.2, abs(ex))
+                    let m = smoothStep(1.38, 0.48, abs(ey - arcY)) * smoothStep(eyeR, eyeR - 1.1, abs(ex))
                     r += (lidR - r) * m; g += (lidG - g) * m; b += (lidB - b) * m
                 } else if pose.eyeOpen < 0.20 {
                     let arcY = -cosf(clamp(ex / (eyeR * 0.9), -1, 1) * 1.4) * 1.8 + 0.4
-                    let m = smoothStep(1.35, 0.5, abs(ey - arcY)) * smoothStep(eyeR * 0.95, eyeR * 0.72, abs(ex))
+                    let m = smoothStep(1.28, 0.45, abs(ey - arcY)) * smoothStep(eyeR * 0.95, eyeR * 0.72, abs(ex))
                     r += (lidR - r) * m; g += (lidG - g) * m; b += (lidB - b) * m
                 } else {
                     let openScale = clamp(pose.eyeOpen, 0.22, 1)
                     let eyS = ey / openScale
                     let dEye = sqrtf(ex * ex + eyS * eyS)
-                    let inside = smoothStep(eyeR + 0.45, eyeR - 0.45, dEye)
+
+                    let rimMask = smoothStep(eyeR + 0.95, eyeR + 0.15, dEye) * smoothStep(eyeR - 0.65, eyeR + 0.15, dEye)
+                    r += (0.06 - r) * rimMask * 0.65; g += (0.05 - g) * rimMask * 0.65; b += (0.055 - b) * rimMask * 0.65
+
+                    let inside = smoothStep(eyeR + 0.28, eyeR - 0.28, dEye)
                     if inside > 0.01 {
-                        let px = ex - pose.eyeLookX * 2.2
-                        let py = eyS + pose.eyeLookY * 1.85
-                        let dP = sqrtf(px * px + py * py)
-                        if hollow {
-                            let ring = smoothStep(eyeR - 2.45, eyeR - 1.50, dEye)
-                            let pupilTrack = smoothStep(2.55, 1.85, dP)
-                            let irisMask = clamp(ring + (1 - pupilTrack) * 0.38, 0, 1)
-                            var hr = puR + (erR - puR) * irisMask
-                            var hg = puG + (erG - puG) * irisMask
-                            var hb = puB + (erB - puB) * irisMask
-                            let gleam = smoothStep(1.30, 0.35, sqrtf((px + 1.0) * (px + 1.0) + (py - 1.15) * (py - 1.15)))
-                            hr += (1.0 - hr) * gleam * 0.55; hg += (0.92 - hg) * gleam * 0.55; hb += (0.55 - hb) * gleam * 0.55
-                            r += (hr - r) * inside; g += (hg - g) * inside; b += (hb - b) * inside
-                        } else {
-                            let pm = smoothStep(eyeR * 0.60 + 0.38, eyeR * 0.60 - 0.38, dP)
-                            var hr = erR + (puR - erR) * pm
-                            var hg = erG + (puG - erG) * pm
-                            var hb = erB + (puB - erB) * pm
-                            let spec = smoothStep(1.55, 0.55, sqrtf((px + 1.6) * (px + 1.6) + (py - 1.6) * (py - 1.6)))
-                            hr += (1.0 - hr) * spec; hg += (1.0 - hg) * spec; hb += (1.0 - hb) * spec
-                            r += (hr - r) * inside; g += (hg - g) * inside; b += (hb - b) * inside
-                        }
+                        let vertT = clamp((eyS / eyeR) * 0.5 + 0.5, 0, 1)
+                        let topMix = smoothStep(0.35, 0.92, vertT)
+                        var irR = imR + (itR - imR) * topMix
+                        var irG = imG + (itG - imG) * topMix
+                        var irB = imB + (itB - imB) * topMix
+                        let lowerC = smoothStep(-0.15, -0.78, eyS / eyeR) * smoothStep(eyeR * 0.98, eyeR * 0.48, dEye)
+                        irR += (igR - irR) * lowerC * 0.65; irG += (igG - irG) * lowerC * 0.65; irB += (igB - irB) * lowerC * 0.65
+                        let limbal = smoothStep(eyeR * 0.66, eyeR * 0.98, dEye) * 0.58
+                        irR += (itR * 0.52 - irR) * limbal; irG += (itG * 0.52 - irG) * limbal; irB += (itB * 0.52 - irB) * limbal
+
+                        let px = ex - pose.eyeLookX * 2.55
+                        let py = eyS + pose.eyeLookY * 2.15
+                        let dP = sqrtf((px * 1.12) * (px * 1.12) + (py * 0.96) * (py * 0.96))
+                        let pm = smoothStep(eyeR * 0.57 + 0.28, eyeR * 0.57 - 0.28, dP)
+                        var hr = irR + (puR - irR) * pm
+                        var hg = irG + (puG - irG) * pm
+                        var hb = irB + (puB - irB) * pm
+                        let spec1 = smoothStep(1.42, 0.42, sqrtf((px + 1.55) * (px + 1.55) + (py - 1.55) * (py - 1.55)))
+                        let spec2 = smoothStep(0.72, 0.20, sqrtf((px - 1.25) * (px - 1.25) + (py + 1.35) * (py + 1.35))) * 0.65
+                        let spAll = clamp(spec1 + spec2, 0, 1)
+                        hr += (1.0 - hr) * spAll; hg += (1.0 - hg) * spAll; hb += (1.0 - hb) * spAll
+                        r += (hr - r) * inside; g += (hg - g) * inside; b += (hb - b) * inside
                     }
                 }
             }
 
             let noseX = az * 21.0
-            let noseY = (el + 0.24) * 18.5
+            let noseY = (el + 0.225) * 18.5
             if sc.pose.mouthOpen > 0.12 {
                 let mw = 2.8 + sc.pose.mouthOpen * 2.0
                 let mh = 1.8 + sc.pose.mouthOpen * 4.4
                 let md = sqrtf((noseX / mw) * (noseX / mw) + ((noseY + 2.2) / mh) * ((noseY + 2.2) / mh))
-                let mm = smoothStep(1.08, 0.84, md)
+                let mm = smoothStep(1.06, 0.84, md)
                 if mm > 0.01 {
                     let tongue = smoothStep(0.1, -0.45, (noseY + 2.2) / mh)
                     r += (0.55 + 0.40 * tongue - r) * mm
@@ -519,10 +594,26 @@ final class CatSdfRenderer {
                     b += (0.18 + 0.36 * tongue - b) * mm
                 }
             } else {
-                let nd = sqrtf((noseX / 2.2) * (noseX / 2.2) + (noseY / 1.5) * (noseY / 1.5))
-                let nm = smoothStep(1.1, 0.72, nd)
+                let nx = abs(noseX) / (2.05 + clamp(noseY * 0.32, 0, 1) * 0.65)
+                let ny = (noseY - 0.15) / 1.35
+                let nm = smoothStep(1.05, 0.68, sqrtf(nx * nx + ny * ny))
                 if nm > 0.01 {
-                    r += (0.11 - r) * nm; g += (0.09 - g) * nm; b += (0.09 - b) * nm
+                    let isSiam = (sc.skin == .siamese)
+                    var nr: Float = isSiam ? 0.16 : 0.09, ng: Float = isSiam ? 0.11 : 0.085, nb: Float = isSiam ? 0.105 : 0.095
+                    let glint = smoothStep(0.75, 0.15, sqrtf((noseX + 0.35) * (noseX + 0.35) + (noseY - 0.55) * (noseY - 0.55))) * 0.45
+                    nr += (0.45 - nr) * glint; ng += (0.38 - ng) * glint; nb += (0.38 - nb) * glint
+                    r += (nr - r) * nm; g += (ng - g) * nm; b += (nb - b) * nm
+                }
+                let mvx = abs(noseX) - 1.55, mvy = noseY + 2.05
+                let mouthArc = abs(sqrtf(mvx * mvx + mvy * mvy) - 1.65)
+                let mouthMask = smoothStep(0.46, 0.14, mouthArc) * smoothStep(0.45, -0.35, mvy) * smoothStep(3.4, 2.6, abs(noseX))
+                let philtrum = smoothStep(0.36, 0.12, abs(noseX)) * smoothStep(-0.7, -1.2, noseY) * smoothStep(-2.4, -1.7, noseY)
+                let mAll = max(mouthMask, philtrum) * 0.52
+                if mAll > 0.01 {
+                    let isSiam = (sc.skin == .siamese)
+                    r += ((isSiam ? 0.10 : 0.03) - r) * mAll
+                    g += ((isSiam ? 0.07 : 0.03) - g) * mAll
+                    b += ((isSiam ? 0.06 : 0.035) - b) * mAll
                 }
             }
 
@@ -536,7 +627,7 @@ final class CatSdfRenderer {
                     let idx = sector * 8
                     let frac = idx - floorf(idx)
                     let dotD = sqrtf(powf(abs(frac - 0.5) * sr * 0.78, 2) + powf(abs(sr - 5.4), 2))
-                    let m = smoothStep(1.55, 0.75, dotD) * sc.pose.spinnerAlpha
+                    let m = smoothStep(1.50, 0.72, dotD) * sc.pose.spinnerAlpha
                     if m > 0.01 {
                         let bright = 0.28 + 0.72 * (1 - sector)
                         r += (bright - r) * m; g += (bright - g) * m; b += (bright - b) * m
@@ -568,9 +659,9 @@ final class CatSdfRenderer {
         let minY = max(0, Int(floorf(bcSy - padR)))
         let maxY = min(h - 1, Int(ceilf(bcSy + padR + 26 * s)))
 
-        let outlineWorld: Float = 5.35
-        let aaWorld = max(0.65, 0.92 * invS)
-        let outlineLimit = outlineWorld + aaWorld + 1.8
+        let outlineWorld: Float = 3.65
+        let aaWorld = max(0.55, 1.05 * invS)
+        let outlineLimit = outlineWorld + aaWorld + 1.6
         let shCx = (sc.pelvis.x + sc.chest.x) * 0.5 + 3.5
         let shCz = (sc.pelvis.z + sc.chest.z) * 0.5 - 2.0
         let shScale = max(0.35, pose.shadowScale)
@@ -656,14 +747,14 @@ final class CatSdfRenderer {
 
                             if catPossible {
                                 var t = tileEntryT
-                                for _ in 0..<20 {
+                                for _ in 0..<30 {
                                     let pos = Vec3(roX, roY + rayDir.y * t, roZ + rayDir.z * t)
                                     let (d, m) = CatSdfRenderer.mapSdf(sc, pos)
                                     if d < minDist { minDist = d }
-                                    if d < 0.28 {
+                                    if d < 0.14 {
                                         hit = true; hitPos = pos; hitMat = m; break
                                     }
-                                    t += d * 0.95
+                                    t += d * 0.88
                                     if t > tileMaxT { break }
                                 }
                             }
@@ -678,17 +769,48 @@ final class CatSdfRenderer {
                             var outR: Float = 0, outG: Float = 0, outB: Float = 0, outA: Float = shadowA
                             if hit {
                                 let n = CatSdfRenderer.calcNormal(sc, hitPos)
-                                let (fr, fg, fb) = CatSdfRenderer.shadeSurface(sc, hitPos, n, viewDir, hitMat)
+                                var (fr, fg, fb) = CatSdfRenderer.shadeSurface(sc, hitPos, n, viewDir, hitMat)
+                                // Adaptive edge anti-aliasing on grazing silhouette pixels
+                                let ndvEdge = CatSdfRenderer.clamp(Vec3.dot(n, viewDir), 0, 1)
+                                if ndvEdge < 0.34 {
+                                    var sumR = fr, sumG = fg, sumB = fb
+                                    let offsets: [(Float, Float)] = [(-0.35, -0.15), (0.35, 0.15), (0.12, -0.35)]
+                                    for (oxSub, oySub) in offsets {
+                                        let sRoX = (Float(px) + oxSub - cx) * invS
+                                        let sSyW = (groundCy - (Float(py) + oySub)) * invS
+                                        let sRoY = sSyW * CatSdfRenderer.cosElev + viewDir.y * 95
+                                        let sRoZ = -sSyW * CatSdfRenderer.sinElev + viewDir.z * 95
+                                        var st = tileEntryT
+                                        var sHit = false
+                                        var sPos = Vec3(0, 0, 0)
+                                        var sMat = 0
+                                        for _ in 0..<24 {
+                                            let p2 = Vec3(sRoX, sRoY + rayDir.y * st, sRoZ + rayDir.z * st)
+                                            let (d2s, m2) = CatSdfRenderer.mapSdf(sc, p2)
+                                            if d2s < 0.14 { sHit = true; sPos = p2; sMat = m2; break }
+                                            st += d2s * 0.88
+                                            if st > tileMaxT { break }
+                                        }
+                                        if sHit {
+                                            let sn = CatSdfRenderer.calcNormal(sc, sPos)
+                                            let (sr2, sg2, sb2) = CatSdfRenderer.shadeSurface(sc, sPos, sn, viewDir, sMat)
+                                            sumR += sr2; sumG += sg2; sumB += sb2
+                                        } else {
+                                            sumR += 0.985; sumG += 0.985; sumB += 0.980
+                                        }
+                                    }
+                                    fr = sumR * 0.25; fg = sumG * 0.25; fb = sumB * 0.25
+                                }
                                 outR = fr; outG = fg; outB = fb; outA = 1
                             } else if minDist < outlineLimit {
                                 let borderAlpha = CatSdfRenderer.smoothStep(outlineWorld + aaWorld, outlineWorld - aaWorld, minDist)
-                                let haloAlpha = CatSdfRenderer.smoothStep(outlineLimit, outlineWorld, minDist) * 0.14
+                                let haloAlpha = CatSdfRenderer.smoothStep(outlineLimit, outlineWorld, minDist) * 0.13
                                 let bgShadowA = max(shadowA, haloAlpha)
                                 let totalA = borderAlpha + bgShadowA * (1 - borderAlpha)
                                 if totalA > 1e-4 {
-                                    outR = (0.975 * borderAlpha) / totalA
-                                    outG = (0.975 * borderAlpha) / totalA
-                                    outB = (0.965 * borderAlpha) / totalA
+                                    outR = (0.985 * borderAlpha) / totalA
+                                    outG = (0.985 * borderAlpha) / totalA
+                                    outB = (0.980 * borderAlpha) / totalA
                                     outA = totalA
                                 }
                             }
@@ -737,6 +859,11 @@ final class CatSdfRenderer {
         // 1. Crisp paw-swat comic ticks
         if pose.fxImpactL > 0.05 { drawImpactTicks(ctx, projCocoa(sc.ftL, cx, groundCy, s, h), CGFloat(pose.fxImpactL), sf) }
         if pose.fxImpactR > 0.05 { drawImpactTicks(ctx, projCocoa(sc.ftR, cx, groundCy, s, h), CGFloat(pose.fxImpactR), sf) }
+
+        // 1b. Comic angry vein mark (💢) above head in Cocoa y-up
+        if pose.fxAngry > 0.05 {
+            drawAngryMark(ctx, x: headP.x + 22 * sf, y: headP.y + 22 * sf, intensity: CGFloat(pose.fxAngry), phase: CGFloat(pose.fxPhase), s: sf)
+        }
 
         // 2. Floating golden hearts & purr lines
         if pose.fxHearts > 0.05 {
@@ -914,6 +1041,29 @@ final class CatSdfRenderer {
             let jr = max(2.2, 2.7 * sf)
             for pt in pts { ctx.fillEllipse(in: CGRect(x: pt.x - jr, y: pt.y - jr, width: jr * 2, height: jr * 2)) }
         }
+    }
+
+    private func drawAngryMark(_ ctx: CGContext, x: CGFloat, y: CGFloat, intensity: CGFloat, phase: CGFloat, s: CGFloat) {
+        let pulse = 1.0 + 0.10 * sin(phase * 16.0)
+        let r = 8.0 * s * pulse
+        let offset = 2.4 * s * pulse
+        let alpha = min(1.0, max(0.0, intensity))
+        ctx.saveGState()
+        ctx.translateBy(x: x, y: y)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0xE5 / 255.0, green: 0x48 / 255.0, blue: 0x4D / 255.0, alpha: 0.96 * alpha).cgColor)
+        ctx.setLineWidth(max(1.8, 2.5 * s))
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for i in 0..<4 {
+            ctx.saveGState()
+            ctx.rotate(by: CGFloat(i) * (.pi * 0.5))
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: offset, y: offset + r))
+            ctx.addQuadCurve(to: CGPoint(x: offset + r, y: offset), control: CGPoint(x: offset + r * 0.18, y: offset + r * 0.18))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
     }
 
     private func drawImpactTicks(_ ctx: CGContext, _ pt: CGPoint, _ intensity: CGFloat, _ sf: CGFloat) {

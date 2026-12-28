@@ -90,7 +90,9 @@ namespace CatCursorApp
         // Face & expression
         public float EyeOpen, EyeLookX, EyeLookY, EyeHappy, EyeDizzy, EyePhase;
         public float MouthOpen;
+        // Soft mochi forehead squish & liquid pancake melt (0..1)
         public float HeadSquash; // 0..1 soft mochi forehead squish when petted!
+        public float LiquidMelt; // 0..1 3D SDF puddle melt when squeezed under screen rim!
 
         // Forehead 3D loading spinner
         public float SpinnerAlpha, SpinnerPhase;
@@ -99,7 +101,7 @@ namespace CatCursorApp
         public float ShadowAlpha, ShadowScale;
 
         // 3D VFX intensities
-        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxButterfly, FxPhase;
+        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxButterfly, FxAngry, FxPhase;
 
         public static Pose3D Rest()
         {
@@ -183,6 +185,7 @@ namespace CatCursorApp
 
             r.MouthOpen = L(a.MouthOpen, b.MouthOpen, t);
             r.HeadSquash = L(a.HeadSquash, b.HeadSquash, t);
+            r.LiquidMelt = L(a.LiquidMelt, b.LiquidMelt, t);
             r.SpinnerAlpha = L(a.SpinnerAlpha, b.SpinnerAlpha, t);
             r.SpinnerPhase = b.SpinnerPhase;
             r.ShadowAlpha = L(a.ShadowAlpha, b.ShadowAlpha, t);
@@ -198,6 +201,7 @@ namespace CatCursorApp
             r.FxLoud = L(a.FxLoud, b.FxLoud, t);
             r.FxSweat = L(a.FxSweat, b.FxSweat, t);
             r.FxButterfly = L(a.FxButterfly, b.FxButterfly, t);
+            r.FxAngry = L(a.FxAngry, b.FxAngry, t);
             r.FxPhase = b.FxPhase;
             return r;
         }
@@ -222,9 +226,54 @@ namespace CatCursorApp
             int typingCombo,
             float headSquash = 0f,
             float carrySwing = 0f,
-            float landSquash = 0f)
+            float landSquash = 0f,
+            float moveSpeedNorm = 0f,
+            float turnRate = 0f,
+            float accelNorm = 0f,
+            float brakeAmount = 0f,
+            float squeezeAmount = 0f,
+            bool flatPaperPose = false)
         {
             Pose3D p = Pose3D.Rest();
+            if (flatPaperPose)
+            {
+                // Tom & Jerry "slammed flat against the door" splayed front-facing paper sticker pose!
+                // Full height, full round face & spread-eagle limbs (zero Y-axis squashing).
+                p.RootX = 0f; p.RootY = 2.0f; p.RootZ = 0f;
+                p.RootYaw = 0f; p.RootPitch = -0.95f; p.RootRoll = 0f;
+                p.PivotY = 22f;
+                p.Squash = 1.0f;
+                p.LiquidMelt = 0.0f;
+                p.PelvisX = 0f; p.PelvisY = 12.0f; p.PelvisZ = -7.0f;
+                p.ChestX = 0f;  p.ChestY = 23.0f;  p.ChestZ = 2.0f;
+                p.HeadX = 0f;   p.HeadY = 38.0f;   p.HeadZ = 6.0f;
+                p.HeadYaw = 0f; p.HeadPitch = 0.72f; p.HeadRoll = 0f;
+                p.HeadSquash = 0.08f;
+                p.EarLPitch = -0.10f; p.EarRPitch = -0.10f;
+                p.EarLSplay = 0.45f;  p.EarRSplay = 0.45f;
+                p.LegFL = new LegPose(22.0f, 26.0f, 8.0f, 0.0f);
+                p.LegFR = new LegPose(-22.0f, 26.0f, 8.0f, 0.0f);
+                p.LegBL = new LegPose(19.0f, 4.0f, -8.0f, 0.0f);
+                p.LegBR = new LegPose(-19.0f, 4.0f, -8.0f, 0.0f);
+                p.TailLift = 0.15f;
+                p.TailSide = 1.05f;
+                p.TailCurlUp = 0.08f;
+                p.TailCurlSide = 0.25f;
+                p.TailWave = 0.0f;
+                p.TailGround = 0f;
+                p.EyeOpen = 1.0f;
+                p.EyeDizzy = 1.0f;
+                p.EyeHappy = 0f;
+                p.EyePhase = 0f;
+                p.MouthOpen = 0.48f;
+                p.SpinnerAlpha = 0f;
+                p.ShadowAlpha = 0.0f;
+                p.FxZzz = 0f; p.FxHearts = 0f; p.FxStars = 0f;
+                p.FxImpactL = 0f; p.FxImpactR = 0f;
+                p.FxPurr = 0f; p.FxMeow = 0f; p.FxSweat = 0f;
+                p.FxButterfly = 0f; p.FxAngry = 0f;
+                return p;
+            }
             p.EyeLookX = Clamp(lookX, -1f, 1f);
             p.EyeLookY = Clamp(lookY, -1f, 1f);
             p.EyePhase = globalTime;
@@ -245,109 +294,158 @@ namespace CatCursorApp
             {
                 case CatState.Idle:
                 {
-                    float br = (float)Math.Sin(globalTime * 2.5f);
+                    float br = (float)Math.Sin(globalTime * 2.35f) * 0.85f + (float)Math.Sin(globalTime * 4.70f) * 0.15f;
                     float attn = Math.Min(1f, (float)Math.Sqrt(lookX * lookX + lookY * lookY));
-                    p.ChestY += br * 1.1f;
-                    p.HeadY += br * 1.3f;
-                    p.HeadYaw = Clamp(lookX * 0.68f, -0.72f, 0.72f);
-                    p.HeadPitch = Clamp(lookY * 0.34f, -0.34f, 0.28f) + 0.04f * (float)Math.Sin(globalTime * 1.4f);
-                    p.HeadRoll = Clamp(-lookX * 0.15f, -0.18f, 0.18f);
-                    p.EarLPitch = 0.16f * attn;
-                    p.EarRPitch = 0.16f * attn;
-                    p.TailLift = 0.76f + 0.12f * (float)Math.Sin(globalTime * 1.9f);
-                    p.TailSide = 0.22f * (float)Math.Sin(globalTime * 1.8f);
-                    p.TailCurlUp = 0.85f;
-                    p.TailWave = 0.38f + 0.18f * attn;
-                    p.TailPhase = globalTime * (2.6f + attn * 1.8f);
+                    float tilt = 0.055f * (float)Math.Sin(globalTime * 0.85f);
+                    float earTwL = EarTwitch(globalTime, 5.4f, 1.1f);
+                    float earTwR = EarTwitch(globalTime, 7.9f, 3.8f);
+                    p.ChestY += br * 1.15f;
+                    p.HeadY += br * 1.35f;
+                    p.HeadYaw = Clamp(lookX * 0.70f, -0.74f, 0.74f);
+                    p.HeadPitch = Clamp(lookY * 0.34f, -0.34f, 0.28f) + 0.045f * (float)Math.Sin(globalTime * 1.35f);
+                    p.HeadRoll = Clamp(-lookX * 0.16f + tilt, -0.22f, 0.22f);
+                    p.EarLPitch = 0.16f * attn - earTwL;
+                    p.EarRPitch = 0.16f * attn - earTwR;
+                    p.EarLSplay = earTwL * 0.55f;
+                    p.EarRSplay = earTwR * 0.55f;
+                    p.TailLift = 0.76f + 0.14f * (float)Math.Sin(globalTime * 1.75f);
+                    p.TailSide = 0.26f * (float)Math.Sin(globalTime * 1.65f);
+                    p.TailCurlUp = 0.88f + 0.10f * (float)Math.Sin(globalTime * 2.1f);
+                    p.TailWave = 0.40f + 0.20f * attn;
+                    p.TailPhase = globalTime * (2.5f + attn * 1.8f);
                     break;
                 }
 
                 case CatState.Walk:
                 {
+                    // Continuous feline gait blending: slow graceful catwalk -> brisk trot -> near-gallop!
+                    float sp = Clamp(moveSpeedNorm, 0f, 1f);
+                    float trot = SmoothStep(0.25f, 0.90f, sp);
                     float ph = walkPhase;
-                    float bob = (float)Math.Abs(Math.Sin(ph)) * 3.2f;
-                    float sway = (float)Math.Sin(ph) * 0.08f;
-                    p.RootY = bob * 0.55f;
-                    p.PelvisY = 22f + bob * 0.45f;
-                    p.ChestY = 24f + bob * 0.65f;
+                    float sinPh = (float)Math.Sin(ph);
+                    float cosPh = (float)Math.Cos(ph);
+                    float dblSin = (float)Math.Sin(ph * 2f);
+                    float bob = (0.5f - 0.5f * (float)Math.Cos(ph * 2f)) * (2.4f + trot * 2.2f);
+                    float sway = sinPh * (0.095f - trot * 0.03f);
+                    float spineX = sinPh * (1.5f - trot * 0.5f);
+                    float spineFlex = dblSin * (0.8f + trot * 1.4f);
+
+                    p.RootY = bob * (0.52f + trot * 0.25f);
+                    p.RootPitch = -(0.03f + trot * 0.07f) - dblSin * (0.025f + trot * 0.055f);
+                    p.Squash = 1f + dblSin * (0.02f + trot * 0.04f);
+
+                    p.PelvisX = -spineX * 0.7f;
+                    p.PelvisY = 21.8f + bob * 0.48f - spineFlex * 0.3f;
+                    p.PelvisZ = -13.2f - trot * 1.2f;
                     p.PelvisRoll = -sway;
-                    p.ChestRoll = sway;
-                    p.HeadY = 43.5f + bob * 0.5f;
-                    p.HeadZ = 20f;
-                    p.HeadPitch = 0.08f + (float)Math.Sin(ph * 2f) * 0.05f;
-                    p.HeadYaw = Clamp(lookX * 0.22f, -0.3f, 0.3f);
 
-                    p.LegFL = StepFoot(8.5f, 14f, ph, 10.5f, 7.2f);
-                    p.LegBR = StepFoot(8.5f, -14f, ph + 0.35f, 10.0f, 6.8f);
-                    p.LegFR = StepFoot(-8.5f, 14f, ph + (float)Math.PI, 10.5f, 7.2f);
-                    p.LegBL = StepFoot(-8.5f, -14f, ph + (float)Math.PI + 0.35f, 10.0f, 6.8f);
+                    p.ChestX = spineX * 0.85f;
+                    p.ChestY = 24.0f + bob * 0.62f + spineFlex * 0.35f;
+                    p.ChestZ = 11.2f + trot * 1.6f;
+                    p.ChestRoll = sway * 1.15f;
 
-                    p.TailLift = 0.88f;
-                    p.TailSide = (float)Math.Sin(ph) * 0.25f;
-                    p.TailCurlUp = 0.95f;
-                    p.TailWave = 0.45f;
-                    p.TailPhase = ph * 1.2f;
-                    p.ShadowScale = 1.0f - bob * 0.02f;
+                    p.HeadX = spineX * 0.35f;
+                    p.HeadY = 43.2f - trot * 2.4f + bob * 0.38f;
+                    p.HeadZ = 19.6f + trot * 2.8f;
+                    p.HeadPitch = 0.07f + trot * 0.06f + cosPh * 0.035f;
+                    p.HeadYaw = Clamp(lookX * 0.28f, -0.36f, 0.36f);
+                    p.HeadRoll = -sway * 0.45f;
+                    p.EarLPitch = -0.18f * trot;
+                    p.EarRPitch = -0.18f * trot;
+                    p.EarLSplay = 0.08f * trot;
+                    p.EarRSplay = 0.08f * trot;
+
+                    float strideF = 9.2f + sp * 4.8f;
+                    float strideB = 8.8f + sp * 5.0f;
+                    float liftF = 6.2f + sp * 3.4f;
+                    float liftB = 5.8f + sp * 3.4f;
+                    // Diagonal phase shift narrows smoothly from 4-beat walk (0.55 rad) to crisp 2-beat trot (0.18 rad)
+                    float diagLag = 0.55f - trot * 0.37f;
+
+                    p.LegFL = StepFoot(8.4f, 14.0f + trot * 0.8f, ph, strideF, liftF);
+                    p.LegBR = StepFoot(8.4f, -14.0f - trot * 0.8f, ph + diagLag, strideB, liftB);
+                    p.LegFR = StepFoot(-8.4f, 14.0f + trot * 0.8f, ph + (float)Math.PI, strideF, liftF);
+                    p.LegBL = StepFoot(-8.4f, -14.0f - trot * 0.8f, ph + (float)Math.PI + diagLag, strideB, liftB);
+
+                    p.TailLift = 0.88f - trot * 0.38f;
+                    p.TailSide = sinPh * (0.28f - trot * 0.08f);
+                    p.TailCurlUp = 0.96f - trot * 0.46f;
+                    p.TailWave = 0.46f + trot * 0.18f;
+                    p.TailPhase = ph * (1.15f + trot * 0.25f);
+                    p.ShadowScale = 1.0f - bob * 0.022f;
                     break;
                 }
 
                 case CatState.Run:
                 {
-                    float ph = walkPhase * 1.15f;
+                    // Fluid feline rotary gallop: elastic spine stretch/coil + aerial suspension + crisp landing
+                    float ph = walkPhase * 1.12f;
                     float bound = (float)Math.Sin(ph);
-                    float air = Math.Max(0f, (float)Math.Sin(ph + 0.4f));
-                    p.RootY = air * 8.5f;
-                    p.RootPitch = -bound * 0.22f;
-                    p.Squash = 1f + bound * 0.09f;
-                    p.PelvisZ = -15f;
-                    p.ChestZ = 14f;
-                    p.ChestY = 23f + air * 2f;
-                    p.HeadY = 39f + air * 2f;
-                    p.HeadZ = 24f;
-                    p.HeadPitch = 0.14f;
-                    p.EarLPitch = -0.52f;
-                    p.EarRPitch = -0.52f;
-                    p.EarLSplay = 0.25f;
-                    p.EarRSplay = 0.25f;
+                    float stretch = (float)Math.Cos(ph);
+                    float air = Math.Max(0f, (float)Math.Sin(ph + 0.35f));
+                    float airPow = (float)Math.Pow(air, 0.85);
 
-                    p.LegFL = StepFoot(8.2f, 15f, ph, 15.5f, 10.5f);
-                    p.LegFR = StepFoot(-8.2f, 15f, ph + 0.45f, 15.5f, 10.5f);
-                    p.LegBL = StepFoot(8.5f, -15f, ph + (float)Math.PI, 16.0f, 10.5f);
-                    p.LegBR = StepFoot(-8.5f, -15f, ph + (float)Math.PI + 0.45f, 16.0f, 10.5f);
+                    p.RootY = airPow * 9.5f;
+                    p.RootPitch = -bound * 0.24f;
+                    p.Squash = 1f + stretch * 0.11f;
+                    p.PelvisZ = -14.5f - stretch * 2.6f;
+                    p.PelvisY = 21.5f + airPow * 2.2f - bound * 1.4f;
+                    p.ChestZ = 13.5f + stretch * 2.8f;
+                    p.ChestY = 23.0f + airPow * 2.6f + bound * 1.6f;
+                    p.PelvisRoll = (float)Math.Sin(ph) * 0.06f;
+                    p.ChestRoll = -(float)Math.Sin(ph) * 0.06f;
+                    p.HeadY = 38.5f + airPow * 2.4f + bound * 1.2f;
+                    p.HeadZ = 23.8f + stretch * 2.0f;
+                    p.HeadPitch = 0.13f + bound * 0.08f;
+                    p.HeadYaw = Clamp(lookX * 0.18f, -0.25f, 0.25f);
+                    p.EarLPitch = -0.54f;
+                    p.EarRPitch = -0.54f;
+                    p.EarLSplay = 0.28f;
+                    p.EarRSplay = 0.28f;
 
-                    p.TailLift = 0.28f;
-                    p.TailCurlUp = 0.22f;
-                    p.TailWave = 0.65f;
-                    p.TailPhase = ph * 1.5f;
-                    p.ShadowScale = 1.0f - air * 0.16f;
+                    p.LegFL = StepFoot(8.2f, 15.2f, ph, 16.0f, 11.2f);
+                    p.LegFR = StepFoot(-8.2f, 15.2f, ph + 0.42f, 16.0f, 11.2f);
+                    p.LegBL = StepFoot(8.5f, -15.2f, ph + (float)Math.PI, 16.5f, 11.2f);
+                    p.LegBR = StepFoot(-8.5f, -15.2f, ph + (float)Math.PI + 0.42f, 16.5f, 11.2f);
+
+                    p.TailLift = 0.24f + bound * 0.10f;
+                    p.TailCurlUp = 0.20f;
+                    p.TailWave = 0.72f;
+                    p.TailPhase = ph * 1.45f;
+                    p.ShadowScale = 1.0f - airPow * 0.18f;
                     break;
                 }
 
                 case CatState.Sit:
                 {
-                    float br = (float)Math.Sin(globalTime * 2.1f);
+                    float br = (float)Math.Sin(globalTime * 2.0f) * 0.85f + (float)Math.Sin(globalTime * 4.0f) * 0.15f;
                     float attn = Math.Min(1f, (float)Math.Sqrt(lookX * lookX + lookY * lookY));
+                    float curiousTilt = 0.06f * (float)Math.Sin(globalTime * 0.72f) * (0.4f + 0.6f * attn);
+                    float earTwL = EarTwitch(globalTime, 6.1f, 2.2f);
+                    float earTwR = EarTwitch(globalTime, 8.7f, 5.1f);
                     p.PelvisY = 13.5f;
                     p.PelvisZ = -10f;
-                    p.ChestY = 29.5f + br * 0.9f;
+                    p.ChestY = 29.5f + br * 0.95f;
                     p.ChestZ = 5.5f;
-                    p.HeadY = 50.5f + br * 1.1f;
+                    p.HeadY = 50.5f + br * 1.15f;
                     p.HeadZ = 10.5f;
                     p.HeadYaw = Clamp(lookX * 0.72f, -0.75f, 0.75f);
                     p.HeadPitch = Clamp(lookY * 0.34f, -0.34f, 0.28f);
-                    p.HeadRoll = Clamp(-lookX * 0.16f, -0.18f, 0.18f);
-                    p.EarLPitch = 0.14f * attn;
-                    p.EarRPitch = 0.14f * attn;
+                    p.HeadRoll = Clamp(-lookX * 0.16f + curiousTilt, -0.22f, 0.22f);
+                    p.EarLPitch = 0.14f * attn - earTwL;
+                    p.EarRPitch = 0.14f * attn - earTwR;
+                    p.EarLSplay = earTwL * 0.55f;
+                    p.EarRSplay = earTwR * 0.55f;
                     p.LegFL = new LegPose(6.2f, 0f, 13.5f, 0f);
                     p.LegFR = new LegPose(-6.2f, 0f, 13.5f, 0f);
                     p.LegBL = new LegPose(10.5f, 0f, -6.5f, 0.85f);
                     p.LegBR = new LegPose(-10.5f, 0f, -6.5f, 0.85f);
-                    p.TailLift = -0.18f;
-                    p.TailSide = 0.85f;
-                    p.TailCurlUp = 0.18f;
-                    p.TailCurlSide = 1.35f;
+                    p.TailLift = -0.34f;
+                    p.TailSide = 1.05f;
+                    p.TailCurlUp = 0.08f;
+                    p.TailCurlSide = 2.85f;
                     p.TailWave = 0.16f;
-                    p.TailPhase = globalTime * 1.6f;
+                    p.TailPhase = globalTime * 1.55f;
                     p.ShadowScale = 0.94f;
                     break;
                 }
@@ -369,10 +467,11 @@ namespace CatCursorApp
                     p.LegFR = new LegPose(-6.2f, 0f, 13.5f, 0f);
                     p.LegBL = new LegPose(10.5f, 0f, -6.5f, 0.85f);
                     p.LegBR = new LegPose(-10.5f, 0f, -6.5f, 0.85f);
-                    p.TailLift = 0.15f;
-                    p.TailSide = 0.72f;
-                    p.TailCurlSide = 1.05f;
-                    p.TailWave = 0.22f;
+                    p.TailLift = -0.32f;
+                    p.TailSide = 1.05f;
+                    p.TailCurlUp = 0.08f;
+                    p.TailCurlSide = 2.85f;
+                    p.TailWave = 0.20f;
                     p.TailPhase = globalTime * 2.2f;
                     p.SpinnerAlpha = 1f;
                     p.SpinnerPhase = globalTime * 6.5f;
@@ -409,11 +508,11 @@ namespace CatCursorApp
                     p.LegFR = new LegPose(-6.5f, 0f, 13f, 0.9f);
                     p.LegBL = new LegPose(10.5f, 0f, -9f, 0.95f);
                     p.LegBR = new LegPose(-10.5f, 0f, -9f, 0.95f);
-                    p.TailLift = -0.32f;
-                    p.TailSide = 1.05f;
-                    p.TailCurlUp = 0.05f;
-                    p.TailCurlSide = 1.75f;
-                    p.TailWave = 0.04f;
+                    p.TailLift = -0.38f;
+                    p.TailSide = 1.15f;
+                    p.TailCurlUp = 0.04f;
+                    p.TailCurlSide = 3.15f;
+                    p.TailWave = 0.03f;
                     p.EyeOpen = 0f;
                     p.EyeHappy = 0.35f;
                     p.FxZzz = 1f;
@@ -621,11 +720,9 @@ namespace CatCursorApp
                 }
 
                 case CatState.Drag:
-                case CatState.Stretch:
                 {
-                    float s = (state == CatState.Drag) ? 1f : (float)Math.Sin(Clamp(stateTime / 1.8f, 0f, 1f) * (float)Math.PI);
                     float pulse = 0.85f + 0.15f * (float)Math.Sin(globalTime * 4.5f);
-                    float k = Math.Max(0.25f, s * pulse);
+                    float k = Math.Max(0.25f, pulse);
                     p.PelvisY = 22f + k * 8.5f;
                     p.PelvisZ = -15f - k * 3f;
                     p.ChestY = 24f - k * 10.5f;
@@ -642,6 +739,42 @@ namespace CatCursorApp
                     p.TailWave = 0.35f;
                     p.TailPhase = globalTime * 3.5f;
                     p.ShadowScale = 1.15f;
+                    break;
+                }
+
+                case CatState.Stretch:
+                {
+                    // Expressive feline yawn + sleepy bow-stretch (clear telegraph before strolling off to rest!)
+                    float u = Clamp(stateTime / 1.50f, 0f, 1f);
+                    float s = (float)Math.Pow(Math.Max(0f, Math.Sin(u * (float)Math.PI)), 0.82);
+                    float yawn = (u > 0.16f && u < 0.78f)
+                        ? (float)Math.Sin(((u - 0.16f) / 0.62f) * (float)Math.PI)
+                        : 0f;
+
+                    p.PelvisY = 22f + s * 9.5f;
+                    p.PelvisZ = -14.5f - s * 3.2f;
+                    p.ChestY = 24f - s * 11.0f;
+                    p.ChestZ = 11.5f + s * 6.5f;
+                    p.HeadY = 44f - s * 13.5f + yawn * 2.2f;
+                    p.HeadZ = 19.5f + s * 8.0f;
+                    p.HeadPitch = -0.26f * s - yawn * 0.16f;
+                    p.HeadRoll = 0.08f * (float)Math.Sin(u * (float)Math.PI);
+                    p.EarLPitch = -0.18f * s;
+                    p.EarRPitch = -0.18f * s;
+                    p.EarLSplay = 0.24f * s;
+                    p.EarRSplay = 0.24f * s;
+                    p.LegFL = new LegPose(8f, 0f, 15f + s * 16.5f, 0f);
+                    p.LegFR = new LegPose(-8f, 0f, 15f + s * 16.5f, 0f);
+                    p.LegBL = new LegPose(9f, 0f, -15.5f - s * 3.5f, 0f);
+                    p.LegBR = new LegPose(-9f, 0f, -15.5f - s * 3.5f, 0f);
+                    p.TailLift = 1.15f + s * 0.25f;
+                    p.TailCurlUp = 0.85f;
+                    p.TailWave = 0.28f;
+                    p.TailPhase = globalTime * 3.0f;
+                    p.EyeOpen = Clamp(1f - s * 0.90f, 0.05f, 1f);
+                    p.EyeHappy = s * 0.88f;
+                    p.MouthOpen = Clamp(yawn * 0.95f, 0f, 1f);
+                    p.ShadowScale = 1.16f;
                     break;
                 }
 
@@ -662,9 +795,11 @@ namespace CatCursorApp
                     p.LegFR = new LegPose(-6.5f, 0f, 13.5f, 0f);
                     p.LegBL = new LegPose(10f, 0f, -7f, 0.8f);
                     p.LegBR = new LegPose(-10f, 0f, -7f, 0.8f);
-                    p.TailLift = 1.1f;
-                    p.TailCurlUp = 0.9f;
-                    p.TailWave = 0.55f;
+                    p.TailLift = 0.95f;
+                    p.TailSide = 0.42f;
+                    p.TailCurlUp = 0.75f;
+                    p.TailCurlSide = 1.05f;
+                    p.TailWave = 0.48f;
                     p.TailPhase = globalTime * 7f;
                     p.MouthOpen = Clamp(call * 1.15f, 0f, 1f);
                     p.FxMeow = showMeowBubble ? Clamp(call * 1.3f, 0f, 1f) : 0f;
@@ -746,8 +881,11 @@ namespace CatCursorApp
                     {
                         p.FxHearts = Math.Min(0.85f, (typingCombo - 7) * 0.15f);
                     }
-                    p.TailLift = 0.95f;
-                    p.TailWave = 0.55f;
+                    p.TailLift = 0.65f;
+                    p.TailSide = 0.75f;
+                    p.TailCurlUp = 0.45f;
+                    p.TailCurlSide = 1.65f;
+                    p.TailWave = 0.42f;
                     p.TailPhase = globalTime * 8.5f;
                     break;
                 }
@@ -773,11 +911,11 @@ namespace CatCursorApp
                     p.LegFR = new LegPose(-8.5f, 0f, 22.0f, 0.15f);
                     p.LegBL = new LegPose(10.5f, 0f, -10.5f, 0.90f);
                     p.LegBR = new LegPose(-10.5f, 0f, -10.5f, 0.90f);
-                    p.TailLift = -0.22f;
-                    p.TailSide = 0.65f;
-                    p.TailCurlUp = 0.08f;
-                    p.TailCurlSide = 1.05f;
-                    p.TailWave = 0.14f;
+                    p.TailLift = -0.32f;
+                    p.TailSide = 1.02f;
+                    p.TailCurlUp = 0.05f;
+                    p.TailCurlSide = 2.60f;
+                    p.TailWave = 0.12f;
                     p.TailPhase = globalTime * 2.0f;
                     p.EyeOpen = 0.44f;
                     p.MouthOpen = 0.34f + Math.Max(0f, pant) * 0.42f;
@@ -916,7 +1054,8 @@ namespace CatCursorApp
                     p.HeadY = 49.5f;
                     p.HeadZ = 9.0f;
                     p.HeadYaw = Clamp(lookX * 0.35f, -0.35f, 0.35f);
-                    p.HeadPitch = -0.18f; // looking slightly up at the hand holding its scruff
+                    float carryPitchT = Clamp((lookY - 0.12f) / 0.6f, 0f, 1f);
+                    p.HeadPitch = -0.18f + (0.26f - (-0.18f)) * carryPitchT; // smoothly look down when hovering over magnetic ledge
                     p.HeadRoll = -sw * 0.20f;
 
                     // Classic scruff-reflex flattened/tucked ears
@@ -980,6 +1119,135 @@ namespace CatCursorApp
                     break;
                 }
 
+                case CatState.FlingAirborne:
+                {
+                    float flail = globalTime * 36.0f;
+                    float sL = (float)Math.Sin(flail);
+                    float sR = (float)Math.Sin(flail + (float)Math.PI);
+                    p.RootY = 8.0f;
+                    p.RootPitch = (float)Math.Sin(flail * 0.5f) * 0.14f;
+                    p.RootRoll = (float)Math.Cos(flail * 0.4f) * 0.10f;
+                    p.PelvisY = 20.5f; p.PelvisZ = -12.5f;
+                    p.ChestY = 23.5f;  p.ChestZ = 10.5f;
+                    p.HeadY = 43.0f;   p.HeadZ = 18.0f;
+                    p.HeadYaw = (float)Math.Sin(flail * 0.35f) * 0.16f;
+                    p.HeadPitch = -0.14f;
+                    p.EarLPitch = -0.58f; p.EarRPitch = -0.58f;
+                    p.EarLSplay = 0.66f;  p.EarRSplay = 0.66f;
+                    p.LegFL = new LegPose(9.8f, 6.0f + Math.Max(0f, sL) * 14.0f, 15.5f + sL * 7.5f, 0.25f);
+                    p.LegFR = new LegPose(-9.8f, 6.0f + Math.Max(0f, sR) * 14.0f, 15.5f + sR * 7.5f, 0.25f);
+                    p.LegBL = new LegPose(9.8f, 5.5f + Math.Max(0f, sR) * 13.0f, -14.5f + sR * 7.5f, 0.25f);
+                    p.LegBR = new LegPose(-9.8f, 5.5f + Math.Max(0f, sL) * 13.0f, -14.5f + sL * 7.5f, 0.25f);
+                    p.TailLift = 1.25f;
+                    p.TailCurlUp = 0.22f;
+                    p.TailWave = 0.68f;
+                    p.TailPhase = globalTime * 34f;
+                    p.TailGround = 0f;
+                    p.EyeOpen = 1.22f;
+                    p.MouthOpen = 0.65f;
+                    p.ShadowAlpha = 0.14f;
+                    p.ShadowScale = 0.58f;
+                    break;
+                }
+
+                case CatState.FlingLandCrouch:
+                {
+                    float tremor = (float)Math.Sin(globalTime * 32.0f) * 0.16f;
+                    p.PelvisY = 17.5f; p.PelvisZ = -13.0f;
+                    p.ChestY = 18.5f;  p.ChestZ = 10.5f;
+                    p.HeadY = 34.5f;   p.HeadZ = 18.5f;
+                    p.Squash = 0.84f;
+                    p.HeadYaw = Clamp(lookX * 0.65f, -0.60f, 0.60f);
+                    p.HeadPitch = Clamp(-0.20f + lookY * 0.30f, -0.45f, 0.22f);
+                    p.EarLPitch = -0.62f; p.EarRPitch = -0.62f;
+                    p.EarLSplay = 0.68f;  p.EarRSplay = 0.68f;
+                    p.LegFL = new LegPose(9.4f, 0f, 14.8f, 0.08f);
+                    p.LegFR = new LegPose(-9.4f, 0f, 14.8f, 0.08f);
+                    p.LegBL = new LegPose(9.6f, 0f, -12.8f, 0.18f);
+                    p.LegBR = new LegPose(-9.6f, 0f, -12.8f, 0.18f);
+                    p.TailLift = 1.18f;
+                    p.TailCurlUp = 0.25f;
+                    p.TailSide = tremor;
+                    p.TailWave = 0.42f;
+                    p.TailPhase = globalTime * 28f;
+                    p.TailGround = 0f;
+                    p.EyeOpen = 1.15f;
+                    p.MouthOpen = 0.20f;
+                    p.FxAngry = 0.78f;
+                    p.ShadowScale = 1.08f;
+                    break;
+                }
+
+                case CatState.FlingAngryDash:
+                {
+                    float ph = walkPhase * 1.38f;
+                    float bnd = (float)Math.Sin(ph);
+                    p.RootY = Math.Abs(bnd) * 3.8f;
+                    p.RootPitch = 0.12f - bnd * 0.12f;
+                    p.PelvisY = 18.5f - bnd * 2.2f; p.PelvisZ = -13.5f;
+                    p.ChestY = 20.0f + bnd * 2.6f;  p.ChestZ = 12.2f;
+                    p.HeadY = 36.5f + bnd * 1.8f;   p.HeadZ = 20.5f;
+                    p.Squash = 0.90f;
+                    p.HeadPitch = 0.08f;
+                    p.HeadYaw = Clamp(lookX * 0.35f, -0.35f, 0.35f);
+                    p.EarLPitch = -0.60f; p.EarRPitch = -0.60f;
+                    p.EarLSplay = 0.65f;  p.EarRSplay = 0.65f;
+                    p.LegFL = StepFoot(8.4f, 15.6f, ph, 16.8f, 11.4f);
+                    p.LegFR = StepFoot(-8.4f, 15.6f, ph + 0.36f, 16.8f, 11.4f);
+                    p.LegBL = StepFoot(8.8f, -15.4f, ph + (float)Math.PI, 17.2f, 11.6f);
+                    p.LegBR = StepFoot(-8.8f, -15.4f, ph + (float)Math.PI + 0.36f, 17.2f, 11.6f);
+                    p.TailLift = 0.42f;
+                    p.TailCurlUp = 0.12f;
+                    p.TailWave = 0.52f;
+                    p.TailPhase = globalTime * 30f;
+                    p.TailGround = 0f;
+                    p.EyeOpen = 1.16f;
+                    p.MouthOpen = 0.30f;
+                    p.FxAngry = 0.88f;
+                    p.ShadowScale = 1.02f;
+                    break;
+                }
+
+                case CatState.FlingBite:
+                {
+                    float u = Clamp(stateTime / 0.42f, 0f, 1f);
+                    float chomp;
+                    if (u < 0.45f)
+                        chomp = 0.96f;
+                    else if (u < 0.72f)
+                        chomp = 0.96f - SmoothStep(0.45f, 0.65f, u) * 0.78f;
+                    else
+                        chomp = 0.18f + SmoothStep(0.72f, 0.92f, u) * 0.24f;
+                    float shake = (float)Math.Sin(stateTime * 28.0f);
+                    float biteImpact = (u >= 0.46f && u <= 0.76f) ? 0.85f : 0f;
+
+                    p.RootY = (1f - u) * 3.5f;
+                    p.RootPitch = 0.14f;
+                    p.PelvisY = 18.0f; p.PelvisZ = -12.5f;
+                    p.ChestY = 23.0f;  p.ChestZ = 12.0f;
+                    p.HeadY = 40.5f;   p.HeadZ = 21.5f;
+                    p.HeadYaw = shake * 0.26f;
+                    p.HeadPitch = 0.18f;
+                    p.HeadRoll = shake * 0.18f;
+                    p.EarLPitch = -0.62f; p.EarRPitch = -0.62f;
+                    p.EarLSplay = 0.68f;  p.EarRSplay = 0.68f;
+                    p.LegFL = new LegPose(4.5f, 10f, 17f, 0.35f);
+                    p.LegFR = new LegPose(-4.5f, 10f, 17f, 0.35f);
+                    p.LegBL = new LegPose(9.0f, 0f, -13.0f, 0.15f);
+                    p.LegBR = new LegPose(-9.0f, 0f, -13.0f, 0.15f);
+                    p.TailLift = 1.15f;
+                    p.TailCurlUp = 0.20f;
+                    p.TailWave = 0.58f;
+                    p.TailPhase = globalTime * 32f;
+                    p.TailGround = 0f;
+                    p.EyeOpen = 1.12f;
+                    p.MouthOpen = chomp;
+                    p.FxAngry = 1.0f;
+                    p.FxImpactL = biteImpact;
+                    p.FxImpactR = biteImpact;
+                    break;
+                }
+
                 case CatState.WindowPeek:
                 {
                     // Two-stage Cindy-Pet style taskbar / ledge perch:
@@ -1017,9 +1285,9 @@ namespace CatCursorApp
                     // Stage 1: tail curled forward in a visible C-loop right along the taskbar rim (like Cindy Pet left!)
                     // Stage 2: tail dangling playfully DOWN OVER the taskbar edge below Y=0 & swaying lazily (like Cindy Pet right!)
                     float sway = (float)Math.Sin(globalTime * 1.55f);
-                    float sitTailLift = -0.08f;
-                    float sitTailSide = -1.25f + 0.10f * sway;
-                    float sitTailCurlSide = -1.15f;
+                    float sitTailLift = -0.32f;
+                    float sitTailSide = -1.05f + 0.08f * sway;
+                    float sitTailCurlSide = -2.80f;
                     float loafTailLift = -1.12f;
                     float loafTailSide = -0.68f + 0.36f * sway;
                     float loafTailCurlSide = -0.58f + 0.25f * (float)Math.Cos(globalTime * 1.55f);
@@ -1089,9 +1357,45 @@ namespace CatCursorApp
                 }
             }
 
+            // Dynamic locomotion physics overlay: turn banking, head anticipation, tail counter-sway & brake crouch
+            if (state == CatState.Walk || state == CatState.Run)
+            {
+                float sp = (state == CatState.Run) ? 1f : Clamp(moveSpeedNorm, 0f, 1f);
+                float bank = Clamp(turnRate, -1f, 1f);
+                if (Math.Abs(bank) > 0.01f)
+                {
+                    p.RootRoll += bank * (0.14f + 0.11f * sp);
+                    p.ChestRoll += bank * 0.06f;
+                    p.HeadYaw = Clamp(p.HeadYaw + bank * 0.34f, -0.78f, 0.78f);
+                    p.HeadRoll = Clamp(p.HeadRoll + bank * 0.10f, -0.32f, 0.32f);
+                    p.TailSide -= bank * 0.52f;
+                }
+                float acc = Clamp(accelNorm, -1f, 1f);
+                if (Math.Abs(acc) > 0.01f)
+                {
+                    if (acc > 0f)
+                    {
+                        // Forward launch lean on acceleration
+                        p.RootPitch += acc * 0.09f;
+                        p.HeadZ += acc * 2.2f;
+                        p.EarLPitch -= acc * 0.14f;
+                        p.EarRPitch -= acc * 0.14f;
+                    }
+                    else
+                    {
+                        // Subtle rear weight-shift & crouch on sudden braking
+                        float brk = -acc;
+                        p.RootPitch -= brk * 0.12f;
+                        p.RootY -= brk * 2.2f;
+                        p.Squash = Clamp(p.Squash - brk * 0.07f, 0.82f, 1.22f);
+                    }
+                }
+            }
+
             // Soft mochi forehead squish & nuzzle when user pets right on top of the cat's head!
             float hs = Clamp(headSquash, 0f, 1f);
-            if (hs > 0.01f && state != CatState.Carried && state != CatState.Falling && state != CatState.SpinAndFall)
+            if (hs > 0.01f && state != CatState.Carried && state != CatState.Falling && state != CatState.SpinAndFall
+                && state != CatState.FlingAirborne && state != CatState.FlingLandCrouch && state != CatState.FlingAngryDash && state != CatState.FlingBite)
             {
                 p.HeadSquash = hs;
                 p.HeadY -= hs * 3.4f;
@@ -1117,17 +1421,116 @@ namespace CatCursorApp
                 p.EarRSplay += flat * 0.22f;
             }
 
+            // Tom & Jerry cartoon-expressive feline hard-brake slide: rear squat, torso lean-back, splayed braced front paws, airplane ears & trembling bristled tail
+            if (brakeAmount > 0.001f
+                && state != CatState.Carried
+                && state != CatState.Falling
+                && state != CatState.SpinAndFall
+                && state != CatState.FlingAirborne
+                && state != CatState.FlingLandCrouch
+                && state != CatState.FlingAngryDash
+                && state != CatState.FlingBite
+                && state != CatState.Sleep
+                && state != CatState.LieDown)
+            {
+                float b = SmoothStep(0f, 1f, Clamp(brakeAmount, 0f, 1f));
+                p.PelvisY -= b * 4.8f;
+                p.PelvisZ -= b * 4.2f;
+                p.ChestY += b * 2.6f;
+                p.ChestZ -= b * 1.4f;
+                p.Squash = Clamp(p.Squash - b * 0.16f, 0.74f, 1.26f);
+                p.LegFL = new LegPose(p.LegFL.X + b * 3.8f, Math.Max(0f, p.LegFL.Y * (1f - b)), p.LegFL.Z + b * 11.8f, p.LegFL.Curl * (1f - b));
+                p.LegFR = new LegPose(p.LegFR.X - b * 3.8f, Math.Max(0f, p.LegFR.Y * (1f - b)), p.LegFR.Z + b * 11.8f, p.LegFR.Curl * (1f - b));
+                p.LegBL = new LegPose(p.LegBL.X + b * 1.8f, Math.Max(0f, p.LegBL.Y * (1f - b)), p.LegBL.Z + b * 4.2f, Clamp(p.LegBL.Curl + b * 0.72f, 0f, 1f));
+                p.LegBR = new LegPose(p.LegBR.X - b * 1.8f, Math.Max(0f, p.LegBR.Y * (1f - b)), p.LegBR.Z + b * 4.2f, Clamp(p.LegBR.Curl + b * 0.72f, 0f, 1f));
+                p.HeadPitch += b * 0.22f;
+                p.EarLPitch -= b * 0.42f;
+                p.EarRPitch -= b * 0.42f;
+                p.EarLSplay += b * 0.42f;
+                p.EarRSplay += b * 0.42f;
+                p.TailLift += b * 0.55f;
+                p.TailCurlUp += b * 0.36f;
+                p.TailSide += (float)Math.Sin(globalTime * 28.0) * b * 0.18f;
+            }
+
+            if (state != CatState.Carried && state != CatState.Falling && state != CatState.SpinAndFall)
+            {
+                if (squeezeAmount > 0.01f)
+                {
+                    // True 3D liquid mochi puddle melt (eyes stay round & cute!)
+                    float sq = Clamp(squeezeAmount, 0f, 1f);
+                    p.LiquidMelt = sq;
+                    p.PelvisY = p.PelvisY + (7.8f - p.PelvisY) * sq;
+                    p.ChestY = p.ChestY + (7.8f - p.ChestY) * sq;
+                    p.HeadY = p.HeadY + (15.5f - p.HeadY) * sq;
+                    p.HeadZ += 3.2f * sq;
+                    p.HeadSquash = Math.Max(p.HeadSquash, sq * 0.42f);
+                    p.EarLSplay += sq * 1.35f;
+                    p.EarRSplay += sq * 1.35f;
+                    p.EarLPitch -= sq * 0.32f;
+                    p.EarRPitch -= sq * 0.32f;
+                    p.EyeOpen = Math.Min(p.EyeOpen, 1.0f - sq * 0.20f);
+                    p.HeadPitch += sq * 0.08f;
+                    p.TailGround = 1f;
+                    p.TailLift = p.TailLift + (-0.12f - p.TailLift) * sq;
+                    if (state != CatState.Typing)
+                    {
+                        p.LegFL = new LegPose(p.LegFL.X + sq * 5.2f, p.LegFL.Y * (1f - sq), p.LegFL.Z + sq * 2.2f, p.LegFL.Curl * (1f - sq));
+                        p.LegFR = new LegPose(p.LegFR.X - sq * 5.2f, p.LegFR.Y * (1f - sq), p.LegFR.Z + sq * 2.2f, p.LegFR.Curl * (1f - sq));
+                    }
+                    p.LegBL = new LegPose(p.LegBL.X + sq * 5.6f, p.LegBL.Y * (1f - sq), p.LegBL.Z - sq * 1.5f, p.LegBL.Curl * (1f - sq));
+                    p.LegBR = new LegPose(p.LegBR.X - sq * 5.6f, p.LegBR.Y * (1f - sq), p.LegBR.Z - sq * 1.5f, p.LegBR.Curl * (1f - sq));
+                }
+                else if (squeezeAmount < -0.005f)
+                {
+                    // Native 3D jelly "duang!" overshoot rebound when window pulls away
+                    p.LiquidMelt = 0f;
+                    float bounce = Clamp(-squeezeAmount, 0f, 0.22f);
+                    p.Squash = Clamp(p.Squash + bounce * 0.72f, 0.72f, 1.24f);
+                    p.HeadY += bounce * 8.0f;
+                    p.ChestY += bounce * 5.0f;
+                }
+            }
+
             if (showMeowBubble && p.FxMeow < 0.1f) p.FxMeow = 1f;
             return p;
         }
 
         private static LegPose StepFoot(float baseX, float baseZ, float phase, float strideZ, float liftY)
         {
-            float s = (float)Math.Sin(phase);
-            float c = (float)Math.Cos(phase);
-            float y = Math.Max(0f, c) * liftY;
-            float z = baseZ + s * strideZ;
-            return new LegPose(baseX, y, z, y > 1f ? 0.25f : 0f);
+            // Feline stance/swing gait: 58% steady floor push (eliminates sliding) + 42% curved paw lift & soft tuck
+            float u = (phase / ((float)Math.PI * 2f)) % 1f;
+            if (u < 0f) u += 1f;
+            float z, y, curl;
+            if (u < 0.58f)
+            {
+                float st = u / 0.58f;
+                z = baseZ + (1f - 2f * st) * strideZ;
+                y = 0f;
+                curl = 0f;
+            }
+            else
+            {
+                float sw = (u - 0.58f) / 0.42f;
+                float smoothSw = sw * sw * (3f - 2f * sw);
+                z = baseZ + (-1f + 2f * smoothSw) * strideZ;
+                float arc = (float)Math.Sin(sw * Math.PI);
+                y = (float)Math.Pow(Math.Max(0f, arc), 0.85) * liftY;
+                curl = arc * 0.42f;
+            }
+            return new LegPose(baseX, y, z, curl);
+        }
+
+        private static float EarTwitch(float t, float period, float offset)
+        {
+            float cyc = (t + offset) % period;
+            if (cyc < 0f) cyc += period;
+            if (cyc < 0.16f)
+            {
+                float u = cyc / 0.16f;
+                return (float)Math.Sin(u * Math.PI) * 0.34f;
+            }
+            return 0f;
         }
 
         private static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }

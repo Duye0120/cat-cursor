@@ -153,11 +153,14 @@ final class PartnerCatController {
         if sideSign < 0 && (mainX - cuddleGap - catHalfW < work.minX + 8) { sideSign = 1 }
         else if sideSign > 0 && (mainX + cuddleGap + catHalfW > work.maxX - 8) { sideSign = -1 }
 
-        // Independent direct on-cat petting for Partner Cat
+        // Independent direct on-cat petting for Partner Cat (strictly within head/body + 14pt margin)
         let toMouseX = mouseX - x
-        let toMouseY = mouseY - y
-        let distToMouse = hypot(toMouseX, toMouseY)
-        let cursorOnPartner = distToMouse <= 54 * scale
+        let toMouseY = mouseY - (y + 4 * scale)
+        let petRx = 24 * scale + 14
+        let petRy = 26 * scale + 14
+        let pnx = toMouseX / petRx
+        let pny = toMouseY / petRy
+        let cursorOnPartner = (pnx * pnx + pny * pny) <= 1.0
 
         if cursorOnPartner && state != .spinAndFall && state != .meow {
             if mouseMoveDelta > 1.1 && mouseMoveDelta < 75 * scale {
