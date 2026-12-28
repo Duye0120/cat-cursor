@@ -40,6 +40,95 @@ if [ -n "${OSTYPE:-}" ]; then
   esac
 fi
 
+scutil_proxy_value() {
+  local output="$1"
+  local key="$2"
+  printf '%s\n' "$output" \
+    | grep -E "^[[:space:]]*${key}[[:space:]]*:" \
+    | head -n 1 \
+    | sed -E "s/^[[:space:]]*${key}[[:space:]]*:[[:space:]]*//; s/[[:space:]]*$//" \
+    || true
+}
+
+format_proxy_host() {
+  local host="$1"
+  case "$host" in
+    \[*\]) printf '%s' "$host" ;;
+    *:*) printf '[%s]' "$host" ;;
+    *) printf '%s' "$host" ;;
+  esac
+}
+
+setup_macos_system_proxy() {
+  if [ -n "${GITHUB_PROXY:-}" ] \
+    || [ -n "${https_proxy:-}" ] \
+    || [ -n "${HTTPS_PROXY:-}" ] \
+    || [ -n "${http_proxy:-}" ] \
+    || [ -n "${HTTP_PROXY:-}" ] \
+    || [ -n "${all_proxy:-}" ] \
+    || [ -n "${ALL_PROXY:-}" ]; then
+    return 0
+  fi
+
+  if ! command -v scutil >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local proxy_info
+  proxy_info="$(scutil --proxy 2>/dev/null || true)"
+  if [ -z "$proxy_info" ]; then
+    return 0
+  fi
+
+  local https_enable https_host https_port
+  local http_enable http_host http_port
+  local socks_enable socks_host socks_port
+  local detected_proxy=""
+
+  https_enable="$(scutil_proxy_value "$proxy_info" "HTTPSEnable")"
+  if [ "$https_enable" = "1" ]; then
+    https_host="$(scutil_proxy_value "$proxy_info" "HTTPSProxy")"
+    https_port="$(scutil_proxy_value "$proxy_info" "HTTPSPort")"
+    if [ -n "$https_host" ] && [ -n "$https_port" ]; then
+      https_host="$(format_proxy_host "$https_host")"
+      export https_proxy="http://${https_host}:${https_port}"
+      detected_proxy="$https_proxy"
+    fi
+  fi
+
+  http_enable="$(scutil_proxy_value "$proxy_info" "HTTPEnable")"
+  if [ "$http_enable" = "1" ]; then
+    http_host="$(scutil_proxy_value "$proxy_info" "HTTPProxy")"
+    http_port="$(scutil_proxy_value "$proxy_info" "HTTPPort")"
+    if [ -n "$http_host" ] && [ -n "$http_port" ]; then
+      http_host="$(format_proxy_host "$http_host")"
+      export http_proxy="http://${http_host}:${http_port}"
+      if [ -z "$detected_proxy" ]; then
+        detected_proxy="$http_proxy"
+      fi
+    fi
+  fi
+
+  if [ -z "$detected_proxy" ]; then
+    socks_enable="$(scutil_proxy_value "$proxy_info" "SOCKSEnable")"
+    if [ "$socks_enable" = "1" ]; then
+      socks_host="$(scutil_proxy_value "$proxy_info" "SOCKSProxy")"
+      socks_port="$(scutil_proxy_value "$proxy_info" "SOCKSPort")"
+      if [ -n "$socks_host" ] && [ -n "$socks_port" ]; then
+        socks_host="$(format_proxy_host "$socks_host")"
+        export all_proxy="socks5h://${socks_host}:${socks_port}"
+        detected_proxy="$all_proxy"
+      fi
+    fi
+  fi
+
+  if [ -n "$detected_proxy" ]; then
+    echo "检测到 macOS 系统代理，已自动启用：${detected_proxy}"
+  fi
+}
+
+setup_macos_system_proxy
+
 extract_sha256_from_json() {
   local json="$1"
   local tag="$2"

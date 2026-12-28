@@ -219,6 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTeaseDy: CGFloat = 0
     private var availableRelease: ReleaseInfo?
     private var updateCheckRunning: Bool = false
+    private var updateInstalling: Bool = false
+    private var updateStatusLabel: String? = nil
+    private var periodicUpdateTimer: Timer? = nil
     private var settingsWC: SettingsWindowController?
 
     // Physics & Animation
@@ -379,6 +382,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
+
+        // Periodic silent update check every 6 hours
+        let updateTimer = Timer(timeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            self?.checkForUpdates(silent: true)
+        }
+        updateTimer.tolerance = 300
+        RunLoop.main.add(updateTimer, forMode: .common)
+        periodicUpdateTimer = updateTimer
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -390,6 +401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
         tickTimer?.invalidate()
+        periodicUpdateTimer?.invalidate()
+        periodicUpdateTimer = nil
         if let g = globalMonitor { NSEvent.removeMonitor(g) }
         if let l = localMonitor { NSEvent.removeMonitor(l) }
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
@@ -4885,13 +4898,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
 
         // Update check
-        let updateTitle: String
-        if let rel = availableRelease {
-            updateTitle = T("发现新版本 \(rel.tagName) — 前往下载", "Update Available (\(rel.tagName))...")
+        if updateInstalling {
+            let statusItemTitle = updateStatusLabel ?? T("正在下载更新...", "Downloading update...")
+            let progressItem = NSMenuItem(title: statusItemTitle, action: nil, keyEquivalent: "")
+            progressItem.isEnabled = false
+            menu.addItem(progressItem)
         } else {
-            updateTitle = T("检查更新 (v\(AppVersion.current))...", "Check for Updates (v\(AppVersion.current))...")
+            let updateTitle: String
+            if let rel = availableRelease {
+                updateTitle = T("发现新版本 \(rel.tagName) — 前往下载", "Update Available (\(rel.tagName))...")
+            } else {
+                updateTitle = T("检查更新 (v\(AppVersion.current))...", "Check for Updates (v\(AppVersion.current))...")
+            }
+            menu.addItem(makeItem(updateTitle) { [weak self] in self?.checkForUpdates(silent: false) })
         }
-        menu.addItem(makeItem(updateTitle) { [weak self] in self?.checkForUpdates(silent: false) })
 
         let hint = NSMenuItem(title: T("提示：快捷键 ⌥⇧C 或再次点开 App 可随时呼出此菜单", "Tip: Press ⌥⇧C or re-click App to open menu anytime"), action: nil, keyEquivalent: "")
         hint.isEnabled = false
@@ -5258,7 +5278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkForUpdates(silent: Bool) {
-        if updateCheckRunning { return }
+        if updateCheckRunning || updateInstalling { return }
         updateCheckRunning = true
         Updater.checkLatest { [weak self] res in
             DispatchQueue.main.async {
@@ -5266,6 +5286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updateCheckRunning = false
                 if !res.success {
                     if silent { return }
+                    NSApplication.shared.activate(ignoringOtherApps: true)
                     let alert = NSAlert()
                     alert.messageText = "CatCursor"
                     alert.informativeText = res.isNotFound
@@ -5278,6 +5299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.availableRelease = nil
                     self.rebuildMenu()
                     if !silent {
+                        NSApplication.shared.activate(ignoringOtherApps: true)
                         let alert = NSAlert()
                         alert.messageText = "CatCursor"
                         alert.informativeText = self.T("当前已是最新版本（v\(AppVersion.current)）。", "You are already on the latest version (v\(AppVersion.current)).")
@@ -5289,22 +5311,145 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.rebuildMenu()
                 if silent { return }
                 guard let latest = res.latest else { return }
+
+                let bundleURL = Updater.currentAppBundleURL()
+                let feasibility = bundleURL.map { Updater.canSelfUpdateInPlace(targetApp: $0) }
+                let hasZip = (latest.zipDownloadURL != nil)
+                let canInPlace = (bundleURL != nil) && (feasibility?.ok == true) && hasZip
+
+                NSApplication.shared.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
                 alert.messageText = self.T("发现新版本 \(latest.tagName)", "New Version Available: \(latest.tagName)")
                 let notes = latest.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                 let shortNotes = notes.count > 360 ? String(notes.prefix(360)) + "..." : notes
-                alert.informativeText = self.T(
-                    "当前版本：v\(AppVersion.current)\n\n\(shortNotes)\n\n是否前往下载最新版 macOS 安装包？",
-                    "Current: v\(AppVersion.current)\n\n\(shortNotes)\n\nOpen the macOS download link now?"
-                )
-                alert.addButton(withTitle: self.T("前往下载", "Download"))
-                alert.addButton(withTitle: self.T("稍后再说", "Later"))
-                if alert.runModal() == .alertFirstButtonReturn {
-                    let target = latest.dmgDownloadURL ?? latest.htmlURL
-                    if let url = URL(string: target) {
-                        NSWorkspace.shared.open(url)
+
+                if canInPlace {
+                    alert.informativeText = self.T(
+                        "当前版本：v\(AppVersion.current)\n\n\(shortNotes)\n\n是否立即下载并原地自动更新（校验签名后自动重启）？",
+                        "Current: v\(AppVersion.current)\n\n\(shortNotes)\n\nDownload and install in place now (verifies signature & restarts automatically)?"
+                    )
+                    alert.addButton(withTitle: self.T("立即自动更新", "Update Automatically"))
+                    alert.addButton(withTitle: self.T("前往下载页", "Open Release Page"))
+                    alert.addButton(withTitle: self.T("稍后再说", "Later"))
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        self.performInPlaceUpdate(latest)
+                    } else if resp == .alertSecondButtonReturn {
+                        if let url = URL(string: latest.htmlURL) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                } else {
+                    let reasonHint: String
+                    if let f = feasibility, !f.ok {
+                        reasonHint = self.T("\n\n\(f.reasonCN)", "\n\n\(f.reasonEN)")
+                    } else if !hasZip {
+                        reasonHint = self.T(
+                            "\n\n提示：该版本未提供 macOS 自动更新压缩包（.zip），请前往下载页手动更新。",
+                            "\n\nNote: No macOS auto-update archive (.zip) was found for this release. Please download manually from the release page."
+                        )
+                    } else {
+                        reasonHint = self.T(
+                            "\n\n提示：当前运行环境不支持原地自动更新，请前往下载页手动更新。",
+                            "\n\nNote: In-place automatic update is unavailable in the current environment. Please download manually from the release page."
+                        )
+                    }
+                    alert.informativeText = self.T(
+                        "当前版本：v\(AppVersion.current)\n\n\(shortNotes)\(reasonHint)",
+                        "Current: v\(AppVersion.current)\n\n\(shortNotes)\(reasonHint)"
+                    )
+                    alert.addButton(withTitle: self.T("前往下载页", "Open Release Page"))
+                    alert.addButton(withTitle: self.T("稍后再说", "Later"))
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        if let url = URL(string: latest.htmlURL) {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private func performInPlaceUpdate(_ release: ReleaseInfo) {
+        guard !updateInstalling else { return }
+        guard let targetAppURL = Updater.currentAppBundleURL() else {
+            showUpdateInstallFailure(
+                release: release,
+                message: T(
+                    "未能定位当前 CatCursor.app 应用包路径。",
+                    "Could not determine the current CatCursor.app bundle path."
+                )
+            )
+            return
+        }
+        let feasibility = Updater.canSelfUpdateInPlace(targetApp: targetAppURL)
+        guard feasibility.ok else {
+            showUpdateInstallFailure(
+                release: release,
+                message: T(feasibility.reasonCN, feasibility.reasonEN)
+            )
+            return
+        }
+
+        updateInstalling = true
+        updateStatusLabel = T("正在下载更新...", "Downloading update...")
+        rebuildMenu()
+
+        Updater.downloadAndStageApp(
+            release: release,
+            statusUpdate: { [weak self] status in
+                DispatchQueue.main.async {
+                    guard let self = self, self.updateInstalling else { return }
+                    self.updateStatusLabel = status
+                    self.rebuildMenu()
+                }
+            },
+            completion: { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    switch result {
+                    case .success(let staged):
+                        self.updateStatusLabel = self.T("正在重启更新...", "Restarting to apply update...")
+                        self.rebuildMenu()
+                        do {
+                            try Updater.launchSwapAndRestart(
+                                stagedAppURL: staged.stagedApp,
+                                targetAppURL: targetAppURL,
+                                tempRootURL: staged.tempRoot
+                            )
+                            NSApp.terminate(nil)
+                        } catch {
+                            try? FileManager.default.removeItem(at: staged.tempRoot)
+                            self.updateInstalling = false
+                            self.updateStatusLabel = nil
+                            self.rebuildMenu()
+                            self.showUpdateInstallFailure(release: release, message: error.localizedDescription)
+                        }
+                    case .failure(let error):
+                        self.updateInstalling = false
+                        self.updateStatusLabel = nil
+                        self.rebuildMenu()
+                        self.showUpdateInstallFailure(release: release, message: error.localizedDescription)
+                    }
+                }
+            }
+        )
+    }
+
+    private func showUpdateInstallFailure(release: ReleaseInfo, message: String) {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = T("自动更新失败", "Automatic Update Failed")
+        alert.informativeText = T(
+            "无法完成自动更新：\n\(message)\n\n是否改用浏览器打开发布页手动下载？",
+            "Could not complete automatic update:\n\(message)\n\nOpen the release page in your browser to download manually?"
+        )
+        alert.addButton(withTitle: T("改用浏览器打开 Release", "Open Release in Browser"))
+        alert.addButton(withTitle: T("稍后再说", "Later"))
+        if alert.runModal() == .alertFirstButtonReturn {
+            if let url = URL(string: release.htmlURL) {
+                NSWorkspace.shared.open(url)
             }
         }
     }
