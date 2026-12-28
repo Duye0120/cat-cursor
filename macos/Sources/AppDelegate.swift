@@ -79,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pressOwnedByCat: Bool = false
     private var partnerReactionGen: Int = 0
     private var lastAccessibilityTrusted: Bool = false
+    private var lastInputMonitoringTrusted: Bool = false
+    private var permPollTick: Int = 0
+    private var resettingPermissions: Bool = false
     private var lockedWorkArea: CGRect? = nil
     private var hiddenForFullscreen: Bool = false
     private var lastFullscreenCheck: TimeInterval = 0
@@ -317,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rollAllBehaviorBudgets()
         discoveredSkins = CustomSkinPack.discover(in: skinsDirURL())
         lastAccessibilityTrusted = AXIsProcessTrusted()
+        lastInputMonitoringTrusted = CGPreflightListenEventAccess()
 
         let mouse = NSEvent.mouseLocation
         anchorOffsetX = 36 * scale
@@ -393,15 +397,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func onAppDidBecomeActive(_ notification: Notification) {
-        let trusted = AXIsProcessTrusted()
-        let gainedPermission = trusted && !lastAccessibilityTrusted
-        lastAccessibilityTrusted = trusted
-        if gainedPermission || globalMonitor == nil || localMonitor == nil {
+        refreshPermissions()
+    }
+
+    private func refreshPermissions(forceRebuild: Bool = false) {
+        let acc = AXIsProcessTrusted()
+        let inp = CGPreflightListenEventAccess()
+        let gained = (acc && !lastAccessibilityTrusted) || (inp && !lastInputMonitoringTrusted)
+        let changed = (acc != lastAccessibilityTrusted) || (inp != lastInputMonitoringTrusted)
+
+        if gained || forceRebuild || globalMonitor == nil || localMonitor == nil {
             if let g = globalMonitor { NSEvent.removeMonitor(g); globalMonitor = nil }
             if let l = localMonitor { NSEvent.removeMonitor(l); localMonitor = nil }
             setupInputMonitors()
         }
-        rebuildMenu()
+
+        if changed || forceRebuild {
+            lastAccessibilityTrusted = acc
+            lastInputMonitoringTrusted = inp
+            settingsWC?.model.hasAccessibility = acc
+            settingsWC?.model.hasInputMonitoring = inp
+            rebuildMenu()
+        }
     }
 
     private func clearPendingInteractionState() {
@@ -1859,6 +1876,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if tickCount % 18 == 0 {
             volumeWatcher.poll()
+        }
+        // Silently poll permission status (~1.5s) while ungranted so LSUIElement refreshes immediately in background
+        if !lastAccessibilityTrusted || !lastInputMonitoringTrusted {
+            permPollTick += 1
+            if permPollTick >= 90 {
+                permPollTick = 0
+                refreshPermissions()
+            }
+        } else {
+            permPollTick = 0
         }
 
         // 1. Mouse tracking
@@ -4566,6 +4593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.isInSelfPlay = selfPlayMode
         m.isInCornerShoo = (shooPhase != 0)
         m.hasAccessibility = AXIsProcessTrusted()
+        m.hasInputMonitoring = CGPreflightListenEventAccess()
         m.updateTag = availableRelease?.tagName
         wc.window?.title = T("CatCursor 桌面小猫设置", "CatCursor Preferences")
     }
@@ -4684,6 +4712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openSkinsFolder: { [weak self] in self?.openSkinsFolder() },
                 showAiGuide: { [weak self] in self?.showAiSkinGuide() },
                 openAccessibility: { [weak self] in self?.openAccessibilitySettings() },
+                openInputMonitoringSettings: { [weak self] in self?.openInputMonitoringSettings() },
+                resetPermissions: { [weak self] in self?.resetAndRequestPermissions() },
                 triggerDemoAction: { [weak self] idx in
                     guard let self = self else { return }
                     if self.paused {
@@ -4826,8 +4856,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.rebuildMenu()
         })
 
-        if !AXIsProcessTrusted() {
-            menu.addItem(makeItem(T("开启全局点击/打字监听权限...", "Enable Click & Typing Permission...")) { [weak self] in self?.openAccessibilitySettings() })
+        let hasAcc = AXIsProcessTrusted()
+        let hasInp = CGPreflightListenEventAccess()
+        if !hasAcc || !hasInp {
+            if !hasAcc {
+                menu.addItem(makeItem(T("开启辅助功能权限（点击 / 光标避让）...", "Enable Accessibility Permission...")) { [weak self] in self?.openAccessibilitySettings() })
+            }
+            if !hasInp {
+                menu.addItem(makeItem(T("开启输入监控权限（打字拍爪）...", "Enable Input Monitoring Permission...")) { [weak self] in self?.openInputMonitoringSettings() })
+            }
+            menu.addItem(makeItem(T("重置失效权限（开了仍无效时点此）...", "Reset Stale Permissions...")) { [weak self] in self?.resetAndRequestPermissions() })
         }
 
         menu.addItem(makeItem(T("静音模式", "Mute Sound"), checked: !soundEnabled) { [weak self] in
@@ -5175,6 +5213,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = AXIsProcessTrustedWithOptions(opts)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func openInputMonitoringSettings() {
+        _ = CGRequestListenEventAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func resetAndRequestPermissions() {
+        guard !resettingPermissions else { return }
+        resettingPermissions = true
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.duye0120.catcursor"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for service in ["Accessibility", "ListenEvent"] {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                proc.arguments = ["reset", service, bundleID]
+                try? proc.run()
+                proc.waitUntilExit()
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.resettingPermissions = false
+                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(opts)
+                _ = CGRequestListenEventAccess()
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+                self.refreshPermissions(forceRebuild: true)
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = self.T("已重置权限记录", "Permissions Reset")
+                alert.informativeText = self.T(
+                    "已清理旧版失效授权记录，请在系统设置中重新勾选「辅助功能」和「输入监控」里的 CatCursor，勾完 2 秒内自动生效。",
+                    "Cleared stale permission entries. Please re-enable CatCursor under Accessibility and Input Monitoring in System Settings; it will take effect automatically within 2 seconds."
+                )
+                alert.runModal()
+            }
         }
     }
 

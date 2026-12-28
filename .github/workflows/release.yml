@@ -81,6 +81,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Import fixed self-signed certificate (optional)
+        env:
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+        run: |
+          if [ -z "${MACOS_SIGN_P12_BASE64:-}" ]; then
+            echo "MACOS_SIGN_P12_BASE64 not configured; build_macos.sh will fall back to ad-hoc signing."
+            exit 0
+          fi
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          printf '%s' "$MACOS_SIGN_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security default-keychain -s "$KEYCHAIN"
+          security import "$CERT_PATH" -k "$KEYCHAIN" -P "${MACOS_SIGN_P12_PASSWORD:-}" -T /usr/bin/codesign -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+          echo "MACOS_SIGN_IDENTITY=CatCursor Self-Signed" >> "$GITHUB_ENV"
+          echo "MACOS_SIGN_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "Imported fixed self-signed certificate into temporary keychain."
+
       - name: Build Universal macOS App (.dmg + .zip)
         run: bash macos/build_macos.sh "${{ needs.resolve.outputs.version }}"
 
@@ -92,6 +116,14 @@ jobs:
             dist/CatCursor-*-macos-universal.dmg
             dist/CatCursor-*-macos-universal.zip
             dist/CatCursor-*-macos-universal.zip.sha256
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/build.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+          fi
+          rm -f "$RUNNER_TEMP/cert.p12"
 
   publish-release:
     needs: [resolve, build-windows, build-macos]

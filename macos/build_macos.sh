@@ -124,8 +124,26 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc sign universal bundle
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Sign universal bundle (use fixed self-signed identity when provided, else ad-hoc fallback)
+MACOS_SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
+MACOS_SIGN_KEYCHAIN="${MACOS_SIGN_KEYCHAIN:-}"
+
+if [ -n "$MACOS_SIGN_IDENTITY" ]; then
+  echo "Signing CatCursor.app with fixed identity: $MACOS_SIGN_IDENTITY"
+  KEYCHAIN_ARGS=()
+  if [ -n "$MACOS_SIGN_KEYCHAIN" ]; then
+    KEYCHAIN_ARGS=(--keychain "$MACOS_SIGN_KEYCHAIN")
+  fi
+  codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" \
+    ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
+    --requirements "=designated => identifier \"com.duye0120.catcursor\" and certificate leaf[subject.CN] = \"${MACOS_SIGN_IDENTITY}\"" \
+    "$APP_BUNDLE"
+  codesign --verify --deep --strict "$APP_BUNDLE"
+  codesign -dr - "$APP_BUNDLE"
+else
+  echo "MACOS_SIGN_IDENTITY not set; falling back to ad-hoc signing."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 # Create .zip archive (ditto preserves macOS bundle metadata & signatures)
 ZIP_OUT="$DIST_DIR/CatCursor-v${VERSION}-macos-universal.zip"

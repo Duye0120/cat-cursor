@@ -32,6 +32,7 @@ final class SettingsStateModel: ObservableObject {
     @Published var isInSelfPlay: Bool = false
     @Published var isInCornerShoo: Bool = false
     @Published var hasAccessibility: Bool = false
+    @Published var hasInputMonitoring: Bool = false
     @Published var updateTag: String? = nil
     @Published var selectedTab: Int = 0
 }
@@ -61,6 +62,8 @@ struct SettingsActions {
     var openSkinsFolder: () -> Void
     var showAiGuide: () -> Void
     var openAccessibility: () -> Void
+    var openInputMonitoringSettings: () -> Void
+    var resetPermissions: () -> Void
     var triggerDemoAction: (Int) -> Void
     var checkUpdates: () -> Void
 }
@@ -553,24 +556,64 @@ struct CatSettingsRootView: View {
                 VStack(spacing: 0) {
                     toggleRow(T("打字联动拍爪 (Bongo Paws)", "Keyboard Bongo Paws"), T("仅感知按键活动、零字符记录", "Activity only, zero keylogging"), Binding(get: { model.keyboardEnabled }, set: { actions.setKeyboardEnabled($0) }))
 
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.hasAccessibility ? T("辅助功能权限已开启 ✓", "Accessibility Granted ✓") : T("需要开启 macOS 辅助功能权限", "Accessibility Permission Required"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(model.hasAccessibility ? Color(red: 0.086, green: 0.639, blue: 0.290) : uiAccentAmber)
-                            Text(T("仅感知按键活动与全局点击，零字符记录；开启权限后返回窗口自动刷新状态。", "Detects activity & clicks only, zero keylogging; status auto-refreshes when you return."))
+                    VStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.hasAccessibility ? T("辅助功能：已开启 ✓", "Accessibility: Granted ✓") : T("辅助功能：未开启", "Accessibility: Required"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(model.hasAccessibility ? Color(red: 0.086, green: 0.639, blue: 0.290) : uiAccentAmber)
+                                Text(T("用于全局点击互动与文字光标避让", "Used for global click interactions & caret avoidance"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(uiInkMuted)
+                            }
+                            Spacer()
+                            actionButton(model.hasAccessibility ? T("已开启 ✓", "Granted ✓") : T("去开启", "Open..."), primary: !model.hasAccessibility) {
+                                actions.openAccessibility()
+                            }
+                            .frame(width: 96)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(model.hasAccessibility ? uiSurfaceSubtle : uiAccentAmberSoft))
+
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.hasInputMonitoring ? T("输入监控：已开启 ✓", "Input Monitoring: Granted ✓") : T("输入监控：未开启", "Input Monitoring: Required"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(model.hasInputMonitoring ? Color(red: 0.086, green: 0.639, blue: 0.290) : uiAccentAmber)
+                                Text(T("用于全局键盘打字拍爪（仅感知活动、零字符记录）", "Used for Bongo Paws typing (activity only, zero keylogging)"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(uiInkMuted)
+                            }
+                            Spacer()
+                            actionButton(model.hasInputMonitoring ? T("已开启 ✓", "Granted ✓") : T("去开启", "Open..."), primary: !model.hasInputMonitoring) {
+                                actions.openInputMonitoringSettings()
+                            }
+                            .frame(width: 96)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(model.hasInputMonitoring ? uiSurfaceSubtle : uiAccentAmberSoft))
+
+                        HStack(spacing: 6) {
+                            Text(T("明明开了开关却检测不到？", "Enabled switches still not detected?"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(uiInkMuted)
+                            Spacer()
+                            Button(action: { actions.resetPermissions() }) {
+                                Text(T("一键重置权限", "Reset Permissions"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(uiInkSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3.5)
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(uiSurfaceSubtle))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(uiBorderHairline, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
                         }
-                        Spacer()
-                        actionButton(model.hasAccessibility ? T("已开启 ✓", "Granted ✓") : T("前往开启...", "Open Settings..."), primary: !model.hasAccessibility) {
-                            actions.openAccessibility()
-                        }
-                        .frame(width: 118)
+                        .padding(.horizontal, 2)
+                        .padding(.top, 1)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(model.hasAccessibility ? uiSurfaceSubtle : uiAccentAmberSoft))
                     .padding(.top, 8)
 
                     Divider().background(uiRowDivider).padding(.vertical, 8)

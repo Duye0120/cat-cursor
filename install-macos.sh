@@ -2,13 +2,33 @@
 set -euo pipefail
 
 REPO="Duye0120/cat-cursor"
-REQUESTED_VERSION="${1:-}"
+REQUESTED_VERSION=""
+RESET_PERMISSIONS=0
 GITHUB_PROXY="${GITHUB_PROXY:-}"
 API_JSON=""
 SWAP_IN_PROGRESS=0
 TARGET_APP=""
 NEW_APP=""
 BAK_APP=""
+
+for arg in "$@"; do
+  case "$arg" in
+    --reset-permissions)
+      RESET_PERMISSIONS=1
+      ;;
+    -*)
+      echo "错误：未知参数：${arg}（支持可选版本号如 v0.0.12，以及 --reset-permissions）" >&2
+      exit 1
+      ;;
+    *)
+      if [ -n "$REQUESTED_VERSION" ]; then
+        echo "错误：检测到多个版本号参数：${REQUESTED_VERSION} 与 ${arg}" >&2
+        exit 1
+      fi
+      REQUESTED_VERSION="$arg"
+      ;;
+  esac
+done
 
 if [ -n "${OSTYPE:-}" ]; then
   case "$OSTYPE" in
@@ -191,6 +211,14 @@ if [ "$HAD_OLD" -eq 1 ]; then
   rm -rf "$BAK_APP"
 fi
 
+# 仅在显式传入 --reset-permissions 时清理旧 TCC 权限，避免影响固定自签版本的跨版本权限保留
+if [ "$RESET_PERMISSIONS" -eq 1 ]; then
+  echo "正在重置 CatCursor 的辅助功能与输入监控权限..."
+  tccutil reset Accessibility com.duye0120.catcursor 2>/dev/null || true
+  tccutil reset ListenEvent com.duye0120.catcursor 2>/dev/null || true
+  echo "权限已重置，请在弹窗提示或「系统设置 → 隐私与安全性」中重新授权。"
+fi
+
 # 启动小猫
 open "$TARGET_APP"
 
@@ -200,4 +228,4 @@ echo "安装路径：${TARGET_APP}"
 echo ""
 echo "温馨提示："
 echo "1. 小猫已自动启动，可在屏幕顶部菜单栏找到 CatCursor 图标。"
-echo "2. 若本次为覆盖升级且「打字联动拍爪」失效，请在「系统设置 → 隐私与安全性 → 辅助功能 / 输入监控」中取消/移除旧条目，再重新勾选一次 CatCursor。"
+echo "2. 固定签名版本后续覆盖升级会保留已有权限；若首次使用或从旧临时签名升级后权限不生效，可在设置页点击「一键重置权限」，或重跑安装命令时加上 --reset-permissions。"
