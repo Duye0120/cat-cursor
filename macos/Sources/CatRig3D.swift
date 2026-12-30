@@ -82,15 +82,18 @@ struct Pose3D {
     var eyeOpen: Float = 1, eyeLookX: Float = 0, eyeLookY: Float = 0
     var eyeHappy: Float = 0, eyeDizzy: Float = 0, eyePhase: Float = 0
     var mouthOpen: Float = 0
+    var tongueOut: Float = 0
+    var mouthFish: Float = 0
     var headSquash: Float = 0
     var liquidMelt: Float = 0
+    var nightWarmth: Float = 0
 
     var spinnerAlpha: Float = 0, spinnerPhase: Float = 0
     var shadowAlpha: Float = 1, shadowScale: Float = 1
 
     var fxZzz: Float = 0, fxHearts: Float = 0, fxStars: Float = 0
     var fxImpactL: Float = 0, fxImpactR: Float = 0
-    var fxPurr: Float = 0, fxMeow: Float = 0, fxLoud: Float = 1, fxSweat: Float = 0, fxButterfly: Float = 0, fxAngry: Float = 0, fxPhase: Float = 0
+    var fxPurr: Float = 0, fxMeow: Float = 0, fxLoud: Float = 1, fxSweat: Float = 0, fxButterfly: Float = 0, fxAngry: Float = 0, fxTurbo: Float = 0, fxPhase: Float = 0
 
     static func rest() -> Pose3D { Pose3D() }
 
@@ -122,15 +125,18 @@ struct Pose3D {
         r.eyeOpen = l(a.eyeOpen, b.eyeOpen, t); r.eyeLookX = l(a.eyeLookX, b.eyeLookX, t); r.eyeLookY = l(a.eyeLookY, b.eyeLookY, t)
         r.eyeHappy = l(a.eyeHappy, b.eyeHappy, t); r.eyeDizzy = l(a.eyeDizzy, b.eyeDizzy, t); r.eyePhase = b.eyePhase
         r.mouthOpen = l(a.mouthOpen, b.mouthOpen, t)
+        r.tongueOut = l(a.tongueOut, b.tongueOut, t)
+        r.mouthFish = l(a.mouthFish, b.mouthFish, t)
         r.headSquash = l(a.headSquash, b.headSquash, t)
         r.liquidMelt = l(a.liquidMelt, b.liquidMelt, t)
+        r.nightWarmth = l(a.nightWarmth, b.nightWarmth, t)
 
         r.spinnerAlpha = l(a.spinnerAlpha, b.spinnerAlpha, t); r.spinnerPhase = b.spinnerPhase
         r.shadowAlpha = l(a.shadowAlpha, b.shadowAlpha, t); r.shadowScale = l(a.shadowScale, b.shadowScale, t)
 
         r.fxZzz = l(a.fxZzz, b.fxZzz, t); r.fxHearts = l(a.fxHearts, b.fxHearts, t); r.fxStars = l(a.fxStars, b.fxStars, t)
         r.fxImpactL = l(a.fxImpactL, b.fxImpactL, t); r.fxImpactR = l(a.fxImpactR, b.fxImpactR, t)
-        r.fxPurr = l(a.fxPurr, b.fxPurr, t); r.fxMeow = l(a.fxMeow, b.fxMeow, t); r.fxLoud = l(a.fxLoud, b.fxLoud, t); r.fxSweat = l(a.fxSweat, b.fxSweat, t); r.fxButterfly = l(a.fxButterfly, b.fxButterfly, t); r.fxAngry = l(a.fxAngry, b.fxAngry, t); r.fxPhase = b.fxPhase
+        r.fxPurr = l(a.fxPurr, b.fxPurr, t); r.fxMeow = l(a.fxMeow, b.fxMeow, t); r.fxLoud = l(a.fxLoud, b.fxLoud, t); r.fxSweat = l(a.fxSweat, b.fxSweat, t); r.fxButterfly = l(a.fxButterfly, b.fxButterfly, t); r.fxAngry = l(a.fxAngry, b.fxAngry, t); r.fxTurbo = l(a.fxTurbo, b.fxTurbo, t); r.fxPhase = b.fxPhase
         return r
     }
 }
@@ -511,17 +517,49 @@ enum CatRig3D {
             p.shadowScale = 0.84
 
         case .typing:
-            let u = clamp(stateTime / 0.22, 0, 1)
+            let isTurbo = (typingCombo >= 20)
+            let beatDur: Float = (typingHand == 2) ? 0.34 : (isTurbo ? 0.16 : 0.22)
+            let u = clamp(stateTime / beatDur, 0, 1)
             let strike = sinf(min(1, u * 1.6) * pi)
             p.pelvisY = 14.5; p.pelvisZ = -10
             p.chestY = 29; p.chestZ = 7.5
             p.headY = 48.5; p.headZ = 14; p.headPitch = 0.22
             p.legBL = LegPose(10, 0, -7, 0.8); p.legBR = LegPose(-10, 0, -7, 0.8)
             if typingHand == 2 {
-                p.rootY = strike * 6.5; p.eyeHappy = 1; p.fxStars = strike * 0.85
-                p.legFL = LegPose(10, 10 + strike * 22, 22 + strike * 8, 0)
-                p.legFR = LegPose(-10, 10 + strike * 22, 22 + strike * 8, 0)
-                p.fxImpactL = strike; p.fxImpactR = strike
+                // Return / Enter Double-Paw Stamp: clear wind-up -> decisive dual slam -> Q-bouncy micro-squash rebound
+                p.eyeHappy = 1
+                if u < 0.28 {
+                    let k = smoothStep(0.0, 0.28, u)
+                    p.rootY = k * 8.5
+                    p.squash = 1.0 + k * 0.08
+                    p.headPitch = 0.10 - k * 0.24
+                    p.legFL = LegPose(10.5, 12 + k * 24, 22 + k * 6, 0)
+                    p.legFR = LegPose(-10.5, 12 + k * 24, 22 + k * 6, 0)
+                    p.earLPitch = 0.26 * k; p.earRPitch = 0.26 * k
+                } else if u < 0.52 {
+                    let k = smoothStep(0.28, 0.52, u)
+                    let slam = sinf(k * pi * 0.5)
+                    p.rootY = 8.5 * (1.0 - slam) - 2.4 * slam
+                    p.squash = 1.08 - slam * 0.22
+                    p.headSquash = max(p.headSquash, slam * 0.28)
+                    p.headPitch = -0.14 + slam * 0.42
+                    p.legFL = LegPose(10.8, 36 * (1.0 - slam) + 2.0, 28 + slam * 2, 0)
+                    p.legFR = LegPose(-10.8, 36 * (1.0 - slam) + 2.0, 28 + slam * 2, 0)
+                    p.fxImpactL = 1.0; p.fxImpactR = 1.0
+                    p.fxStars = 0.82 * slam
+                } else {
+                    let k = clamp((u - 0.52) / 0.48, 0, 1)
+                    let rebound = sinf(k * pi) * (1.0 - k * 0.5)
+                    p.rootY = -2.4 * (1.0 - k) + rebound * 2.2
+                    p.squash = 0.86 + smoothStep(0, 0.55, k) * 0.19 - smoothStep(0.55, 1.0, k) * 0.05
+                    p.headSquash = max(p.headSquash, (1.0 - k) * 0.24)
+                    p.headPitch = 0.28 - k * 0.08
+                    p.legFL = LegPose(10.2, 2 + rebound * 6, 29 - k * 8, 0)
+                    p.legFR = LegPose(-10.2, 2 + rebound * 6, 29 - k * 8, 0)
+                    let imp = max(0, 1.0 - k * 1.45)
+                    p.fxImpactL = imp; p.fxImpactR = imp
+                    p.fxStars = imp * 0.65
+                }
             } else if typingHand == 3 {
                 let scr = sinf(globalTime * 42)
                 p.headRoll = scr * 0.14
@@ -529,13 +567,21 @@ enum CatRig3D {
                 p.legFR = LegPose(-9.5, 14 - scr * 10, 24, 0)
             } else {
                 let leftTap = (typingHand == 0)
+                let liftBoost: Float = isTurbo ? 4.5 : 0.0
                 p.headRoll = (leftTap ? -0.10 : 0.10) * strike
-                p.legFL = leftTap ? LegPose(8.5, 6 + strike * 20, 20 + strike * 9, 0) : LegPose(8.5, 3, 17, 0)
-                p.legFR = !leftTap ? LegPose(-8.5, 6 + strike * 20, 20 + strike * 9, 0) : LegPose(-8.5, 3, 17, 0)
-                if leftTap { p.fxImpactL = strike * 0.85 } else { p.fxImpactR = strike * 0.85 }
+                p.legFL = leftTap ? LegPose(8.5, 6 + strike * (20 + liftBoost), 20 + strike * 9, 0) : LegPose(8.5, 3, 17, 0)
+                p.legFR = !leftTap ? LegPose(-8.5, 6 + strike * (20 + liftBoost), 20 + strike * 9, 0) : LegPose(-8.5, 3, 17, 0)
+                let impScale: Float = isTurbo ? 1.0 : 0.85
+                if leftTap { p.fxImpactL = strike * impScale } else { p.fxImpactR = strike * impScale }
+            }
+            if isTurbo {
+                p.earLPitch = max(p.earLPitch, 0.28)
+                p.earRPitch = max(p.earRPitch, 0.28)
+                p.headPitch += sinf(globalTime * 22.0) * 0.07
+                p.fxTurbo = min(1.0, 0.55 + Float(typingCombo - 20) * 0.04)
             }
             if typingCombo >= 8 { p.fxHearts = min(0.85, Float(typingCombo - 7) * 0.15) }
-            p.tailLift = 0.65; p.tailSide = 0.75; p.tailCurlUp = 0.45; p.tailCurlSide = 1.65; p.tailWave = 0.42; p.tailPhase = globalTime * 8.5
+            p.tailLift = 0.65; p.tailSide = 0.75; p.tailCurlUp = 0.45; p.tailCurlSide = 1.65; p.tailWave = isTurbo ? 0.68 : 0.42; p.tailPhase = globalTime * (isTurbo ? 13.5 : 8.5)
 
         case .tired:
             let pant = sinf(globalTime * 8.5)
@@ -833,6 +879,32 @@ enum CatRig3D {
             p.eyeOpen = 1.0; p.eyeLookX = clamp(trackX * 0.9, -1, 1); p.eyeLookY = -0.65
             p.fxButterfly = 1.0
             p.shadowScale = 0.95 - swat * 0.14
+
+        case .lickTreat:
+            let nod = sinf(stateTime * 15.0)
+            let br = sinf(stateTime * 4.5)
+            p.pelvisY = 15.0; p.pelvisZ = -10.5
+            p.chestY = 29.0 + br * 0.9; p.chestZ = 8.5
+            p.chestRoll = 0.05 * sinf(stateTime * 7.5)
+            p.headY = 47.0 + nod * 2.2; p.headZ = 16.5 + nod * 1.1
+            p.headPitch = 0.16 + nod * 0.14
+            p.headRoll = 0.09 * sinf(stateTime * 7.5)
+            p.earLPitch = 0.26; p.earRPitch = 0.26
+            p.earLSplay = -0.06; p.earRSplay = -0.06
+            p.legFL = LegPose(5.8, 7.5 + max(0, nod) * 2.2, 16.5, 0.35)
+            p.legFR = LegPose(-5.8, 7.5 + max(0, -nod) * 2.2, 16.5, 0.35)
+            p.legBL = LegPose(10.0, 0, -7.5, 0.82)
+            p.legBR = LegPose(-10.0, 0, -7.5, 0.82)
+            p.tailLift = 0.95; p.tailSide = 0.32 * sinf(stateTime * 6.0)
+            p.tailCurlUp = 0.78; p.tailWave = 0.52; p.tailPhase = stateTime * 7.5
+            let happyBeat = sinf(stateTime * 3.0)
+            p.eyeHappy = (happyBeat > -0.15) ? 0.92 : 0.0
+            p.eyeOpen = 1.0
+            p.eyeLookY = -0.20
+            p.mouthOpen = 0.55 + 0.25 * nod
+            p.tongueOut = 0.72 + 0.28 * nod
+            p.fxHearts = 0.85
+            p.shadowScale = 0.98
         }
 
         let hs = clamp(headSquash, 0, 1)
@@ -920,6 +992,7 @@ enum CatRig3D {
         if flatPaperPose {
             // Classic Tom-&-Jerry door-slammed front-facing spread-eagle flat paper pose (zero Z-thickness, full height)
             p.liquidMelt = 0
+            p.nightWarmth = 0
             p.rootX = 0; p.rootY = 0; p.rootZ = 0
             p.rootYaw = 0; p.rootPitch = -0.95; p.rootRoll = 0
             p.pivotY = 22
@@ -940,9 +1013,10 @@ enum CatRig3D {
             p.tailWave = 0; p.tailGround = 0
             p.eyeOpen = 1.0; p.eyeHappy = 0; p.eyeDizzy = 1.0
             p.mouthOpen = 0.48
+            p.mouthFish = 0
             p.fxZzz = 0; p.fxHearts = 0; p.fxStars = 0
             p.fxImpactL = 0; p.fxImpactR = 0
-            p.fxPurr = 0; p.fxMeow = 0; p.fxSweat = 0; p.fxButterfly = 0; p.fxAngry = 0
+            p.fxPurr = 0; p.fxMeow = 0; p.fxSweat = 0; p.fxButterfly = 0; p.fxAngry = 0; p.fxTurbo = 0
             p.shadowAlpha = 0
             return p
         }

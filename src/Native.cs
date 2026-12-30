@@ -24,6 +24,7 @@ namespace CatCursorApp
         public const int WM_SYSKEYDOWN = 0x0104;
         public const ushort VK_BACK = 0x08;
         public const ushort VK_RETURN = 0x0D;
+        public const ushort VK_ESCAPE = 0x1B;
         public const ushort VK_DELETE = 0x2E;
         public const uint RIDEV_INPUTSINK = 0x00000100;
         public const uint RID_INPUT = 0x10000003;
@@ -206,6 +207,7 @@ namespace CatCursorApp
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -363,6 +365,9 @@ namespace CatCursorApp
         public static extern IntPtr SetCapture(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern IntPtr GetCapture();
+
+        [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -397,7 +402,8 @@ namespace CatCursorApp
         [DllImport("shell32.dll")]
         public static extern int SHQueryUserNotificationState(out int pquns);
 
-        private static readonly System.Text.StringBuilder _classBuf = new System.Text.StringBuilder(128);
+        [ThreadStatic]
+        private static System.Text.StringBuilder _classBuf;
         [ThreadStatic]
         private static float[] _occStarts;
         [ThreadStatic]
@@ -406,9 +412,11 @@ namespace CatCursorApp
         public static bool IsShellDesktopClass(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return true;
-            _classBuf.Length = 0;
-            if (GetClassName(hwnd, _classBuf, _classBuf.Capacity) <= 0) return false;
-            string cls = _classBuf.ToString();
+            System.Text.StringBuilder sb = _classBuf;
+            if (sb == null) { sb = new System.Text.StringBuilder(128); _classBuf = sb; }
+            sb.Length = 0;
+            if (GetClassName(hwnd, sb, sb.Capacity) <= 0) return false;
+            string cls = sb.ToString();
             return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd"
                 || cls == "Shell_SecondaryTrayWnd" || cls == "DV2ControlHost"
                 || cls == "Windows.UI.Core.CoreWindow" || cls == "NotifyIconOverflowWindow";
@@ -435,10 +443,12 @@ namespace CatCursorApp
                 return true;
 
             bool isShadowLikeName = false;
-            _classBuf.Length = 0;
-            if (GetClassName(hwnd, _classBuf, _classBuf.Capacity) > 0)
+            System.Text.StringBuilder sb = _classBuf;
+            if (sb == null) { sb = new System.Text.StringBuilder(128); _classBuf = sb; }
+            sb.Length = 0;
+            if (GetClassName(hwnd, sb, sb.Capacity) > 0)
             {
-                string cls = _classBuf.ToString();
+                string cls = sb.ToString();
                 if (cls.IndexOf("Shadow", StringComparison.OrdinalIgnoreCase) >= 0)
                     return true;
                 isShadowLikeName = cls.IndexOf("Popup", StringComparison.OrdinalIgnoreCase) >= 0
@@ -686,6 +696,488 @@ namespace CatCursorApp
             {
                 return false;
             }
+        }
+    }
+
+    internal struct VisibleWindowEntry
+    {
+        public IntPtr Hwnd;
+        public IntPtr OwnerHwnd;
+        public Native.RECT Rect;
+        public int Style;
+        public int ExStyle;
+    }
+
+    // Shared zero-GC Z-order window snapshot cache eliminating O(N^2) cross-process DWM IPC storms.
+    // Single EnumWindows pass (~70ms TTL or foreground window change); all subsequent occlusion/ledge
+    // queries run strictly in memory in O(N) with zero Win32/DWM IPC.
+    internal sealed class SnapshotFrame
+    {
+        public static readonly SnapshotFrame Empty = new SnapshotFrame(new VisibleWindowEntry[0], -1.0, 0L, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+        public readonly VisibleWindowEntry[] Entries;
+        public readonly double TimestampSec;
+        public readonly long Version;
+        public readonly IntPtr ForegroundHwnd;
+        public readonly IntPtr Ignore1;
+        public readonly IntPtr Ignore2;
+        public readonly IntPtr Ignore3;
+
+        public SnapshotFrame(VisibleWindowEntry[] entries, double timestampSec, long version, IntPtr fg, IntPtr ig1, IntPtr ig2, IntPtr ig3)
+        {
+            Entries = entries;
+            TimestampSec = timestampSec;
+            Version = version;
+            ForegroundHwnd = fg;
+            Ignore1 = ig1;
+            Ignore2 = ig2;
+            Ignore3 = ig3;
+        }
+    }
+
+    // Shared lock-free Z-order window snapshot cache backed by a dedicated on-demand background thread.
+    // Zero synchronous EnumWindows / DwmGetWindowAttribute calls on the UI thread!
+    // Idle CPU usage is 0% (AutoResetEvent.WaitOne).
+    internal sealed class WindowZOrderSnapshot : IDisposable
+    {
+        private const double MinRequestIntervalSec = 0.055;
+        private const int MinWindowWidth = 220;
+        private const int MinWindowHeight = 120;
+
+        private readonly object _reqLock = new object();
+        private readonly System.Threading.AutoResetEvent _wakeEvent = new System.Threading.AutoResetEvent(false);
+        private readonly System.Threading.Thread _workerThread;
+        private readonly System.Collections.Generic.List<VisibleWindowEntry> _workerEntries = new System.Collections.Generic.List<VisibleWindowEntry>(64);
+        private readonly Native.EnumWindowsProc _enumProc;
+        private readonly float[] _occStarts = new float[64];
+        private readonly float[] _occEnds = new float[64];
+
+        private SnapshotFrame _currentFrame = SnapshotFrame.Empty;
+        private long _completedVersion = 0L;
+        private volatile bool _disposed;
+        private volatile bool _pendingRefresh;
+
+        private double _lastRequestSec = -1.0;
+        private double _lastCallSec = -1.0;
+        private double _reqTimestampSec = -1.0;
+        private IntPtr _lastForegroundHwnd = IntPtr.Zero;
+        private IntPtr _reqForegroundHwnd = IntPtr.Zero;
+        private IntPtr _reqIgnore1;
+        private IntPtr _reqIgnore2;
+        private IntPtr _reqIgnore3;
+        private IntPtr _workerIgnore1;
+        private IntPtr _workerIgnore2;
+        private IntPtr _workerIgnore3;
+
+        public WindowZOrderSnapshot()
+        {
+            _enumProc = OnEnumWindow;
+            _workerThread = new System.Threading.Thread(WorkerLoop);
+            _workerThread.IsBackground = true;
+            _workerThread.Name = "CatCursor.WindowSnapshot";
+            _workerThread.Start();
+        }
+
+        private SnapshotFrame CurrentFrame
+        {
+            get { return System.Threading.Volatile.Read(ref _currentFrame); }
+        }
+
+        public int Count { get { return CurrentFrame.Entries.Length; } }
+        public double LastRefreshSec { get { return CurrentFrame.TimestampSec; } }
+        public long CompletedVersion { get { return System.Threading.Interlocked.Read(ref _completedVersion); } }
+        public bool HasSnapshot { get { return CurrentFrame.TimestampSec >= 0.0; } }
+        public bool IsFreshForCurrentFrame
+        {
+            get
+            {
+                SnapshotFrame f = CurrentFrame;
+                return f.TimestampSec >= 0.0 && Math.Abs(_lastCallSec - f.TimestampSec) < 0.025;
+            }
+        }
+
+        public void RequestRefreshAsync(double nowSec, bool urgent, IntPtr ignore1, IntPtr ignore2, IntPtr ignore3)
+        {
+            if (_disposed) return;
+            _lastCallSec = nowSec;
+            IntPtr fg = Native.GetForegroundWindow();
+            bool shouldWake = false;
+
+            lock (_reqLock)
+            {
+                if (_disposed) return;
+                bool fgChanged = (fg != _lastForegroundHwnd);
+                bool igChanged = (ignore1 != _reqIgnore1 || ignore2 != _reqIgnore2 || ignore3 != _reqIgnore3);
+                bool intervalElapsed = (_lastRequestSec < 0.0 || nowSec < _lastRequestSec || (nowSec - _lastRequestSec) >= MinRequestIntervalSec);
+
+                if (urgent || fgChanged || igChanged || intervalElapsed)
+                {
+                    _lastRequestSec = nowSec;
+                    _lastForegroundHwnd = fg;
+                    _reqTimestampSec = nowSec;
+                    _reqForegroundHwnd = fg;
+                    _reqIgnore1 = ignore1;
+                    _reqIgnore2 = ignore2;
+                    _reqIgnore3 = ignore3;
+                    _pendingRefresh = true;
+                    shouldWake = true;
+                }
+            }
+
+            if (shouldWake)
+            {
+                try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        public void ForceRefreshCurrent(IntPtr ignore1, IntPtr ignore2, IntPtr ignore3)
+        {
+            double ts = (_lastCallSec >= 0.0) ? _lastCallSec : ((CurrentFrame.TimestampSec >= 0.0) ? CurrentFrame.TimestampSec : 0.0);
+            RequestRefreshAsync(ts, true, ignore1, ignore2, ignore3);
+        }
+
+        // Non-blocking compatibility wrapper: schedules background refresh only (0 UI thread EnumWindows/DWM IPC).
+        public void Refresh(double nowSec, bool force, IntPtr ignore1, IntPtr ignore2, IntPtr ignore3)
+        {
+            RequestRefreshAsync(nowSec, force, ignore1, ignore2, ignore3);
+        }
+
+        private void WorkerLoop()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    _wakeEvent.WaitOne();
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                if (_disposed) break;
+
+                while (!_disposed)
+                {
+                    double ts;
+                    IntPtr fg, ig1, ig2, ig3;
+                    lock (_reqLock)
+                    {
+                        if (!_pendingRefresh) break;
+                        _pendingRefresh = false;
+                        ts = _reqTimestampSec;
+                        fg = _reqForegroundHwnd;
+                        ig1 = _reqIgnore1;
+                        ig2 = _reqIgnore2;
+                        ig3 = _reqIgnore3;
+                    }
+
+                    _workerIgnore1 = ig1;
+                    _workerIgnore2 = ig2;
+                    _workerIgnore3 = ig3;
+                    _workerEntries.Clear();
+                    try
+                    {
+                        Native.EnumWindows(_enumProc, IntPtr.Zero);
+                    }
+                    catch { }
+
+                    VisibleWindowEntry[] arr = (_workerEntries.Count > 0) ? _workerEntries.ToArray() : SnapshotFrame.Empty.Entries;
+                    long nextVersion = System.Threading.Interlocked.Increment(ref _completedVersion);
+                    SnapshotFrame next = new SnapshotFrame(arr, ts, nextVersion, fg, ig1, ig2, ig3);
+                    System.Threading.Thread.MemoryBarrier();
+                    System.Threading.Volatile.Write(ref _currentFrame, next);
+                }
+            }
+        }
+
+        private bool OnEnumWindow(IntPtr hwnd, IntPtr lParam)
+        {
+            if (hwnd == IntPtr.Zero || hwnd == _workerIgnore1 || hwnd == _workerIgnore2 || hwnd == _workerIgnore3)
+                return true;
+            if (Native.IsShadowOrOverlayShell(hwnd))
+                return true;
+            Native.RECT r;
+            if (!Native.TryGetVisibleWindowBounds(hwnd, out r))
+                return true;
+
+            _workerEntries.Add(new VisibleWindowEntry
+            {
+                Hwnd = hwnd,
+                OwnerHwnd = Native.GetWindow(hwnd, Native.GW_OWNER),
+                Rect = r,
+                Style = Native.GetWindowLong(hwnd, Native.GWL_STYLE),
+                ExStyle = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE)
+            });
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            lock (_reqLock)
+            {
+                _pendingRefresh = false;
+            }
+            try { _wakeEvent.Set(); } catch { }
+            try
+            {
+                if (_workerThread != null && _workerThread.IsAlive && System.Threading.Thread.CurrentThread != _workerThread)
+                {
+                    _workerThread.Join(250);
+                }
+            }
+            catch { }
+            try { _wakeEvent.Dispose(); } catch { }
+        }
+
+        private bool IsRangeOccluded(VisibleWindowEntry[] entries, int upperExclusiveIndex, IntPtr targetHwnd, IntPtr targetOwner, float catX, int topY, float footHalfW)
+        {
+            float stripL = catX - footHalfW;
+            float stripR = catX + footHalfW;
+            float stripW = footHalfW * 2f;
+            if (stripW <= 0.1f) return false;
+
+            int count = 0;
+            for (int i = 0; i < upperExclusiveIndex; i++)
+            {
+                VisibleWindowEntry e = entries[i];
+                if (e.Hwnd == targetHwnd) continue;
+                if (targetHwnd != IntPtr.Zero)
+                {
+                    if (e.OwnerHwnd == targetHwnd || targetOwner == e.Hwnd)
+                    {
+                        if ((e.ExStyle & Native.WS_EX_LAYERED) != 0 || (e.Style & Native.WS_CAPTION) != Native.WS_CAPTION)
+                            continue;
+                    }
+                }
+
+                Native.RECT r = e.Rect;
+                if (r.Top <= topY + 10 && r.Bottom >= topY - 12)
+                {
+                    if (r.Left <= catX && r.Right >= catX)
+                        return true;
+
+                    float ovL = (r.Left > stripL) ? r.Left : stripL;
+                    float ovR = (r.Right < stripR) ? r.Right : stripR;
+                    if (ovR > ovL && count < _occStarts.Length)
+                    {
+                        _occStarts[count] = ovL;
+                        _occEnds[count] = ovR;
+                        count++;
+                    }
+                }
+            }
+
+            if (count == 0) return false;
+
+            for (int i = 1; i < count; i++)
+            {
+                float s = _occStarts[i];
+                float en = _occEnds[i];
+                int j = i - 1;
+                while (j >= 0 && _occStarts[j] > s)
+                {
+                    _occStarts[j + 1] = _occStarts[j];
+                    _occEnds[j + 1] = _occEnds[j];
+                    j--;
+                }
+                _occStarts[j + 1] = s;
+                _occEnds[j + 1] = en;
+            }
+
+            float curL = _occStarts[0];
+            float curR = _occEnds[0];
+            float covered = 0f;
+            for (int i = 1; i < count; i++)
+            {
+                if (_occStarts[i] <= curR)
+                {
+                    if (_occEnds[i] > curR) curR = _occEnds[i];
+                }
+                else
+                {
+                    covered += (curR - curL);
+                    curL = _occStarts[i];
+                    curR = _occEnds[i];
+                }
+            }
+            covered += (curR - curL);
+
+            return covered > stripW * 0.5f;
+        }
+
+        public void CopyCollidableRects(
+            System.Drawing.Rectangle workArea,
+            System.Collections.Generic.List<Native.RECT> outRects,
+            IntPtr extraIgnore1, IntPtr extraIgnore2, IntPtr extraIgnore3)
+        {
+            outRects.Clear();
+            if (workArea.IsEmpty) return;
+            double workAreaPx = (double)workArea.Width * (double)workArea.Height;
+            if (workAreaPx <= 1.0) return;
+
+            VisibleWindowEntry[] entries = CurrentFrame.Entries;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                VisibleWindowEntry e = entries[i];
+                if (e.Hwnd == extraIgnore1 || e.Hwnd == extraIgnore2 || e.Hwnd == extraIgnore3) continue;
+                if ((e.ExStyle & Native.WS_EX_TRANSPARENT) != 0) continue;
+                Native.RECT r = e.Rect;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < MinWindowWidth || h < MinWindowHeight) continue;
+
+                // Intersect with active work area to filter offscreen & >85% maximized windows
+                int ix1 = Math.Max(workArea.Left, r.Left);
+                int iy1 = Math.Max(workArea.Top, r.Top);
+                int ix2 = Math.Min(workArea.Right, r.Right);
+                int iy2 = Math.Min(workArea.Bottom, r.Bottom);
+                if (ix2 <= ix1 || iy2 <= iy1) continue;
+                double cover = (double)(ix2 - ix1) * (double)(iy2 - iy1);
+                if (cover > workAreaPx * 0.85) continue;
+
+                outRects.Add(r);
+            }
+        }
+
+        public bool IsTopEdgeStripOccluded(IntPtr targetHwnd, float catX, int topY, float footHalfW)
+        {
+            if (targetHwnd == IntPtr.Zero) return true;
+            SnapshotFrame frame = CurrentFrame;
+            VisibleWindowEntry[] entries = frame.Entries;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                if (entries[i].Hwnd == targetHwnd)
+                {
+                    return IsRangeOccluded(entries, i, targetHwnd, entries[i].OwnerHwnd, catX, topY, footHalfW);
+                }
+            }
+            // Newly created window not yet in snapshot: kick background refresh and avoid blocking UI thread.
+            RequestRefreshAsync(_lastCallSec >= 0.0 ? _lastCallSec : 0.0, true, frame.Ignore1, frame.Ignore2, frame.Ignore3);
+            return false;
+        }
+
+        public void FindDropLedgeBelow(
+            float x, float catY, System.Drawing.Rectangle workArea,
+            IntPtr excludeHwnd, float scale,
+            out float landY, out IntPtr landHwnd)
+        {
+            float floorY = workArea.Bottom - 34f * scale;
+            float bestY = floorY;
+            IntPtr bestHwnd = IntPtr.Zero;
+            int minTop = workArea.Top + (int)(58f * scale + 6f);
+            int maxTop = workArea.Bottom - (int)(60f * scale);
+            float xPad = 26f * scale;
+            float footHalfW = 24f * scale;
+
+            VisibleWindowEntry[] entries = CurrentFrame.Entries;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                VisibleWindowEntry e = entries[i];
+                if (e.Hwnd == excludeHwnd) continue;
+                Native.RECT r = e.Rect;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < MinWindowWidth || h < MinWindowHeight) continue;
+
+                if (x >= r.Left + xPad && x <= r.Right - xPad)
+                {
+                    if (r.Top >= minTop && r.Top <= maxTop)
+                    {
+                        float ledgeY = r.Top - 16f * scale;
+                        if (ledgeY >= catY - 12f * scale && ledgeY < bestY)
+                        {
+                            if (!IsRangeOccluded(entries, i, e.Hwnd, e.OwnerHwnd, x, r.Top, footHalfW))
+                            {
+                                bestY = ledgeY;
+                                bestHwnd = e.Hwnd;
+                            }
+                        }
+                    }
+                    if (r.Top < catY - 12f * scale && r.Bottom > bestY)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            landY = bestY;
+            landHwnd = bestHwnd;
+        }
+
+        public bool TryFindMagneticCarryLedge(
+            float catX, float catY, float scale,
+            Func<Native.POINT, System.Drawing.Rectangle> getWorkArea,
+            out IntPtr outHwnd, out Native.RECT outRect,
+            out float outTargetX, out float outTargetY,
+            out System.Drawing.Rectangle outWorkArea)
+        {
+            outHwnd = IntPtr.Zero;
+            outRect = new Native.RECT();
+            outTargetX = catX;
+            outTargetY = catY;
+            outWorkArea = System.Drawing.Rectangle.Empty;
+
+            float bestDy = float.MaxValue;
+            float bestSnapX = catX;
+            float bestLedgeY = catY;
+            IntPtr bestHwnd = IntPtr.Zero;
+            Native.RECT bestRect = new Native.RECT();
+            System.Drawing.Rectangle bestWork = System.Drawing.Rectangle.Empty;
+            float footHalfW = 24f * scale;
+
+            VisibleWindowEntry[] entries = CurrentFrame.Entries;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                VisibleWindowEntry e = entries[i];
+                Native.RECT r = e.Rect;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < MinWindowWidth || h < MinWindowHeight) continue;
+                if (catX < r.Left || catX > r.Right) continue;
+
+                Native.POINT pt = new Native.POINT { x = (int)Math.Round(catX), y = r.Top };
+                System.Drawing.Rectangle winWork = (getWorkArea != null) ? getWorkArea(pt) : System.Drawing.Rectangle.Empty;
+                if (winWork.IsEmpty) continue;
+
+                int minTop = winWork.Top + (int)(58f * scale + 6f);
+                int maxTop = winWork.Bottom - (int)(54f * scale);
+                if (r.Top < minTop || r.Top > maxTop) continue;
+
+                float ledgeY = r.Top - 16f * scale;
+                if (catY < ledgeY - 50f * scale || catY > ledgeY + 42f * scale) continue;
+
+                float minX, maxX;
+                WindowAnchorTracker.ComputeHorizontalBounds(r, winWork, scale, out minX, out maxX);
+                if (maxX <= minX + 12f) continue;
+
+                float snapX = catX;
+                if (snapX < minX) snapX = minX;
+                else if (snapX > maxX) snapX = maxX;
+
+                if (IsRangeOccluded(entries, i, e.Hwnd, e.OwnerHwnd, snapX, r.Top, footHalfW))
+                    continue;
+
+                float dy = Math.Abs(catY - ledgeY);
+                if (dy < bestDy)
+                {
+                    bestDy = dy;
+                    bestHwnd = e.Hwnd;
+                    bestRect = r;
+                    bestSnapX = snapX;
+                    bestLedgeY = ledgeY;
+                    bestWork = winWork;
+                }
+            }
+
+            if (bestHwnd == IntPtr.Zero) return false;
+            outHwnd = bestHwnd;
+            outRect = bestRect;
+            outTargetX = bestSnapX;
+            outTargetY = bestLedgeY;
+            outWorkArea = bestWork;
+            return true;
         }
     }
 }

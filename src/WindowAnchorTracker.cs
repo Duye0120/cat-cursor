@@ -72,6 +72,7 @@ namespace CatCursorApp
         private int _histCount;
         private int _framesTracked;
         private float _highSpeedHoldTime;
+        private long _pendingOcclusionVersion = -1L;
 
         public bool HasAnchor { get; private set; }
         public IntPtr WindowHandle { get; private set; }
@@ -100,6 +101,7 @@ namespace CatCursorApp
             WorkArea = workArea;
             _framesTracked = 0;
             _highSpeedHoldTime = 0f;
+            _pendingOcclusionVersion = -1L;
             _histHead = 0;
             _histCount = 0;
             Array.Clear(_history, 0, _history.Length);
@@ -117,6 +119,7 @@ namespace CatCursorApp
             WorkArea = Rectangle.Empty;
             _framesTracked = 0;
             _highSpeedHoldTime = 0f;
+            _pendingOcclusionVersion = -1L;
             _histHead = 0;
             _histCount = 0;
             Array.Clear(_history, 0, _history.Length);
@@ -153,8 +156,16 @@ namespace CatCursorApp
             out Native.RECT hitRect,
             out float hitSnapX,
             out float hitLedgeY,
-            out Rectangle hitWorkArea)
+            out Rectangle hitWorkArea,
+            WindowZOrderSnapshot snapshot = null)
         {
+            if (snapshot != null)
+            {
+                return snapshot.TryFindMagneticCarryLedge(
+                    catX, catY, scale, getWorkArea,
+                    out hitHwnd, out hitRect, out hitSnapX, out hitLedgeY, out hitWorkArea);
+            }
+
             hitHwnd = IntPtr.Zero;
             hitRect = new Native.RECT();
             hitSnapX = catX;
@@ -240,7 +251,8 @@ namespace CatCursorApp
             IntPtr selfHwnd,
             IntPtr partnerHwnd,
             IntPtr settingsHwnd,
-            Func<Native.POINT, Rectangle> getWorkArea)
+            Func<Native.POINT, Rectangle> getWorkArea,
+            WindowZOrderSnapshot snapshot = null)
         {
             AnchorUpdateResult res = new AnchorUpdateResult();
             if (!HasAnchor || WindowHandle == IntPtr.Zero)
@@ -388,7 +400,7 @@ namespace CatCursorApp
             if (inCrushZone)
             {
                 _highSpeedHoldTime = 0f;
-                if (Native.IsTopEdgeStripOccluded(WindowHandle, targetX, rect.Top, 24f * scale, selfHwnd, partnerHwnd, settingsHwnd))
+                if (IsOccludedWithFreshRecheck(snapshot, WindowHandle, targetX, rect.Top, 24f * scale, selfHwnd, partnerHwnd, settingsHwnd))
                 {
                     res.Status = AnchorUpdateStatus.LostOccluded;
                     return res;
@@ -463,7 +475,7 @@ namespace CatCursorApp
 
             _framesTracked++;
 
-            if (Native.IsTopEdgeStripOccluded(WindowHandle, targetX, rect.Top, 24f * scale, selfHwnd, partnerHwnd, settingsHwnd))
+            if (IsOccludedWithFreshRecheck(snapshot, WindowHandle, targetX, rect.Top, 24f * scale, selfHwnd, partnerHwnd, settingsHwnd))
             {
                 res.Status = AnchorUpdateStatus.LostOccluded;
                 return res;
@@ -481,6 +493,38 @@ namespace CatCursorApp
 
             res.Status = AnchorUpdateStatus.Valid;
             return res;
+        }
+
+        private bool IsOccludedWithFreshRecheck(
+            WindowZOrderSnapshot snapshot,
+            IntPtr targetHwnd, float targetX, int topY, float footHalfW,
+            IntPtr selfHwnd, IntPtr partnerHwnd, IntPtr settingsHwnd)
+        {
+            if (snapshot == null)
+            {
+                _pendingOcclusionVersion = -1L;
+                return Native.IsTopEdgeStripOccluded(targetHwnd, targetX, topY, footHalfW, selfHwnd, partnerHwnd, settingsHwnd);
+            }
+            if (!snapshot.IsTopEdgeStripOccluded(targetHwnd, targetX, topY, footHalfW))
+            {
+                _pendingOcclusionVersion = -1L;
+                return false;
+            }
+            long currentVersion = snapshot.CompletedVersion;
+            if (_pendingOcclusionVersion < 0L)
+            {
+                // First occlusion hit: record version, trigger one async background refresh, wait for next version.
+                _pendingOcclusionVersion = currentVersion;
+                snapshot.ForceRefreshCurrent(selfHwnd, partnerHwnd, settingsHwnd);
+                return false;
+            }
+            if (currentVersion == _pendingOcclusionVersion)
+            {
+                return false;
+            }
+            // Background refresh finished (new CompletedVersion) and window edge is still occluded.
+            _pendingOcclusionVersion = -1L;
+            return true;
         }
     }
 }

@@ -15,6 +15,13 @@ final class CatSdfRenderer {
     private let bufW: Int = 220
     private let bufH: Int = 220
     private var pixels: UnsafeMutablePointer<UInt8>
+    private var hasPrevBounds: Bool = false
+    private var prevMinX: Int = 0
+    private var prevMaxX: Int = 0
+    private var prevMinY: Int = 0
+    private var prevMaxY: Int = 0
+    private var prevBufW: Int = 0
+    private var prevBufH: Int = 0
 
     init() {
         pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: 220 * 220 * 4)
@@ -192,6 +199,8 @@ final class CatSdfRenderer {
         let earR1 = earR0 + earRDir * earLen
 
         let boundCenter = Vec3((pelvis.x + head.x) * 0.5, (pelvis.y + head.y) * 0.5 + 4, (pelvis.z + head.z) * 0.5)
+        let headAccPad: Float = (accessory == .tangerine || accessory == .crown || accessory == .headphones) ? 10.0 : 0.0
+        let mouthFishPad: Float = (pose.mouthFish > 0.01) ? 8.0 : 0.0
 
         return SdfScene(
             skin: skin, accessory: accessory, pose: pose,
@@ -204,7 +213,7 @@ final class CatSdfRenderer {
             earL0: earL0, earL1: earL1, earR0: earR0, earR1: earR1,
             headR: headR, headU: headU, headF: headF,
             bodyR: bodyR, bodyU: bodyU, bodyF: bodyF,
-            boundCenter: boundCenter, boundRadius: 76 + clamp(pose.liquidMelt, 0, 1) * 16
+            boundCenter: boundCenter, boundRadius: 76 + clamp(pose.liquidMelt, 0, 1) * 16 + headAccPad + mouthFishPad
         )
     }
 
@@ -246,6 +255,51 @@ final class CatSdfRenderer {
         let dMuzzle = sdEllipsoidLocal(abs(hlx) - 3.4, hly + hsq * 2.0 + 4.6, hlz - 16.4, 4.3, 3.3, 4.1)
         let dChin = sdEllipsoidLocal(hlx, hly + hsq * 2.0 + 8.4, hlz - 14.5, 4.5, 2.8, 3.6)
         dHead = smin(dHead, min(dMuzzle, dChin), 2.3)
+
+        // Independent protruding 3D SDF pink tongue (matId = 16) for full front & side-view volume
+        let tOutSdf = clamp(sc.pose.tongueOut, 0, 1)
+        var dTongue: Float = 1e5
+        if tOutSdf > 0.05 {
+            let tWiggle = sinf(sc.pose.eyePhase * 16.0) * 0.72 * tOutSdf
+            let tCx = hlx - tWiggle
+            let tCy = hly + hsq * 2.0 + (7.2 + tOutSdf * 1.4)
+            let tCz = hlz - (18.4 + tOutSdf * 2.8)
+            let ctT: Float = 0.878
+            let stT: Float = 0.479
+            let rty = tCy * ctT + tCz * stT
+            let rtz = -tCy * stT + tCz * ctT
+            dTongue = sdEllipsoidLocal(tCx, rty, rtz, 2.4 + tOutSdf * 0.75, 1.25 + tOutSdf * 0.25, 1.9 + tOutSdf * 2.2)
+        }
+
+        // True 3D SDF mini dried fish held across the mouth seam (matId = 17); zero cost when idle
+        let mFish = clamp(sc.pose.mouthFish, 0, 1)
+        var dFish: Float = 1e5
+        if mFish > 0.04 {
+            let fs: Float = 0.25 + 0.75 * mFish
+            let fy0: Float = (hly + hsq * 2.0) + 7.3
+            let fz: Float = hlz - 20.2
+            let fc: Float = 0.9903
+            let fsn: Float = 0.1392
+            let fx: Float = hlx * fc + fy0 * fsn
+            let fy: Float = -hlx * fsn + fy0 * fc
+            let dFishBody = sdEllipsoidLocal(fx - 0.8 * fs, fy, fz, 7.4 * fs, 2.85 * fs, 2.45 * fs)
+            let dFishFin = sdEllipsoidLocal(fx - 0.5 * fs, fy - 2.4 * fs, fz, 2.5 * fs, 1.25 * fs, 1.1 * fs)
+            dFish = smin(dFishBody, dFishFin, 0.9 * fs)
+            if fx < -2.5 * fs {
+                let tx: Float = fx + 7.2 * fs
+                let tyU: Float = fy - 1.85 * fs
+                let tyL: Float = fy + 1.85 * fs
+                let tc: Float = 0.8480
+                let ts: Float = 0.5299
+                let ux: Float = tx * tc - tyU * ts
+                let uy: Float = tx * ts + tyU * tc
+                let lx: Float = tx * tc + tyL * ts
+                let ly: Float = -tx * ts + tyL * tc
+                let dTailU = sdEllipsoidLocal(ux, uy, fz, 3.6 * fs, 1.45 * fs, 1.15 * fs)
+                let dTailL = sdEllipsoidLocal(lx, ly, fz, 3.6 * fs, 1.45 * fs, 1.15 * fs)
+                dFish = smin(dFish, min(dTailU, dTailL), 1.0 * fs)
+            }
+        }
 
         let earR0: Float = isSlender ? 8.0 : (isChonky ? 8.4 : 8.2)
         let earR1: Float = isSlender ? 1.9 : (isChonky ? 2.2 : 2.0)
@@ -315,11 +369,93 @@ final class CatSdfRenderer {
                 let dLobeR = sdRoundCone(p, bowC, bowC - sc.bodyR * 8.4 + sc.bodyU * 1.4 - sc.bodyF * 1.0, 2.0, 4.4)
                 let dKnot = sdSphere(p, bowC + sc.bodyF * 1.1, 3.0)
                 dAcc = min(dRib, min(dKnot, min(dLobeL, dLobeR)))
-                accMat = 9
+                accMat = 15
+            case .tangerine:
+                let ty = hly + hsq * 2.2
+                let hlVec = Vec3(hlx, ty, hlz)
+                let dFruit = sdEllipsoidLocal(hlx, ty - (hRy + 5.8), hlz - 1.5, 8.6, 6.8, 8.6)
+                let dStem = sdRoundCone(hlVec, Vec3(0, hRy + 11.4, 1.5), Vec3(0.9, hRy + 15.2, 1.0), 1.35, 0.95)
+                let lxRaw = hlx - 4.4
+                let lyRaw = ty - (hRy + 14.0)
+                let lzRaw = hlz - 1.8
+                let cL: Float = 0.913
+                let sL: Float = 0.407
+                let lrx = lxRaw * cL + lyRaw * sL
+                let lry = -lxRaw * sL + lyRaw * cL
+                let dLeaf = sdEllipsoidLocal(lrx, lry, lzRaw, 4.9, 1.35, 2.7)
+                if dLeaf <= dFruit && dLeaf <= dStem {
+                    dAcc = dLeaf; accMat = 11
+                } else if dStem <= dFruit {
+                    dAcc = dStem; accMat = 10
+                } else {
+                    dAcc = dFruit; accMat = 9
+                }
+            case .crown:
+                let ty = hly + hsq * 2.2
+                let qx0 = hlx - 1.4
+                let qy0 = ty - (hRy + 0.8)
+                let qz0 = hlz - 0.8
+                let cC: Float = 0.987
+                let sC: Float = 0.159
+                let cqx = qx0 * cC - qy0 * sC
+                let cqy = qx0 * sC + qy0 * cC
+                let cqz = qz0
+                let cq = Vec3(cqx, cqy, cqz)
+                let ringR = sqrtf(cqx * cqx + cqz * cqz) - 8.2
+                let dBand = sqrtf(ringR * ringR + (cqy * 0.62) * (cqy * 0.62)) - 2.35
+                var dTips: Float = 1e5
+                for k in 0..<5 {
+                    let a = Float(k) * (Float.pi * 2.0 / 5.0)
+                    let bx = sinf(a) * 8.2
+                    let bz = cosf(a) * 8.2
+                    let tipH: Float = (k == 0) ? 10.2 : 8.2
+                    let dT = sdRoundCone(cq, Vec3(bx, 1.8, bz), Vec3(bx * 1.12, tipH, bz * 1.12), 2.8, 1.15)
+                    let dBall = sdSphere(cq, Vec3(bx * 1.12, tipH + 0.6, bz * 1.12), 1.45)
+                    let dP = min(dT, dBall)
+                    if dP < dTips { dTips = dP }
+                }
+                let dGold = smin(dBand, dTips, 1.1)
+                let dRuby = sdSphere(cq, Vec3(0, 1.4, 10.1), 2.2)
+                if dRuby < dGold {
+                    dAcc = dRuby; accMat = 13
+                } else {
+                    dAcc = dGold; accMat = 12
+                }
+            case .headphones:
+                let hyHead = hly + hsq * 2.0
+                let hqX = hlx
+                let hqY = hyHead - 0.8
+                let hqZ = hlz - 1.2
+                let bandRx = hRx + 2.6
+                let bandRy = hRy + 4.4
+                let bandClampedY = max(0, hqY)
+                let normAng = atan2f(bandClampedY / bandRy, hqX / bandRx)
+                let arcX = cosf(normAng) * bandRx
+                let arcY = sinf(normAng) * bandRy
+                let ddx = hqX - arcX
+                let ddy = hqY - arcY
+                let dBand = sqrtf(ddx * ddx + ddy * ddy + (hqZ * 0.72) * (hqZ * 0.72)) - 2.65
+                let cupCx = hRx + 0.8
+                let cpx = abs(hlx) - cupCx
+                let cpy = hyHead - 0.4
+                let cpz = hlz - 1.5
+                let dCupOuter = sdEllipsoidLocal(cpx, cpy, cpz, 5.2, 8.2, 7.6)
+                let dCupCushion = sdEllipsoidLocal(cpx + 1.8, cpy, cpz, 3.6, 7.4, 6.8)
+                let dCup = smin(dCupOuter, dCupCushion, 1.2)
+                let dDark = min(dBand, dCup)
+                let rYZ = sqrtf(cpy * cpy + cpz * cpz) - 4.7
+                let dRing = sqrtf(rYZ * rYZ + (cpx - 4.2) * (cpx - 4.2)) - 1.15
+                if dRing < dDark {
+                    dAcc = dRing; accMat = 9
+                } else {
+                    dAcc = dDark; accMat = 14
+                }
             case .none:
                 break
             }
         }
+        if dFish < dTongue && dFish < dAcc && dFish < d { return (dFish, 17) }
+        if dTongue < dAcc && dTongue < d { return (dTongue, 16) }
         if dAcc < d { return (dAcc, accMat) }
 
         let matId: Int
@@ -396,6 +532,64 @@ final class CatSdfRenderer {
                     cr = 0.90; cg = 0.68; cb = 0.46
                     rimR = 1.0; rimG = 0.90; rimB = 0.72; rimStrength = 0.44; diffBoost = 0.34; specStr = 0.50
                 }
+            } else if matId == 9 {
+                let peel: Float = (sc.accessory == .tangerine) ? (sinf(hlx * 2.7) * cosf(hlz * 2.7) * 0.025) : 0.0
+                cr = 0.98 + peel; cg = 0.50 + peel * 0.8; cb = 0.08
+                rimR = 1.0; rimG = 0.84; rimB = 0.52; rimStrength = 0.34; diffBoost = 0.30; specStr = 0.24
+            } else if matId == 10 {
+                cr = 0.34; cg = 0.22; cb = 0.11
+                rimR = 0.62; rimG = 0.46; rimB = 0.32; rimStrength = 0.18; diffBoost = 0.22; specStr = 0.05
+            } else if matId == 11 {
+                cr = 0.26; cg = 0.72; cb = 0.24
+                rimR = 0.76; rimG = 0.96; rimB = 0.62; rimStrength = 0.30; diffBoost = 0.28; specStr = 0.14
+            } else if matId == 12 {
+                cr = 0.99; cg = 0.80; cb = 0.24
+                rimR = 1.0; rimG = 0.96; rimB = 0.72; rimStrength = 0.50; diffBoost = 0.36; specStr = 0.62
+            } else if matId == 13 {
+                cr = 0.90; cg = 0.12; cb = 0.26
+                rimR = 1.0; rimG = 0.62; rimB = 0.72; rimStrength = 0.46; diffBoost = 0.28; specStr = 0.75
+            } else if matId == 14 {
+                cr = 0.15; cg = 0.16; cb = 0.19
+                rimR = 0.58; rimG = 0.62; rimB = 0.70; rimStrength = 0.34; diffBoost = 0.22; specStr = 0.18
+            } else if matId == 16 {
+                // Cute 3D pink tongue #FF8DA8 with soft center crease & glossy wet highlight
+                let tOutShade = clamp(sc.pose.tongueOut, 0, 1)
+                let tWiggleShade = sinf(sc.pose.eyePhase * 16.0) * 0.72 * tOutShade
+                let crease = smoothStep(0.68, 0.08, abs(hlx - tWiggleShade)) * smoothStep(18.0, 21.8, hlz) * 0.16
+                cr = 1.0 - crease * 0.28; cg = 0.553 - crease * 0.45; cb = 0.659 - crease * 0.35
+                rimR = 1.0; rimG = 0.84; rimB = 0.90; rimStrength = 0.38; diffBoost = 0.30; specStr = 0.42
+            } else if matId == 17 {
+                // Warm roasted golden-back mini dried fish fading to creamy silver belly + amber tail + tiny dark eye
+                let mFishShade = clamp(sc.pose.mouthFish, 0, 1)
+                let fs: Float = 0.25 + 0.75 * mFishShade
+                let fy0: Float = (hly + clamp(sc.pose.headSquash, 0, 1) * 2.0) + 7.3
+                let fz: Float = hlz - 20.2
+                let fc: Float = 0.9903
+                let fsn: Float = 0.1392
+                let fx: Float = hlx * fc + fy0 * fsn
+                let fy: Float = -hlx * fsn + fy0 * fc
+                let backMix = smoothStep(-1.8 * fs, 1.8 * fs, fy)
+                let tailMix = smoothStep(-3.2 * fs, -6.2 * fs, fx)
+                cr = 0.99 + (0.95 - 0.99) * backMix
+                cg = 0.93 + (0.66 - 0.93) * backMix
+                cb = 0.80 + (0.22 - 0.80) * backMix
+                cr += (0.86 - cr) * tailMix * 0.78
+                cg += (0.50 - cg) * tailMix * 0.78
+                cb += (0.16 - cb) * tailMix * 0.78
+                let finMix = smoothStep(1.6 * fs, 2.8 * fs, fy) * smoothStep(2.5 * fs, 0.4 * fs, abs(fx - 0.5 * fs))
+                cr += (0.88 - cr) * finMix * 0.45
+                cg += (0.56 - cg) * finMix * 0.45
+                cb += (0.18 - cb) * finMix * 0.45
+                let dex = fx - 5.1 * fs
+                let dey = fy - 0.55 * fs
+                let eyeDist = sqrtf(dex * dex + dey * dey)
+                if abs(fz) > 0.6 * fs && eyeDist < 1.15 * fs {
+                    let eyeMask = smoothStep(1.05 * fs, 0.58 * fs, eyeDist)
+                    cr += (0.18 - cr) * eyeMask
+                    cg += (0.11 - cg) * eyeMask
+                    cb += (0.07 - cb) * eyeMask
+                }
+                rimR = 1.0; rimG = 0.92; rimB = 0.70; rimStrength = 0.36; diffBoost = 0.32; specStr = 0.28
             } else {
                 cr = 0.96; cg = 0.56; cb = 0.70
                 rimR = 1.0; rimG = 0.86; rimB = 0.91; rimStrength = 0.30; diffBoost = 0.28; specStr = 0.16
@@ -582,6 +776,7 @@ final class CatSdfRenderer {
 
             let noseX = az * 21.0
             let noseY = (el + 0.225) * 18.5
+            let tOut = clamp(sc.pose.tongueOut, 0, 1)
             if sc.pose.mouthOpen > 0.12 {
                 let mw = 2.8 + sc.pose.mouthOpen * 2.0
                 let mh = 1.8 + sc.pose.mouthOpen * 4.4
@@ -592,6 +787,18 @@ final class CatSdfRenderer {
                     r += (0.55 + 0.40 * tongue - r) * mm
                     g += (0.12 + 0.38 * tongue - g) * mm
                     b += (0.18 + 0.36 * tongue - b) * mm
+                }
+                if tOut > 0.05 || sc.pose.mouthFish > 0.05 {
+                    let nx = abs(noseX) / (2.05 + clamp(noseY * 0.32, 0, 1) * 0.65)
+                    let ny = (noseY - 0.15) / 1.35
+                    let nm = smoothStep(1.05, 0.68, sqrtf(nx * nx + ny * ny))
+                    if nm > 0.01 {
+                        let isSiam = (sc.skin == .siamese)
+                        var nr: Float = isSiam ? 0.16 : 0.09, ng: Float = isSiam ? 0.11 : 0.085, nb: Float = isSiam ? 0.105 : 0.095
+                        let glint = smoothStep(0.75, 0.15, sqrtf((noseX + 0.35) * (noseX + 0.35) + (noseY - 0.55) * (noseY - 0.55))) * 0.45
+                        nr += (0.45 - nr) * glint; ng += (0.38 - ng) * glint; nb += (0.38 - nb) * glint
+                        r += (nr - r) * nm; g += (ng - g) * nm; b += (nb - b) * nm
+                    }
                 }
             } else {
                 let nx = abs(noseX) / (2.05 + clamp(noseY * 0.32, 0, 1) * 0.65)
@@ -636,6 +843,17 @@ final class CatSdfRenderer {
             }
         }
 
+        let nw = clamp(sc.pose.nightWarmth, 0, 1)
+        if nw > 0.005 {
+            let lampDir = Vec3(0.75, 0.35, 0.55).normalized()
+            let ndlLamp = clamp((Vec3.dot(n, lampDir) + 0.22) / 1.22, 0, 1)
+            let lampRim = fresnel * (0.28 + 0.72 * ndlLamp) * 0.42 * nw
+            let warmTint = 0.065 * nw
+            r = r * (1.0 - warmTint) + (r * 1.06 + 0.05) * warmTint + 1.00 * lampRim
+            g = g * (1.0 - warmTint) + (g * 0.96 + 0.025) * warmTint + 0.74 * lampRim
+            b = b * (1.0 - warmTint) + (b * 0.84) * warmTint + 0.40 * lampRim
+        }
+
         return (clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1))
     }
 
@@ -669,7 +887,33 @@ final class CatSdfRenderer {
         let invShRx: Float = 1.0 / (27.0 * shScale)
         let invShRz: Float = 1.0 / (23.0 * shScale)
 
-        memset(pixels, 0, w * h * 4)
+        let rowBytes = w * 4
+        if !hasPrevBounds || prevBufW != w || prevBufH != h {
+            memset(pixels, 0, rowBytes * h)
+        } else {
+            // Dirty union-rect clear (prev ∪ curr projected bounds): zero ghosting & skips empty margins
+            let clrMinY = max(0, min(prevMinY, minY))
+            let clrMaxY = min(h - 1, max(prevMaxY, maxY))
+            let clrMinX = max(0, min(prevMinX, minX))
+            let clrMaxX = min(w - 1, max(prevMaxX, maxX))
+            if clrMaxY >= clrMinY && clrMaxX >= clrMinX {
+                let spanX = (clrMaxX - clrMinX + 1) * 4
+                if clrMinX == 0 && clrMaxX == w - 1 {
+                    memset(pixels.advanced(by: clrMinY * rowBytes), 0, (clrMaxY - clrMinY + 1) * rowBytes)
+                } else {
+                    for py in clrMinY...clrMaxY {
+                        memset(pixels.advanced(by: py * rowBytes + clrMinX * 4), 0, spanX)
+                    }
+                }
+            }
+        }
+        hasPrevBounds = true
+        prevMinX = minX
+        prevMaxX = maxX
+        prevMinY = minY
+        prevMaxY = maxY
+        prevBufW = w
+        prevBufH = h
 
         let pixPtr = pixels
         let tile = 4
@@ -850,6 +1094,23 @@ final class CatSdfRenderer {
         return CGPoint(x: sx, y: h - topY)
     }
 
+    static func projectHeadAndMouth(bounds: CGRect, scale: CGFloat, skin: CatSkin, pose: Pose3D, baseYawDeg: Float) -> (head: CGPoint, mouth: CGPoint) {
+        let sc = buildScene(skin: skin, pose: pose, baseYawDeg: baseYawDeg, accessory: .none)
+        let s = Float(scale) * 0.95
+        let cx = Float(bounds.width) * 0.5
+        let groundCy = Float(bounds.height) * 0.58 + 32.0 * Float(scale)
+        let h = bounds.height
+
+        func project(_ w: Vec3) -> CGPoint {
+            let sx = CGFloat(cx + w.x * s)
+            let topY = CGFloat(groundCy - (w.y * cosElev - w.z * sinElev) * s)
+            return CGPoint(x: sx, y: h - topY)
+        }
+
+        let mouthWorld = sc.head + sc.headF * 16.5 - sc.headU * 4.5
+        return (project(sc.head), project(mouthWorld))
+    }
+
     private func drawFxAndBones(in ctx: CGContext, bounds: CGRect, sc: SdfScene, cx: Float, groundCy: Float, s: Float, showBones: Bool) {
         let pose = sc.pose
         let h = bounds.height
@@ -859,6 +1120,14 @@ final class CatSdfRenderer {
         // 1. Crisp paw-swat comic ticks
         if pose.fxImpactL > 0.05 { drawImpactTicks(ctx, projCocoa(sc.ftL, cx, groundCy, s, h), CGFloat(pose.fxImpactL), sf) }
         if pose.fxImpactR > 0.05 { drawImpactTicks(ctx, projCocoa(sc.ftR, cx, groundCy, s, h), CGFloat(pose.fxImpactR), sf) }
+
+        // 1a. Restrained warm comic speed lines beside paws during Turbo Bongo (combo >= 20)
+        if pose.fxTurbo > 0.05 {
+            let pL = projCocoa(sc.ftL, cx, groundCy, s, h)
+            let pR = projCocoa(sc.ftR, cx, groundCy, s, h)
+            drawTurboLines(ctx, pL, side: -1, intensity: CGFloat(pose.fxTurbo), phase: CGFloat(pose.fxPhase), sf: sf)
+            drawTurboLines(ctx, pR, side: 1, intensity: CGFloat(pose.fxTurbo), phase: CGFloat(pose.fxPhase) + 0.8, sf: sf)
+        }
 
         // 1b. Comic angry vein mark (💢) above head in Cocoa y-up
         if pose.fxAngry > 0.05 {
@@ -1063,6 +1332,24 @@ final class CatSdfRenderer {
             ctx.strokePath()
             ctx.restoreGState()
         }
+        ctx.restoreGState()
+    }
+
+    private func drawTurboLines(_ ctx: CGContext, _ pt: CGPoint, side: CGFloat, intensity: CGFloat, phase: CGFloat, sf: CGFloat) {
+        let a = min(0.85, max(0.0, intensity * 0.72))
+        let jitter = sin(phase * 28.0) * 1.4 * sf
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.94, green: 0.56, blue: 0.22, alpha: a).cgColor)
+        ctx.setLineWidth(max(1.2, 1.55 * sf))
+        ctx.setLineCap(.round)
+        for i in 0..<2 {
+            let yOff = CGFloat(i == 0 ? 5.0 : -3.5) * sf + jitter
+            let xStart = pt.x + side * (9.5 + CGFloat(i) * 2.5) * sf
+            let len = (6.5 + CGFloat(1 - i) * 2.5) * sf * (0.75 + 0.25 * intensity)
+            ctx.move(to: CGPoint(x: xStart, y: pt.y + yOff))
+            ctx.addLine(to: CGPoint(x: xStart + side * len, y: pt.y + yOff + CGFloat(i == 0 ? 2.8 : -2.0) * sf))
+        }
+        ctx.strokePath()
         ctx.restoreGState()
     }
 

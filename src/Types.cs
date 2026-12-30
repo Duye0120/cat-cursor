@@ -14,7 +14,10 @@ namespace CatCursorApp
         BellCollar = 1,
         Scarf = 2,
         Sunglasses = 3,
-        PinkBow = 4
+        PinkBow = 4,
+        Tangerine = 5,
+        Crown = 6,
+        Headphones = 7
     }
 
     public enum CatState
@@ -47,7 +50,8 @@ namespace CatCursorApp
         FlingAirborne,
         FlingLandCrouch,
         FlingAngryDash,
-        FlingBite
+        FlingBite,
+        LickTreat
     }
 
     public enum FollowMode
@@ -65,5 +69,20 @@ namespace CatCursorApp
         Clingy = 2,
         Lazy = 3,
         Chaotic = 4
+    }
+
+    public enum CatBedSkin
+    {
+        CloudCushion = 0,
+        WoodTent = 1,
+        FruitJelly = 2,
+        CatTree = 3
+    }
+
+    public enum CatBedLayout
+    {
+        Auto = 0,
+        Single = 1,
+        Double = 2
     }
 }

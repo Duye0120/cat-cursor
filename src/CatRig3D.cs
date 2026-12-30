@@ -90,9 +90,12 @@ namespace CatCursorApp
         // Face & expression
         public float EyeOpen, EyeLookX, EyeLookY, EyeHappy, EyeDizzy, EyePhase;
         public float MouthOpen;
+        public float TongueOut; // 0..1 cute pink tongue sticking out (LickTreat)
+        public float MouthFish; // 0..1 true 3D dried fish held in mouth (Ctrl+C courier)
         // Soft mochi forehead squish & liquid pancake melt (0..1)
         public float HeadSquash; // 0..1 soft mochi forehead squish when petted!
         public float LiquidMelt; // 0..1 3D SDF puddle melt when squeezed under screen rim!
+        public float NightWarmth; // 0..1 cozy midnight desk-lamp rim light blend
 
         // Forehead 3D loading spinner
         public float SpinnerAlpha, SpinnerPhase;
@@ -101,7 +104,7 @@ namespace CatCursorApp
         public float ShadowAlpha, ShadowScale;
 
         // 3D VFX intensities
-        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxButterfly, FxAngry, FxPhase;
+        public float FxZzz, FxHearts, FxStars, FxImpactL, FxImpactR, FxPurr, FxMeow, FxLoud, FxSweat, FxButterfly, FxAngry, FxTurbo, FxPhase;
 
         public static Pose3D Rest()
         {
@@ -184,8 +187,11 @@ namespace CatCursorApp
             r.EyePhase = b.EyePhase;
 
             r.MouthOpen = L(a.MouthOpen, b.MouthOpen, t);
+            r.TongueOut = L(a.TongueOut, b.TongueOut, t);
+            r.MouthFish = L(a.MouthFish, b.MouthFish, t);
             r.HeadSquash = L(a.HeadSquash, b.HeadSquash, t);
             r.LiquidMelt = L(a.LiquidMelt, b.LiquidMelt, t);
+            r.NightWarmth = L(a.NightWarmth, b.NightWarmth, t);
             r.SpinnerAlpha = L(a.SpinnerAlpha, b.SpinnerAlpha, t);
             r.SpinnerPhase = b.SpinnerPhase;
             r.ShadowAlpha = L(a.ShadowAlpha, b.ShadowAlpha, t);
@@ -202,6 +208,7 @@ namespace CatCursorApp
             r.FxSweat = L(a.FxSweat, b.FxSweat, t);
             r.FxButterfly = L(a.FxButterfly, b.FxButterfly, t);
             r.FxAngry = L(a.FxAngry, b.FxAngry, t);
+            r.FxTurbo = L(a.FxTurbo, b.FxTurbo, t);
             r.FxPhase = b.FxPhase;
             return r;
         }
@@ -266,6 +273,7 @@ namespace CatCursorApp
                 p.EyeHappy = 0f;
                 p.EyePhase = 0f;
                 p.MouthOpen = 0.48f;
+                p.MouthFish = 0f;
                 p.SpinnerAlpha = 0f;
                 p.ShadowAlpha = 0.0f;
                 p.FxZzz = 0f; p.FxHearts = 0f; p.FxStars = 0f;
@@ -651,6 +659,51 @@ namespace CatCursorApp
                     break;
                 }
 
+                case CatState.LickTreat:
+                {
+                    float bob = (float)Math.Sin(stateTime * 15f);
+                    float happyCycle = (float)Math.Sin(stateTime * 3.8f);
+                    p.PelvisY = 18.0f;
+                    p.PelvisZ = -12.0f;
+                    p.ChestY = 25.0f + bob * 0.55f;
+                    p.ChestZ = 13.5f;
+                    p.HeadY = 42.5f + bob * 1.1f;
+                    p.HeadZ = 21.5f;
+                    p.HeadPitch = 0.24f + bob * 0.08f;
+                    p.HeadRoll = (float)Math.Sin(stateTime * 7.5f) * 0.12f;
+
+                    // Front paws gently lifted near chest as if holding the treat stick
+                    p.LegFL = new LegPose(6.8f, 9.5f + bob * 0.9f, 16.5f, 0.45f);
+                    p.LegFR = new LegPose(-6.8f, 9.5f - bob * 0.9f, 16.5f, 0.45f);
+                    p.LegBL = new LegPose(8.5f, 0f, -12.5f, 0.25f);
+                    p.LegBR = new LegPose(-8.5f, 0f, -12.5f, 0.25f);
+
+                    p.EarLPitch = 0.16f;
+                    p.EarRPitch = 0.16f;
+                    p.EarLSplay = -0.05f;
+                    p.EarRSplay = -0.05f;
+
+                    p.TailLift = 1.05f;
+                    p.TailCurlUp = 0.55f;
+                    p.TailWave = 0.52f;
+                    p.TailPhase = stateTime * 9.5f;
+
+                    p.MouthOpen = 0.55f + 0.25f * bob;
+                    p.TongueOut = 0.72f + 0.28f * bob;
+                    if (happyCycle > 0.05f)
+                    {
+                        p.EyeHappy = 1f;
+                        p.EyeOpen = 0.35f;
+                    }
+                    else
+                    {
+                        p.EyeHappy = 0f;
+                        p.EyeOpen = 1f;
+                    }
+                    p.FxHearts = 0.85f;
+                    break;
+                }
+
                 case CatState.SpinAndFall:
                 {
                     float u = Clamp(stateTime / 2.8f, 0f, 1f);
@@ -834,8 +887,10 @@ namespace CatCursorApp
 
                 case CatState.Typing:
                 {
-                    float u = Clamp(stateTime / 0.22f, 0f, 1f);
-                    float strike = (float)Math.Sin(Math.Min(1f, u * 1.6f) * (float)Math.PI);
+                    bool turbo = (typingCombo >= 20);
+                    float cycle = turbo ? 0.17f : 0.22f;
+                    float u = Clamp(stateTime / cycle, 0f, 1f);
+                    float strike = (float)Math.Sin(Math.Min(1f, u * (turbo ? 1.85f : 1.6f)) * (float)Math.PI);
                     p.PelvisY = 14.5f;
                     p.PelvisZ = -10f;
                     p.ChestY = 29f;
@@ -849,34 +904,79 @@ namespace CatCursorApp
 
                     if (typingHand == 2)
                     {
-                        p.RootY = strike * 6.5f;
+                        // Enter both-paws stamp: crisp wind-up lift -> firm slam (0.22..0.58) -> bouncy mochi squash rebound!
+                        float su = Clamp(stateTime / 0.36f, 0f, 1f);
+                        float lift = 0f;
+                        float slam = 0f;
+                        float squashAmt = 0f;
+                        if (su < 0.22f)
+                        {
+                            float w = su / 0.22f;
+                            lift = SmoothStep(0f, 1f, w);
+                            p.RootY = lift * 9.5f;
+                            p.HeadPitch -= lift * 0.16f;
+                        }
+                        else if (su < 0.58f)
+                        {
+                            float w = (su - 0.22f) / 0.36f;
+                            float drop = 1f - w * w;
+                            slam = (float)Math.Sin(w * (float)Math.PI);
+                            p.RootY = drop * 6.0f - slam * 2.2f;
+                            squashAmt = (w > 0.35f) ? (float)Math.Sin(((w - 0.35f) / 0.65f) * (float)Math.PI) : 0f;
+                            p.HeadPitch += w * 0.18f;
+                        }
+                        else
+                        {
+                            float w = (su - 0.58f) / 0.42f;
+                            float reb = (float)Math.Sin(w * (float)Math.PI * 1.5) * (1f - w);
+                            p.RootY = Math.Max(0f, reb * 3.0f);
+                            squashAmt = Math.Max(0f, -reb * 0.55f);
+                        }
+                        p.Squash = Clamp(1f - squashAmt * 0.16f + lift * 0.08f, 0.82f, 1.12f);
+                        p.HeadSquash = Math.Max(p.HeadSquash, squashAmt * 0.28f);
+                        p.EarLPitch = Math.Max(p.EarLPitch, 0.18f * (lift + slam * 0.6f));
+                        p.EarRPitch = Math.Max(p.EarRPitch, 0.18f * (lift + slam * 0.6f));
                         p.EyeHappy = 1f;
-                        p.FxStars = strike * 0.85f;
-                        p.LegFL = new LegPose(10f, 10f + strike * 22f, 22f + strike * 8f, 0f);
-                        p.LegFR = new LegPose(-10f, 10f + strike * 22f, 22f + strike * 8f, 0f);
-                        p.FxImpactL = strike;
-                        p.FxImpactR = strike;
+                        p.FxStars = (slam > 0.1f ? slam : lift * 0.5f) * 0.85f;
+                        float pawY = 6f + lift * 28f + slam * 8f - squashAmt * 6f;
+                        float pawZ = 22f + lift * 6f + slam * 9f;
+                        p.LegFL = new LegPose(10f, pawY, pawZ, 0f);
+                        p.LegFR = new LegPose(-10f, pawY, pawZ, 0f);
+                        float imp = (su >= 0.32f && su <= 0.72f) ? (float)Math.Sin(((su - 0.32f) / 0.40f) * (float)Math.PI) : 0f;
+                        p.FxImpactL = Math.Max(p.FxImpactL, imp);
+                        p.FxImpactR = Math.Max(p.FxImpactR, imp);
                     }
                     else if (typingHand == 3)
                     {
-                        float scr = (float)Math.Sin(globalTime * 42f);
+                        float scr = (float)Math.Sin(globalTime * (turbo ? 50f : 42f));
                         p.HeadRoll = scr * 0.14f;
-                        p.LegFL = new LegPose(9.5f, 14f + scr * 10f, 24f, 0f);
-                        p.LegFR = new LegPose(-9.5f, 14f - scr * 10f, 24f, 0f);
+                        p.LegFL = new LegPose(9.5f, 14f + scr * (turbo ? 12f : 10f), 24f, 0f);
+                        p.LegFR = new LegPose(-9.5f, 14f - scr * (turbo ? 12f : 10f), 24f, 0f);
                     }
                     else
                     {
                         bool leftTap = (typingHand == 0);
-                        p.HeadRoll = (leftTap ? -0.10f : 0.10f) * strike;
+                        float amp = turbo ? 23f : 20f;
+                        p.HeadRoll = (leftTap ? -0.10f : 0.10f) * strike * (turbo ? 1.18f : 1f);
+                        if (turbo)
+                        {
+                            p.HeadPitch += strike * 0.10f;
+                            p.EarLPitch = Math.Max(p.EarLPitch, 0.22f);
+                            p.EarRPitch = Math.Max(p.EarRPitch, 0.22f);
+                        }
                         p.LegFL = leftTap
-                            ? new LegPose(8.5f, 6f + strike * 20f, 20f + strike * 9f, 0f)
+                            ? new LegPose(8.5f, 6f + strike * amp, 20f + strike * 9f, 0f)
                             : new LegPose(8.5f, 3f, 17f, 0f);
                         p.LegFR = !leftTap
-                            ? new LegPose(-8.5f, 6f + strike * 20f, 20f + strike * 9f, 0f)
+                            ? new LegPose(-8.5f, 6f + strike * amp, 20f + strike * 9f, 0f)
                             : new LegPose(-8.5f, 3f, 17f, 0f);
-                        if (leftTap) p.FxImpactL = strike * 0.85f; else p.FxImpactR = strike * 0.85f;
+                        if (leftTap) p.FxImpactL = strike * (turbo ? 1.0f : 0.85f); else p.FxImpactR = strike * (turbo ? 1.0f : 0.85f);
                     }
 
+                    if (turbo)
+                    {
+                        p.FxTurbo = Clamp((typingCombo - 19f) / 14f, 0.48f, 1.0f);
+                    }
                     if (typingCombo >= 8)
                     {
                         p.FxHearts = Math.Min(0.85f, (typingCombo - 7) * 0.15f);
@@ -885,8 +985,8 @@ namespace CatCursorApp
                     p.TailSide = 0.75f;
                     p.TailCurlUp = 0.45f;
                     p.TailCurlSide = 1.65f;
-                    p.TailWave = 0.42f;
-                    p.TailPhase = globalTime * 8.5f;
+                    p.TailWave = turbo ? 0.62f : 0.42f;
+                    p.TailPhase = globalTime * (turbo ? 12.0f : 8.5f);
                     break;
                 }
 

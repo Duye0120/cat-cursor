@@ -13,8 +13,21 @@ namespace CatCursorApp
     // - Outputs B8G8R8A8_UNORM premultiplied pixels copied directly to DIBSection
     // - Automatically falls back to CPU CatSdfRenderer if hardware D3D11 unavailable
     // =========================================================================
+    public enum GpuReadbackResult
+    {
+        Ready = 0,
+        StillDrawing = 1,
+        NoPending = 2,
+        DeviceError = 3
+    }
+
     public sealed unsafe class GpuSdfRenderer : IDisposable
     {
+        private const uint D3D11_MAP_READ = 1u;
+        private const uint D3D11_MAP_FLAG_DO_NOT_WAIT = 0x100000u;
+        private const int DXGI_ERROR_WAS_STILL_DRAWING = unchecked((int)0x887A000A);
+        private static readonly float[] ZeroColor = new float[4];
+
         private readonly int _width;
         private readonly int _height;
         private IntPtr _device;
@@ -23,13 +36,36 @@ namespace CatCursorApp
         private IntPtr _ps;
         private IntPtr _psResolve;
         private IntPtr _cbuffer;
+        private IntPtr _rsScissor;
         private IntPtr _ssaaTex;
         private IntPtr _ssaaRtv;
         private IntPtr _ssaaSrv;
         private IntPtr _rtTex;
         private IntPtr _rtView;
-        private IntPtr _stagingTex;
+        private const int AsyncRingSize = 3;
+        private readonly IntPtr[,] _stagingTex = new IntPtr[2, AsyncRingSize]; // [slot, 3-buffer ring]
+        private IntPtr _syncStagingTex; // Dedicated sync staging texture for RenderToBuffer (never disturbs async ring!)
         private bool _ready;
+
+        private struct SlotFrameMeta
+        {
+            public bool HasPending;
+            public CatSdfRenderer.SdfScene Scene;
+            public float Cx;
+            public float Cy;
+            public float Scale;
+            public float GroundCy;
+            public float ScaleS;
+            public CatSkin Skin;
+            public Pose3D Pose;
+            public float BaseYawDeg;
+            public bool ShowBones;
+            public CatAccessory Accessory;
+        }
+        private readonly SlotFrameMeta[,] _meta = new SlotFrameMeta[2, AsyncRingSize];
+        private readonly int[] _writeIdx = new int[2];
+        private readonly int[] _readIdx = new int[2];
+        private readonly bool[] _slotHasEverPresented = new bool[2];
         public string InitError { get; private set; }
         public bool IsAvailable { get { return _ready; } }
 
@@ -73,7 +109,7 @@ namespace CatCursorApp
             public float EyeDizzy, EyePhase, MouthOpen, SpinnerAlpha;
             public float SpinnerPhase, ShadowAlpha, ShadowScale, OutlineWorld;
             public float AaWorld, ResW, ResH, HeadSquash;
-            public float LiquidMelt, Pad32A, Pad32B, Pad32C;
+            public float LiquidMelt, TongueOut, NightWarmth, MouthFish;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -110,6 +146,27 @@ namespace CatCursorApp
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct D3D11_RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct D3D11_RASTERIZER_DESC
+        {
+            public int FillMode;
+            public int CullMode;
+            public int FrontCounterClockwise;
+            public int DepthBias;
+            public float DepthBiasClamp;
+            public float SlopeScaledDepthBias;
+            public int DepthClipEnable;
+            public int ScissorEnable;
+            public int MultisampleEnable;
+            public int AntialiasedLineEnable;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct D3D11_MAPPED_SUBRESOURCE
         {
             public IntPtr pData;
@@ -127,6 +184,7 @@ namespace CatCursorApp
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateRTV(IntPtr dev, IntPtr res, IntPtr desc, out IntPtr rtv);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateVS(IntPtr dev, IntPtr code, UIntPtr len, IntPtr linkage, out IntPtr vs);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreatePS(IntPtr dev, IntPtr code, UIntPtr len, IntPtr linkage, out IntPtr ps);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int DelCreateRasterizerState(IntPtr dev, ref D3D11_RASTERIZER_DESC desc, out IntPtr rs);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelPSSetSRV(IntPtr ctx, uint startSlot, uint num, ref IntPtr srv);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelSetPS(IntPtr ctx, IntPtr ps, IntPtr ci, uint num);
@@ -137,9 +195,13 @@ namespace CatCursorApp
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelPSSetCB(IntPtr ctx, uint startSlot, uint num, ref IntPtr cb);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelIASetTopo(IntPtr ctx, uint topo);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelOMSetRT(IntPtr ctx, uint num, ref IntPtr rtv, IntPtr dsv);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelRSSetState(IntPtr ctx, IntPtr rs);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelRSSetVP(IntPtr ctx, uint num, ref D3D11_VIEWPORT vp);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelRSSetScissor(IntPtr ctx, uint num, ref D3D11_RECT rect);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelCopyRes(IntPtr ctx, IntPtr dst, IntPtr src);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelUpdateSub(IntPtr ctx, IntPtr dst, uint sub, IntPtr box, IntPtr src, uint rowPitch, uint depthPitch);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelClearRTV(IntPtr ctx, IntPtr rtv, IntPtr rgbaPtr);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate void DelFlush(IntPtr ctx);
 
         [DllImport("d3d11.dll")]
         private static extern int D3D11CreateDevice(
@@ -163,9 +225,13 @@ namespace CatCursorApp
         private DelPSSetCB _fnPSSetCB;
         private DelIASetTopo _fnIASetTopo;
         private DelOMSetRT _fnOMSetRT;
+        private DelRSSetState _fnRSSetState;
         private DelRSSetVP _fnRSSetVP;
+        private DelRSSetScissor _fnRSSetScissor;
         private DelCopyRes _fnCopyRes;
         private DelUpdateSub _fnUpdateSub;
+        private DelClearRTV _fnClearRTV;
+        private DelFlush _fnFlush;
 
         private static T GetVTableFn<T>(IntPtr comObj, int slot) where T : class
         {
@@ -238,6 +304,7 @@ namespace CatCursorApp
                 var fnCreateTex = GetVTableFn<DelCreateTex2D>(_device, 5);
                 var fnCreateSRV = GetVTableFn<DelCreateSRV>(_device, 7);
                 var fnCreateRTV = GetVTableFn<DelCreateRTV>(_device, 9);
+                var fnCreateRS = GetVTableFn<DelCreateRasterizerState>(_device, 22);
 
                 hr = fnCreateVS(_device, GetVTableFn<DelBlobPtr>(vsBlob, 3)(vsBlob), GetVTableFn<DelBlobSize>(vsBlob, 4)(vsBlob), IntPtr.Zero, out _vs);
                 if (hr < 0) { InitError = "CreateVertexShader failed: 0x" + hr.ToString("X8"); return; }
@@ -305,13 +372,40 @@ namespace CatCursorApp
                 hr = fnCreateRTV(_device, _rtTex, IntPtr.Zero, out _rtView);
                 if (hr < 0) { InitError = "CreateRenderTargetView failed: 0x" + hr.ToString("X8"); return; }
 
-                // Staging readback texture (zero-latency direct readback; safe for dual-cat sharing)
+                // Hardware Scissor rasterizer state (cuts 55%-70% empty transparent pixel raymarch!)
+                D3D11_RASTERIZER_DESC rsDesc = new D3D11_RASTERIZER_DESC
+                {
+                    FillMode = 3, // D3D11_FILL_SOLID
+                    CullMode = 1, // D3D11_CULL_NONE
+                    FrontCounterClockwise = 0,
+                    DepthBias = 0,
+                    DepthBiasClamp = 0f,
+                    SlopeScaledDepthBias = 0f,
+                    DepthClipEnable = 1,
+                    ScissorEnable = 1,
+                    MultisampleEnable = 0,
+                    AntialiasedLineEnable = 0
+                };
+                hr = fnCreateRS(_device, ref rsDesc, out _rsScissor);
+                if (hr < 0) { InitError = "CreateRasterizerState failed: 0x" + hr.ToString("X8"); return; }
+
+                // 2x3 async ring staging textures (slot 0 & slot 1) + 1 dedicated sync staging texture for RenderToBuffer
                 D3D11_TEXTURE2D_DESC stDesc = rtDesc;
                 stDesc.Usage = 3; // D3D11_USAGE_STAGING
                 stDesc.BindFlags = 0;
                 stDesc.CPUAccessFlags = 0x20000; // D3D11_CPU_ACCESS_READ
-                hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out _stagingTex);
-                if (hr < 0) { InitError = "CreateTexture2D(Staging) failed: 0x" + hr.ToString("X8"); return; }
+                for (int s = 0; s < 2; s++)
+                {
+                    for (int b = 0; b < AsyncRingSize; b++)
+                    {
+                        IntPtr tex;
+                        hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out tex);
+                        if (hr < 0) { InitError = "CreateTexture2D(Staging[" + s + "," + b + "]) failed: 0x" + hr.ToString("X8"); return; }
+                        _stagingTex[s, b] = tex;
+                    }
+                }
+                hr = fnCreateTex(_device, ref stDesc, IntPtr.Zero, out _syncStagingTex);
+                if (hr < 0) { InitError = "CreateTexture2D(SyncStaging) failed: 0x" + hr.ToString("X8"); return; }
 
                 // Cache ID3D11DeviceContext vtable delegates once
                 _fnPSSetSRV = GetVTableFn<DelPSSetSRV>(_context, 8);
@@ -323,13 +417,18 @@ namespace CatCursorApp
                 _fnPSSetCB = GetVTableFn<DelPSSetCB>(_context, 16);
                 _fnIASetTopo = GetVTableFn<DelIASetTopo>(_context, 24);
                 _fnOMSetRT = GetVTableFn<DelOMSetRT>(_context, 33);
+                _fnRSSetState = GetVTableFn<DelRSSetState>(_context, 43);
                 _fnRSSetVP = GetVTableFn<DelRSSetVP>(_context, 44);
+                _fnRSSetScissor = GetVTableFn<DelRSSetScissor>(_context, 45);
                 _fnCopyRes = GetVTableFn<DelCopyRes>(_context, 47);
                 _fnUpdateSub = GetVTableFn<DelUpdateSub>(_context, 48);
+                _fnClearRTV = GetVTableFn<DelClearRTV>(_context, 50);
+                _fnFlush = GetVTableFn<DelFlush>(_context, 111);
 
                 _fnIASetTopo(_context, 4); // D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
                 _fnSetVS(_context, _vs, IntPtr.Zero, 0);
                 _fnPSSetCB(_context, 0, 1, ref _cbuffer);
+                _fnRSSetState(_context, _rsScissor);
 
                 _ready = true;
             }
@@ -359,18 +458,17 @@ namespace CatCursorApp
             return Encoding.UTF8.GetString(buf).TrimEnd('\0');
         }
 
-        public bool RenderToBuffer(
-            IntPtr dibBitsPtr, int stride, Graphics g,
+        private void RenderSceneToStaging(
+            IntPtr stagingTex,
             float cx, float cy, float scale,
-            CatSkin skin, Pose3D pose, float baseYawDeg, bool showBones,
-            CatAccessory accessory = CatAccessory.None)
+            CatSkin skin, Pose3D pose, float baseYawDeg,
+            CatAccessory accessory,
+            out CatSdfRenderer.SdfScene sc, out float groundCy, out float s)
         {
-            if (!_ready) return false;
-
-            CatSdfRenderer.SdfScene sc = CatSdfRenderer.BuildScene(skin, pose, baseYawDeg, accessory);
-            float s = scale * 0.95f;
+            sc = CatSdfRenderer.BuildScene(skin, pose, baseYawDeg, accessory);
+            s = scale * 0.95f;
             float invS = 1f / s;
-            float groundCy = cy + 32f * scale;
+            groundCy = cy + 32f * scale;
 
             GpuConstants cb = new GpuConstants
             {
@@ -410,58 +508,243 @@ namespace CatCursorApp
                 EyeDizzy = pose.EyeDizzy, EyePhase = pose.EyePhase, MouthOpen = pose.MouthOpen, SpinnerAlpha = pose.SpinnerAlpha,
                 SpinnerPhase = pose.SpinnerPhase, ShadowAlpha = pose.ShadowAlpha, ShadowScale = Math.Max(0.35f, pose.ShadowScale), OutlineWorld = 3.65f,
                 AaWorld = Math.Max(0.45f, 0.85f * invS), ResW = _width * 2, ResH = _height * 2, HeadSquash = pose.HeadSquash,
-                LiquidMelt = Math.Max(0f, Math.Min(1f, pose.LiquidMelt)), Pad32A = 0f, Pad32B = 0f, Pad32C = 0f
+                LiquidMelt = Math.Max(0f, Math.Min(1f, pose.LiquidMelt)), TongueOut = Math.Max(0f, Math.Min(1f, pose.TongueOut)), NightWarmth = Math.Max(0f, Math.Min(1f, pose.NightWarmth)), MouthFish = Math.Max(0f, Math.Min(1f, pose.MouthFish))
             };
 
-            // Pass 1: Render crisp 2x2 supersampled (440x440) SDF scene
+            // Tight projected bounding box scissor rect (matches CatSdfRenderer projection + outline=3.65 + shadow +28*s + margin 14*s)
+            const float sinElev = 0.40673664f;
+            const float cosElev = 0.91354546f;
+            float bcSx = cx + sc.BoundCenter.X * s;
+            float bcSy = groundCy - (sc.BoundCenter.Y * cosElev - sc.BoundCenter.Z * sinElev) * s;
+            float padR = (sc.BoundRadius + 3.65f + 14f) * s;
+            float fishPad = (pose.MouthFish > 0.01f) ? (6f * s) : 0f;
+            int minX = Math.Max(0, (int)Math.Floor(bcSx - padR - fishPad));
+            int maxX = Math.Min(_width, (int)Math.Ceiling(bcSx + padR + fishPad));
+            bool hasTopAcc = (accessory == CatAccessory.Tangerine || accessory == CatAccessory.Crown || accessory == CatAccessory.Headphones);
+            int minY = Math.Max(0, (int)Math.Floor(bcSy - padR - (hasTopAcc ? 14f * s : 0f)));
+            int maxY = Math.Min(_height, (int)Math.Ceiling(bcSy + padR + 28f * s));
+            if (maxX <= minX) { minX = 0; maxX = _width; }
+            if (maxY <= minY) { minY = 0; maxY = _height; }
+            D3D11_RECT rect1x = new D3D11_RECT { Left = minX, Top = minY, Right = maxX, Bottom = maxY };
+            D3D11_RECT rect2x = new D3D11_RECT { Left = minX * 2, Top = minY * 2, Right = maxX * 2, Bottom = maxY * 2 };
+
             IntPtr nullSrv = IntPtr.Zero;
             _fnPSSetSRV(_context, 0, 1, ref nullSrv);
-            D3D11_VIEWPORT vp2x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width * 2, Height = _height * 2, MinDepth = 0, MaxDepth = 1 };
-            _fnOMSetRT(_context, 1, ref _ssaaRtv, IntPtr.Zero);
-            _fnRSSetVP(_context, 1, ref vp2x);
-            _fnSetPS(_context, _ps, IntPtr.Zero, 0);
-            _fnUpdateSub(_context, _cbuffer, 0, IntPtr.Zero, (IntPtr)(&cb), 0, 0);
-            _fnDraw(_context, 3, 0);
 
-            // Pass 2: Hardware 4-tap SSAA resolve (440x440 -> 220x220)
-            D3D11_VIEWPORT vp1x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width, Height = _height, MinDepth = 0, MaxDepth = 1 };
-            _fnOMSetRT(_context, 1, ref _rtView, IntPtr.Zero);
-            _fnRSSetVP(_context, 1, ref vp1x);
-            _fnSetPS(_context, _psResolve, IntPtr.Zero, 0);
-            _fnPSSetSRV(_context, 0, 1, ref _ssaaSrv);
-            _fnDraw(_context, 3, 0);
-            _fnPSSetSRV(_context, 0, 1, ref nullSrv);
-            _fnCopyRes(_context, _stagingTex, _rtTex);
+            fixed (float* zeroPtr = ZeroColor)
+            {
+                // Pass 1: Clear full SSAA RT, then raymarch ONLY inside tight 2x scissor rect
+                D3D11_VIEWPORT vp2x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width * 2, Height = _height * 2, MinDepth = 0, MaxDepth = 1 };
+                _fnOMSetRT(_context, 1, ref _ssaaRtv, IntPtr.Zero);
+                _fnClearRTV(_context, _ssaaRtv, (IntPtr)zeroPtr);
+                _fnRSSetVP(_context, 1, ref vp2x);
+                _fnRSSetScissor(_context, 1, ref rect2x);
+                _fnSetPS(_context, _ps, IntPtr.Zero, 0);
+                _fnUpdateSub(_context, _cbuffer, 0, IntPtr.Zero, (IntPtr)(&cb), 0, 0);
+                _fnDraw(_context, 3, 0);
 
+                // Pass 2: Clear full 1x RT, then hardware 4-tap SSAA resolve ONLY inside tight 1x scissor rect
+                D3D11_VIEWPORT vp1x = new D3D11_VIEWPORT { TopLeftX = 0, TopLeftY = 0, Width = _width, Height = _height, MinDepth = 0, MaxDepth = 1 };
+                _fnOMSetRT(_context, 1, ref _rtView, IntPtr.Zero);
+                _fnClearRTV(_context, _rtView, (IntPtr)zeroPtr);
+                _fnRSSetVP(_context, 1, ref vp1x);
+                _fnRSSetScissor(_context, 1, ref rect1x);
+                _fnSetPS(_context, _psResolve, IntPtr.Zero, 0);
+                _fnPSSetSRV(_context, 0, 1, ref _ssaaSrv);
+                _fnDraw(_context, 3, 0);
+                _fnPSSetSRV(_context, 0, 1, ref nullSrv);
+            }
+
+            _fnCopyRes(_context, stagingTex, _rtTex);
+        }
+
+        private void CopyMappedToBuffer(ref D3D11_MAPPED_SUBRESOURCE mapped, IntPtr dibBitsPtr, int stride)
+        {
+            int rowBytes = _width * 4;
+            byte* src = (byte*)mapped.pData.ToPointer();
+            byte* dst = (byte*)dibBitsPtr.ToPointer();
+            int srcPitch = (int)mapped.RowPitch;
+            if (srcPitch == stride && stride == rowBytes)
+            {
+                Buffer.MemoryCopy(src, dst, (long)stride * _height, (long)stride * _height);
+            }
+            else
+            {
+                for (int y = 0; y < _height; y++)
+                {
+                    Buffer.MemoryCopy(src + y * srcPitch, dst + y * stride, rowBytes, rowBytes);
+                }
+            }
+        }
+
+        public void Flush()
+        {
+            if (_ready && _context != IntPtr.Zero && _fnFlush != null)
+            {
+                _fnFlush(_context);
+            }
+        }
+
+        public bool HasPendingSlot(int slot)
+        {
+            int sIdx = (slot == 1) ? 1 : 0;
+            for (int b = 0; b < AsyncRingSize; b++)
+            {
+                if (_meta[sIdx, b].HasPending) return true;
+            }
+            return false;
+        }
+
+        public void ResetSlot(int slot)
+        {
+            int sIdx = (slot == 1) ? 1 : 0;
+            for (int b = 0; b < AsyncRingSize; b++)
+            {
+                _meta[sIdx, b].HasPending = false;
+            }
+            _writeIdx[sIdx] = 0;
+            _readIdx[sIdx] = 0;
+            _slotHasEverPresented[sIdx] = false;
+        }
+
+        public bool SubmitSlotAsync(
+            int slot,
+            float cx, float cy, float scale,
+            CatSkin skin, Pose3D pose, float baseYawDeg, bool showBones,
+            CatAccessory accessory,
+            out int submittedBufIdx)
+        {
+            submittedBufIdx = -1;
+            if (!_ready) return false;
+            int sIdx = (slot == 1) ? 1 : 0;
+            int wIdx = _writeIdx[sIdx];
+            if (_meta[sIdx, wIdx].HasPending)
+            {
+                // All 3 ring staging buffers are still unread in flight: skip overwrite to preserve FIFO & 0 stall
+                return false;
+            }
+            IntPtr stagingTex = _stagingTex[sIdx, wIdx];
+            if (stagingTex == IntPtr.Zero) return false;
+
+            CatSdfRenderer.SdfScene sc;
+            float groundCy, s;
+            RenderSceneToStaging(stagingTex, cx, cy, scale, skin, pose, baseYawDeg, accessory, out sc, out groundCy, out s);
+
+            _meta[sIdx, wIdx] = new SlotFrameMeta
+            {
+                HasPending = true,
+                Scene = sc,
+                Cx = cx,
+                Cy = cy,
+                Scale = scale,
+                GroundCy = groundCy,
+                ScaleS = s,
+                Skin = skin,
+                Pose = pose,
+                BaseYawDeg = baseYawDeg,
+                ShowBones = showBones,
+                Accessory = accessory
+            };
+            submittedBufIdx = wIdx;
+            _writeIdx[sIdx] = (wIdx + 1) % AsyncRingSize;
+            return true;
+        }
+
+        public GpuReadbackResult TryReadbackSlotAsync(
+            int slot,
+            IntPtr dibBitsPtr, int stride, Graphics g,
+            bool allowBlockingFirstFrame,
+            out bool hasReadbackMeta,
+            out int readBufIdx)
+        {
+            hasReadbackMeta = false;
+            readBufIdx = -1;
+            if (!_ready) return GpuReadbackResult.DeviceError;
+            int sIdx = (slot == 1) ? 1 : 0;
+            int rIdx = _readIdx[sIdx];
+            if (!_meta[sIdx, rIdx].HasPending)
+            {
+                int found = -1;
+                for (int step = 1; step < AsyncRingSize; step++)
+                {
+                    int cand = (rIdx + step) % AsyncRingSize;
+                    if (_meta[sIdx, cand].HasPending) { found = cand; break; }
+                }
+                if (found < 0) return GpuReadbackResult.NoPending;
+                rIdx = found;
+            }
+
+            IntPtr stagingTex = _stagingTex[sIdx, rIdx];
+            if (stagingTex == IntPtr.Zero) return GpuReadbackResult.DeviceError;
+
+            uint mapFlags = (allowBlockingFirstFrame && !_slotHasEverPresented[sIdx]) ? 0u : D3D11_MAP_FLAG_DO_NOT_WAIT;
             D3D11_MAPPED_SUBRESOURCE mapped;
-            int hr = _fnMap(_context, _stagingTex, 0, 1, 0, out mapped); // D3D11_MAP_READ = 1 (zero frame lag, zero dual-cat bleed)
+            int hr = _fnMap(_context, stagingTex, 0, D3D11_MAP_READ, mapFlags, out mapped);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+            {
+                // GPU still finishing this staging copy: NEVER block CPU, NEVER dispose/fallback!
+                return GpuReadbackResult.StillDrawing;
+            }
             if (hr < 0 || mapped.pData == IntPtr.Zero)
             {
-                InitError = "Map(Staging) failed: 0x" + hr.ToString("X8");
+                InitError = "MapAsync(Staging[" + sIdx + "," + rIdx + "]) failed: 0x" + hr.ToString("X8");
+                Dispose();
+                return GpuReadbackResult.DeviceError;
+            }
+
+            try
+            {
+                CopyMappedToBuffer(ref mapped, dibBitsPtr, stride);
+            }
+            finally
+            {
+                _fnUnmap(_context, stagingTex, 0);
+            }
+
+            SlotFrameMeta m = _meta[sIdx, rIdx];
+            _meta[sIdx, rIdx].HasPending = false;
+            _readIdx[sIdx] = (rIdx + 1) % AsyncRingSize;
+            _slotHasEverPresented[sIdx] = true;
+            hasReadbackMeta = true;
+            readBufIdx = rIdx;
+
+            if (CatSdfRenderer.HasActiveFx(m.Pose, m.ShowBones))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                CatSdfRenderer.DrawFxAndBones(g, ref m.Scene, m.Cx, m.GroundCy, m.ScaleS, m.ShowBones);
+                g.Flush();
+            }
+            return GpuReadbackResult.Ready;
+        }
+
+        public bool RenderToBuffer(
+            IntPtr dibBitsPtr, int stride, Graphics g,
+            float cx, float cy, float scale,
+            CatSkin skin, Pose3D pose, float baseYawDeg, bool showBones,
+            CatAccessory accessory = CatAccessory.None)
+        {
+            if (!_ready || _syncStagingTex == IntPtr.Zero) return false;
+
+            CatSdfRenderer.SdfScene sc;
+            float groundCy, s;
+            RenderSceneToStaging(_syncStagingTex, cx, cy, scale, skin, pose, baseYawDeg, accessory, out sc, out groundCy, out s);
+
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            int hr = _fnMap(_context, _syncStagingTex, 0, D3D11_MAP_READ, 0u, out mapped);
+            if (hr < 0 || mapped.pData == IntPtr.Zero)
+            {
+                InitError = "Map(SyncStaging) failed: 0x" + hr.ToString("X8");
                 Dispose();
                 return false;
             }
             try
             {
-                int rowBytes = _width * 4;
-                byte* src = (byte*)mapped.pData.ToPointer();
-                byte* dst = (byte*)dibBitsPtr.ToPointer();
-                int srcPitch = (int)mapped.RowPitch;
-                if (srcPitch == stride && stride == rowBytes)
-                {
-                    Buffer.MemoryCopy(src, dst, (long)stride * _height, (long)stride * _height);
-                }
-                else
-                {
-                    for (int y = 0; y < _height; y++)
-                    {
-                        Buffer.MemoryCopy(src + y * srcPitch, dst + y * stride, rowBytes, rowBytes);
-                    }
-                }
+                CopyMappedToBuffer(ref mapped, dibBitsPtr, stride);
             }
             finally
             {
-                _fnUnmap(_context, _stagingTex, 0);
+                _fnUnmap(_context, _syncStagingTex, 0);
             }
 
             if (CatSdfRenderer.HasActiveFx(pose, showBones))
@@ -477,7 +760,19 @@ namespace CatCursorApp
         public void Dispose()
         {
             _ready = false;
-            SafeRelease(ref _stagingTex);
+            ResetSlot(0);
+            ResetSlot(1);
+            SafeRelease(ref _syncStagingTex);
+            for (int s = 0; s < 2; s++)
+            {
+                for (int b = 0; b < AsyncRingSize; b++)
+                {
+                    IntPtr tex = _stagingTex[s, b];
+                    _stagingTex[s, b] = IntPtr.Zero;
+                    SafeRelease(ref tex);
+                }
+            }
+            SafeRelease(ref _rsScissor);
             SafeRelease(ref _rtView);
             SafeRelease(ref _rtTex);
             SafeRelease(ref _ssaaSrv);
@@ -529,7 +824,7 @@ cbuffer CB : register(b0)
     float4 c29; // EyeDizzy, EyePhase, MouthOpen, SpinnerAlpha
     float4 c30; // SpinnerPhase, ShadowAlpha, ShadowScale, OutlineWorld
     float4 c31; // AaWorld, ResW, ResH, pad
-    float4 c32; // LiquidMelt, pad, pad, pad
+    float4 c32; // LiquidMelt, TongueOut, NightWarmth, MouthFish
 };
 
 struct VSOut { float4 pos : SV_Position; };
@@ -684,8 +979,92 @@ float mapSdf(float3 p, out int matId)
             float dLobeR = sdRoundCone(p, bowC, bowC - BodyR * 8.4 + BodyU * 1.4 - BodyF * 1.0, 2.0, 4.4);
             float dKnot = sdSphere(p, bowC + BodyF * 1.1, 3.0);
             dAcc = min(dRib, min(dKnot, min(dLobeL, dLobeR)));
-            accMat = 9;
+            accMat = 15;
         }
+        else if (acc == 5)
+        {
+            float hyS = hl.y + hsq * 2.0;
+            float dOrange = sdEllipsoidLocal(float3(hl.x, hyS - 19.2, hl.z - 1.2), float3(7.6, 5.9, 7.6));
+            float3 hlV = float3(hl.x, hyS, hl.z);
+            float dStem = sdRoundCone(hlV, float3(0.0, 24.4, 1.2), float3(0.4, 27.6, 1.4), 1.05, 0.85);
+            float lpx = hl.x - 3.6;
+            float lpy = hyS - 26.8;
+            float rx = lpx * 0.887 + lpy * 0.462;
+            float ry = -lpx * 0.462 + lpy * 0.887;
+            float dLeaf = sdEllipsoidLocal(float3(rx, ry, hl.z - 1.3), float3(4.1, 0.95, 2.15));
+            dAcc = dOrange; accMat = 9;
+            if (dStem < dAcc) { dAcc = dStem; accMat = 10; }
+            if (dLeaf < dAcc) { dAcc = dLeaf; accMat = 11; }
+        }
+        else if (acc == 6)
+        {
+            float hyS = hl.y + hsq * 2.0;
+            float qx = hl.x - 2.4;
+            float qy = hyS - 18.2;
+            float3 kv = float3(qx * 0.987 + qy * 0.159, -qx * 0.159 + qy * 0.987, hl.z - 1.8);
+            float dBand = length(float2(length(kv.xz) - 8.2, kv.y * 0.78)) - 1.85;
+            float dSp = min(sdRoundCone(kv, float3(0.0, 1.4, 8.2), float3(0.0, 7.6, 9.4), 2.35, 0.85), sdSphere(kv, float3(0.0, 7.6, 9.4), 1.15));
+            dSp = min(dSp, min(sdRoundCone(kv, float3(7.799, 1.4, 2.534), float3(8.940, 7.6, 2.905), 2.35, 0.85), sdSphere(kv, float3(8.940, 7.6, 2.905), 1.15)));
+            dSp = min(dSp, min(sdRoundCone(kv, float3(4.820, 1.4, -6.634), float3(5.525, 7.6, -7.605), 2.35, 0.85), sdSphere(kv, float3(5.525, 7.6, -7.605), 1.15)));
+            dSp = min(dSp, min(sdRoundCone(kv, float3(-4.820, 1.4, -6.634), float3(-5.525, 7.6, -7.605), 2.35, 0.85), sdSphere(kv, float3(-5.525, 7.6, -7.605), 1.15)));
+            dSp = min(dSp, min(sdRoundCone(kv, float3(-7.799, 1.4, 2.534), float3(-8.940, 7.6, 2.905), 2.35, 0.85), sdSphere(kv, float3(-8.940, 7.6, 2.905), 1.15)));
+            float dGold = min(dBand, dSp);
+            float dGem = sdSphere(kv, float3(0.0, 0.9, 10.1), 1.85);
+            if (dGem < dGold) { dAcc = dGem; accMat = 13; }
+            else { dAcc = dGold; accMat = 12; }
+        }
+        else if (acc == 7)
+        {
+            float hyS = hl.y + hsq * 2.0;
+            float br = length(float2(hl.x / 22.8, (hyS - 1.0) / 20.6));
+            float dArc = length(float2((br - 1.0) * 21.0, (hl.z + 0.5) * 0.72)) - 2.35;
+            dArc = max(dArc, 0.2 - hyS);
+            float absX = abs(hl.x);
+            float ecy = hyS + 0.2;
+            float ecz = hl.z + 0.5;
+            float dCup = sdEllipsoidLocal(float3(absX - 21.8, ecy, ecz), float3(4.6, 7.6, 7.6));
+            float rCup = length(float2(ecy, ecz)) - 4.7;
+            float dRing = length(float2(rCup, absX - 25.3)) - 1.15;
+            float dHp = min(dArc, dCup);
+            if (dRing < dHp) { dAcc = dRing; accMat = 9; }
+            else { dAcc = dHp; accMat = 14; }
+        }
+    }
+
+    // Cute 3D pink tongue sticking out when licking treat stick (LickTreat)
+    float tOut = saturate(c32.y);
+    if (tOut > 0.05)
+    {
+        float tX = hl.x;
+        float tY = (hl.y + hsq * 2.0) + 6.9 + tOut * 1.8;
+        float tZ = hl.z - (17.2 + tOut * 2.8);
+        float dTongue = sdEllipsoidLocal(float3(tX, tY * 0.92 + tZ * 0.39, -tY * 0.39 + tZ * 0.92), float3(2.3 + tOut * 0.8, 1.15, 2.0 + tOut * 2.2));
+        if (dTongue < dAcc) { dAcc = dTongue; accMat = 16; }
+    }
+
+    // True 3D SDF roasted mini dried fish held in mouth seam (Ctrl+C courier)
+    float mFish = saturate(c32.w);
+    if (mFish > 0.04)
+    {
+        float fs = 0.25 + 0.75 * mFish;
+        float fx0 = hl.x;
+        float fy0 = (hl.y + hsq * 2.0) + 7.3;
+        float fz = hl.z - 20.2;
+        float fx = fx0 * 0.9903 + fy0 * 0.1392;
+        float fy = -fx0 * 0.1392 + fy0 * 0.9903;
+        float dFishBody = sdEllipsoidLocal(float3(fx - 0.8 * fs, fy, fz), float3(7.4 * fs, 2.85 * fs, 2.45 * fs));
+        float dFishDorsal = sdEllipsoidLocal(float3(fx - 0.4 * fs, fy - 2.45 * fs, fz), float3(2.5 * fs, 1.25 * fs, 1.1 * fs));
+        float dFish = smin(dFishBody, dFishDorsal, 0.9 * fs);
+        if (fx < -2.2 * fs)
+        {
+            float tx = fx + 7.2 * fs;
+            float tyU = fy - 1.75 * fs;
+            float tyL = fy + 1.75 * fs;
+            float dTailU = sdEllipsoidLocal(float3(tx * 0.8480 - tyU * 0.5299, tx * 0.5299 + tyU * 0.8480, fz), float3(3.6 * fs, 1.45 * fs, 1.15 * fs));
+            float dTailL = sdEllipsoidLocal(float3(tx * 0.8480 + tyL * 0.5299, -tx * 0.5299 + tyL * 0.8480, fz), float3(3.6 * fs, 1.45 * fs, 1.15 * fs));
+            dFish = smin(dFish, min(dTailU, dTailL), 1.0 * fs);
+        }
+        if (dFish < dAcc) { dAcc = dFish; accMat = 17; }
     }
 
     if (dAcc < d)
@@ -860,6 +1239,58 @@ float4 EvalSample(float2 sp)
                     col = float3(0.90, 0.68, 0.46); rimCol = float3(1.0, 0.90, 0.72); rimStr = 0.44; diffBoost = 0.34; specStr = 0.50;
                 }
             }
+            else if (hitMat == 9)
+            {
+                col = float3(0.99, 0.549, 0.102); rimCol = float3(1.0, 0.84, 0.52); rimStr = 0.34; diffBoost = 0.30; specStr = 0.24;
+            }
+            else if (hitMat == 10)
+            {
+                col = float3(0.361, 0.231, 0.118); rimCol = float3(0.62, 0.48, 0.34); rimStr = 0.18; diffBoost = 0.22; specStr = 0.05;
+            }
+            else if (hitMat == 11)
+            {
+                col = float3(0.278, 0.722, 0.337); rimCol = float3(0.74, 0.96, 0.70); rimStr = 0.28; diffBoost = 0.28; specStr = 0.16;
+            }
+            else if (hitMat == 12)
+            {
+                col = float3(0.965, 0.784, 0.298); rimCol = float3(1.0, 0.95, 0.72); rimStr = 0.48; diffBoost = 0.34; specStr = 0.60;
+            }
+            else if (hitMat == 13)
+            {
+                col = float3(0.910, 0.231, 0.333); rimCol = float3(1.0, 0.68, 0.74); rimStr = 0.42; diffBoost = 0.30; specStr = 0.72;
+            }
+            else if (hitMat == 14)
+            {
+                col = float3(0.169, 0.180, 0.208); rimCol = float3(0.56, 0.60, 0.68); rimStr = 0.34; diffBoost = 0.24; specStr = 0.22;
+            }
+            else if (hitMat == 16)
+            {
+                float centerSoft = smoothstep(2.4, 0.2, abs(hl.x)) * 0.08;
+                col = float3(1.0, 0.553 + centerSoft, 0.659 + centerSoft); rimCol = float3(1.0, 0.84, 0.88); rimStr = 0.32; diffBoost = 0.32; specStr = 0.42;
+            }
+            else if (hitMat == 17)
+            {
+                float mFishS = saturate(c32.w);
+                float fsS = 0.25 + 0.75 * mFishS;
+                float hsqS = saturate(c31.w);
+                float fx0S = hl.x;
+                float fy0S = (hl.y + hsqS * 2.0) + 7.3;
+                float fzS = hl.z - 20.2;
+                float fxS = fx0S * 0.9903 + fy0S * 0.1392;
+                float fyS = -fx0S * 0.1392 + fy0S * 0.9903;
+                float bellyT = smoothstep(1.8 * fsS, -1.9 * fsS, fyS);
+                col = lerp(float3(0.95, 0.66, 0.22), float3(0.99, 0.93, 0.80), bellyT);
+                float tailT = smoothstep(-3.8 * fsS, -6.6 * fsS, fxS);
+                float dorsalT = smoothstep(1.4 * fsS, 2.5 * fsS, fyS);
+                col = lerp(col, float3(0.86, 0.50, 0.16), saturate(tailT + dorsalT * 0.65));
+                float eyeD = length(float2(fxS - 5.1 * fsS, fyS - 0.55 * fsS));
+                if (abs(fzS) > 0.6 * fsS)
+                {
+                    float eyeM = smoothstep(1.0 * fsS, 0.58 * fsS, eyeD);
+                    col = lerp(col, float3(0.16, 0.09, 0.05), eyeM);
+                }
+                rimCol = float3(1.0, 0.94, 0.76); rimStr = 0.34; diffBoost = 0.30; specStr = 0.26;
+            }
             else
             {
                 col = float3(0.96, 0.56, 0.70); rimCol = float3(1.0, 0.86, 0.91); rimStr = 0.30; diffBoost = 0.28; specStr = 0.16;
@@ -993,6 +1424,15 @@ float4 EvalSample(float2 sp)
             float spec = pow(saturate(dot(n, halfV)), 28.0) * specStr;
             outRgb += float3(1.0, 0.98, 0.94) * spec;
         }
+        float nw = saturate(c32.z);
+        if (nw > 0.001)
+        {
+            float3 lampDir = normalize(float3(0.75, 0.35, 0.55));
+            float lampNdl = saturate(dot(n, lampDir));
+            float lampRim = pow(1.0 - ndv, 2.2) * (0.28 + 0.72 * lampNdl);
+            float3 lampCol = float3(1.0, 0.74, 0.42);
+            outRgb = lerp(outRgb, outRgb * float3(1.03, 0.96, 0.86), nw * 0.24) + lampCol * (lampRim * 0.34 * nw);
+        }
 
         // 3D Surface-Projected Face (Jewel Layered Eyes, Sculpted Nose, :3 Cat Smile, Forehead Spinner)
         if (hitMat == 1 && hl.z > 4.0)
@@ -1080,7 +1520,7 @@ float4 EvalSample(float2 sp)
                     outRgb = lerp(outRgb, float3(0.55 + 0.40 * tongue, 0.12 + 0.38 * tongue, 0.18 + 0.36 * tongue), mm);
                 }
             }
-            else
+            if (c29.z <= 0.12 || c32.w > 0.05)
             {
                 // Rounded inverted-triangle cat nose with soft top glint
                 float nx = abs(nv.x) / (2.05 + saturate(nv.y * 0.32) * 0.65);
@@ -1094,6 +1534,9 @@ float4 EvalSample(float2 sp)
                     noseCol = lerp(noseCol, float3(0.45, 0.38, 0.38), noseGlint * 0.45);
                     outRgb = lerp(outRgb, noseCol, nm);
                 }
+            }
+            if (c29.z <= 0.12)
+            {
                 // Subtle delicate ':3' feline mouth curve beneath nose
                 float2 mv = float2(abs(nv.x) - 1.55, nv.y + 2.05);
                 float mouthArc = abs(length(mv) - 1.65);

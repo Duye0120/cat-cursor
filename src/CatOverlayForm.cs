@@ -16,6 +16,11 @@ namespace CatCursorApp
     public partial class CatOverlayForm : Form
     {
         private const int CanvasPx = 220;
+        private readonly CatOverlayForm _host;
+        private bool IsPrimary { get { return _host == null; } }
+        private int SlotIndex { get { return IsPrimary ? 0 : 1; } }
+        private CatOverlayForm HostRoot { get { return _host ?? this; } }
+        private CatOverlayForm _topCat;
         private readonly VolumeWatcher _volumeWatcher;
         private GpuSdfRenderer _gpuSdf;
         private Thread _vsyncThread;
@@ -23,7 +28,7 @@ namespace CatCursorApp
         private volatile bool _isCalmIdle = false;
         private volatile bool _hiddenForFullscreen = false;
         private int _vsyncPosted = 0;
-        private PartnerCatForm _partnerCat;
+        private CatOverlayForm _partnerCat;
         private IntPtr _cachedHwnd = IntPtr.Zero;
         private IntPtr _cachedHMon = IntPtr.Zero;
         private Rectangle _cachedWorkArea = new Rectangle(0, 0, 1920, 1080);
@@ -31,6 +36,30 @@ namespace CatCursorApp
         private bool _rawInputRegistered = false;
         private IntPtr _rawBuf = IntPtr.Zero;
         private const int RawBufSize = 256;
+
+        // Partner delayed duet event queues (gives natural 0.07~0.13s offset on typing & ~0.10s on volume meow)
+        private float _delayedKeyTimer = 0f;
+        private int _delayedKeyNormal = 0;
+        private int _delayedKeyEnter = 0;
+        private int _delayedKeyBackspace = 0;
+        private float _delayedVolTimer = 0f;
+        private int _delayedVolMilli = 500;
+        private bool _delayedVolPending = false;
+
+        private GpuSdfRenderer SharedGpu { get { return HostRoot._gpuSdf; } }
+        private WindowZOrderSnapshot SharedSnapshot { get { return HostRoot._windowSnapshot; } }
+        private CaretTracker SharedCaret { get { return HostRoot._caretTracker; } }
+        private Stopwatch SharedClock { get { return HostRoot._clock; } }
+        private IntPtr PrimaryHwnd { get { return HostRoot.IsHandleCreated ? HostRoot.Handle : IntPtr.Zero; } }
+        private IntPtr PartnerHwnd
+        {
+            get
+            {
+                CatOverlayForm p = HostRoot._partnerCat;
+                return (p != null && !p.IsDisposed && p.IsHandleCreated) ? p.Handle : IntPtr.Zero;
+            }
+        }
+        private IntPtr SharedSettingsHwnd { get { return HostRoot.GetSettingsHwnd(); } }
 
         private readonly IntPtr _waitCursor;
         private readonly IntPtr _appStartingCursor;
@@ -54,9 +83,49 @@ namespace CatCursorApp
         private float _scale = 0.78f;
         private bool _soundEnabled = false;
         private bool _keyboardEnabled = true;
+        internal bool _autoBigEggsEnabled = false;
         private bool _fatigueEnabled = true;
         private bool _dualCatEnabled = false;
         private int _partnerSkinOverride = -1; // -1 = Smart Auto-Pair (Siamese <-> DarkTabby, Black <-> Orange)
+        private string _partnerPersonalitySetting = "Auto"; // "" / "Auto" = auto contrast pairing
+        private CatAccessory _partnerAccessory = CatAccessory.None;
+        private int _lastPresentedWinX = int.MinValue, _lastPresentedWinY = int.MinValue;
+
+        // Subtle dual-cat social skits (host-only coordinator)
+        private float _socialSkitCooldown = 32f;
+        private int _socialSkitKind = 0; // 0=none, 1=CuddleNuzzle, 2=PlayfulTap
+        private float _socialSkitTimer = 0f;
+        private int _socialSkitInitiator = 0; // 0=primary, 1=partner
+        private bool _socialSkitPartnerHit = false;
+        private bool _socialSkitOwnsOverride = false;
+        private float _socialSkitTargetAX = 0f, _socialSkitTargetAY = 0f;
+        private float _socialSkitTargetBX = 0f, _socialSkitTargetBY = 0f;
+
+        private struct GpuPostMeta
+        {
+            public bool PortalActive;
+            public float PortalOpen;
+            public bool CatVisible;
+            public bool CarrySnapActive;
+            public float CarrySnapDx;
+            public float CarrySnapDy;
+            public bool ReviveActive;
+            public float ReviveP;
+            public float ReviveHopY;
+            public bool HaloActive;
+            public float HaloAlpha;
+            public float HaloHopOffset;
+            public float Scale;
+            public float GlobalTime;
+            public float PeekRotDeg;
+            public bool MusicNoteActive;
+            public float MusicNoteAge;
+            public int MusicNoteGlyph;
+            public float MusicNoteSide;
+            public bool MusicNoteGold;
+            public bool UmbrellaActive;
+        }
+        private readonly GpuPostMeta[] _gpuPostMeta = new GpuPostMeta[3];
         private bool _perchEnabled = true;
         private bool _shooEnabled = true;
         private bool _fullClickThrough = false;
@@ -99,6 +168,7 @@ namespace CatCursorApp
         private float _perchHopArcH = 0f;
         private bool _perchPopLandedSquash = false;
         private readonly WindowAnchorTracker _windowAnchor = new WindowAnchorTracker();
+        private readonly WindowZOrderSnapshot _windowSnapshot = new WindowZOrderSnapshot();
 
         // Drag-to-Drop "Self-Play Standby Mode":
         // When user deliberately picks up & drops the cat aside (busy working), it NEVER auto-chases back;
@@ -318,9 +388,62 @@ namespace CatCursorApp
         private ReleaseInfo _availableRelease = null;
         private SettingsForm _settingsForm = null;
         private ToolStripMenuItem _miSiamese, _miDarkTabby;
-        private ToolStripMenuItem _miAccNone, _miAccBell, _miAccScarf, _miAccShades, _miAccBow;
+        private ToolStripMenuItem _miFishBalance, _miFeedTreat, _miLaserToggle, _miScreenGlass;
+        private ToolStripMenuItem[] _miAccItems;
         private ToolStripMenuItem _miSelfPlayAction, _miShooAction, _miClickThrough, _miMuteSound, _miPause, _miUpdate;
         private ToolStripMenuItem _miPersAloof, _miPersCurious, _miPersClingy, _miPersLazy, _miPersChaotic;
+        private ToolStripMenuItem _miDualCatToggle, _miPartnerPersSub, _miPartnerAccSub;
+        private ToolStripMenuItem[] _miPartnerPersItems, _miPartnerAccItems;
+
+        // Fish-treat economy & shared unlocked accessory pool (host is source of truth)
+        private int _fishTreats = 12;
+        private readonly HashSet<CatAccessory> _unlockedAccessories = new HashSet<CatAccessory>();
+        private readonly HashSet<string> _discoveredEggs = new HashSet<string>(StringComparer.Ordinal);
+        private string _lastDailyFishDate = "";
+        private bool _pendingInitialFishSave = false;
+        private int _fishKeyAccum = 0;
+        private float _fishPurrCooldown = 0f;
+        private float _fishEggCooldown = 0f;
+
+        // Soul easter egg: Treat Stick overlay & dual-cat feeding coordinator (host-owned)
+        private TreatStickForm _treatStickForm = null;
+        private bool _treatActive = false;
+        private bool _treatStartedEating = false;
+        private bool _treatPopFading = false;
+        private float _treatPopTimer = 0f;
+        private float _treatProgress = 0f;
+        private float _treatIdleTimer = 0f;
+        private float _treatPurrSoundTimer = 0f;
+        private float _treatTipX = 0f, _treatTipY = 0f;
+        private int _pendingTreatCancel = 0;
+
+        // Per-cat treat-stick state
+        private bool _treatParticipant = false;
+        private bool _treatLickingNow = false;
+        private float _treatPhaseOffset = 0f;
+
+        // Wave 3: Laser Pointer mode coordinator (host-owned)
+        private LaserDotForm _laserDotForm = null;
+        private bool _laserActive = false;
+        private float _laserDotX = 0f, _laserDotY = 0f;
+        private float _laserIdleTime = 0f;
+        private float _laserHuntTime = 0f;
+        private float _laserLastMouseX = 0f, _laserLastMouseY = 0f;
+        private float _laserMouseSpeed = 0f;
+        private int _pendingLaserCancel = 0;
+
+        // Per-cat laser hunt & post-off confused search state
+        private float _laserConfusedTimer = 0f;
+        private float _laserConfusedDur = 1.4f;
+        private float _laserBatCooldown = 0f;
+        private float _laserSkidCooldown = 0f;
+        private float _laserSkidTimer = 0f;
+        private float _laserSkidDirX = 1f, _laserSkidDirY = 0f;
+        private float _laserSkidSpeed = 0f;
+        private float _laserRunTime = 0f;
+        private float _laserPeakSpeed = 0f;
+        private bool _laserWasHunting = false;
+        private float _laserApproachDirX = 1f, _laserApproachDirY = 0f;
 
         private string T(string zh, string en) { return _isChinese ? zh : en; }
 
@@ -384,6 +507,12 @@ namespace CatCursorApp
             _isFirstRun = !File.Exists(GetSettingsPath());
             LoadSettings();
             RollAllBehaviorBudgets();
+            InitLifeTimers();
+
+            // Zero-permission WASAPI render output peak watcher for Music Vibe Companion
+            _musicWatcher = new MusicOutputWatcher();
+            _musicWatcher.Enabled = _musicVibeEnabled;
+            _musicWatcher.Start();
 
             // Tray icon & menu
             _tray = new NotifyIcon();
@@ -405,6 +534,11 @@ namespace CatCursorApp
                     }
                 }
             }
+            if (_pendingInitialFishSave)
+            {
+                _pendingInitialFishSave = false;
+                SaveSettings();
+            }
 
             // Trim one-time startup buffers (WAV synthesis, tray icon) so steady working set stays lean
             GC.Collect(2, GCCollectionMode.Optimized);
@@ -421,6 +555,9 @@ namespace CatCursorApp
             // Initialize hardware Direct3D 11 GPU SDF raymarcher (zero-stutter ~0.3ms/frame; automatic CPU fallback)
             _gpuSdf = new GpuSdfRenderer(CanvasPx, CanvasPx);
 
+            // Warm up background Z-order window snapshot asynchronously (0 UI thread EnumWindows/DWM IPC)
+            _windowSnapshot.RequestRefreshAsync(0.0, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+
             // DWM VSync-locked animation loop (exact display refresh sync — zero WM_TIMER beat stutter!)
             _clock.Start();
             _lastClockSec = 0.0;
@@ -430,10 +567,754 @@ namespace CatCursorApp
             StartDelayedUpdateCheck();
         }
 
+        // Isomorphic partner cat constructor: shares host's GPU (slot 1), window snapshot, caret tracker,
+        // VSync loop, Raw Input, VolumeWatcher & settings; owns independent HWND, DIB, physics, state machine & anchor.
+        internal CatOverlayForm(CatOverlayForm host)
+        {
+            _host = host;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            Width = CanvasPx;
+            Height = CanvasPx;
+
+            InitPersistentSurface();
+            _waitCursor = host._waitCursor;
+            _appStartingCursor = host._appStartingCursor;
+
+            _globalTime = 0.73f; // natural breathing/blinking phase offset so two cats never move like clones
+            SyncConfigFromHost();
+            RollAllBehaviorBudgets();
+            InitLifeTimers();
+            ResetNear(host._catX, host._catY, host._scale);
+        }
+
+        internal static CatPersonality ResolvePartnerPersonality(CatPersonality mainPersonality, string overrideSetting)
+        {
+            if (!string.IsNullOrEmpty(overrideSetting) && !string.Equals(overrideSetting, "Auto", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(overrideSetting, "Aloof", StringComparison.OrdinalIgnoreCase)) return CatPersonality.Aloof;
+                if (string.Equals(overrideSetting, "Curious", StringComparison.OrdinalIgnoreCase)) return CatPersonality.Curious;
+                if (string.Equals(overrideSetting, "Clingy", StringComparison.OrdinalIgnoreCase)) return CatPersonality.Clingy;
+                if (string.Equals(overrideSetting, "Lazy", StringComparison.OrdinalIgnoreCase)) return CatPersonality.Lazy;
+                if (string.Equals(overrideSetting, "Chaotic", StringComparison.OrdinalIgnoreCase)) return CatPersonality.Chaotic;
+            }
+            // Auto contrast pairing: lively main -> lazy partner; lazy/aloof main -> clingy partner
+            if (mainPersonality == CatPersonality.Curious || mainPersonality == CatPersonality.Clingy || mainPersonality == CatPersonality.Chaotic)
+                return CatPersonality.Lazy;
+            return CatPersonality.Clingy;
+        }
+
+        internal void SyncConfigFromHost()
+        {
+            if (IsPrimary) return;
+            CatSkin nextSkin = PartnerCatForm.ResolvePartnerSkin(_host._skin, _host._partnerSkinOverride);
+            CatPersonality nextPers = _host.EffectivePartnerPersonality;
+            CatAccessory nextAcc = _host._partnerAccessory;
+            bool visualChanged = (_skin != nextSkin)
+                                 || (_accessory != nextAcc)
+                                 || (Math.Abs(_scale - _host._scale) > 0.001f)
+                                 || (_showBones != _host._showBones);
+            bool persChanged = (_personality != nextPers);
+            _skin = nextSkin;
+            _customSkin = null;
+            _savedCustomSkinName = null;
+            _accessory = nextAcc;
+            _scale = _host._scale;
+            _personality = nextPers;
+            _followMode = _host._followMode;
+            _soundEnabled = _host._soundEnabled;
+            _keyboardEnabled = _host._keyboardEnabled;
+            _fatigueEnabled = _host._fatigueEnabled;
+            _perchEnabled = _host._perchEnabled;
+            _shooEnabled = _host._shooEnabled;
+            _catBoxEnabled = _host._catBoxEnabled;
+            _musicVibeEnabled = _host._musicVibeEnabled;
+            if (!_musicVibeEnabled) _musicNoteActive = false;
+            if (!_catBoxEnabled && _boxPhase != 0) ExitCatBox(true);
+            _fullClickThrough = _host._fullClickThrough;
+            _autoHideFullscreen = _host._autoHideFullscreen;
+            _showBones = _host._showBones;
+            _isChinese = _host._isChinese;
+            _paused = _host._paused;
+            _hiddenForFullscreen = _host._hiddenForFullscreen;
+            if (persChanged)
+            {
+                RollAllBehaviorBudgets();
+            }
+            if (!_fatigueEnabled)
+            {
+                _stamina = 1.0f;
+                _isExhausted = false;
+            }
+            if (_fullClickThrough)
+            {
+                _scruffPending = false;
+                _pressOwnedByCat = false;
+                SetClickThrough(true);
+            }
+            if (!_perchEnabled && _perchPhase != 0 && !_selfPlayMode)
+            {
+                _perchPhase = 0;
+                _perchTravelMode = 0;
+                _perchTravelTargetWindow = false;
+                _windowAnchor.Detach();
+            }
+            if (!_shooEnabled && _shooPhase != 0)
+            {
+                RecallFromCorner(false);
+            }
+            if (visualChanged)
+            {
+                if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
+                _paperCatDirty = true;
+                _forceRender = true;
+            }
+        }
+
+        internal void ResetNear(float mainX, float mainY, float scale)
+        {
+            _catX = mainX - 62f * scale;
+            _catY = mainY + 4f * scale;
+            _catVx = 0f;
+            _catVy = 0f;
+            _catSpeedSmooth = 0f;
+            _prevCatSpeed = 0f;
+            _yawDeg = -18f;
+            _targetYawDeg = -18f;
+            _lookTargetX = 0f;
+            _lookTargetY = 0f;
+            _stamina = 1.0f;
+            _isExhausted = false;
+            _isChasing = false;
+            _settlingCircle = false;
+            _overrideDuration = 0f;
+            _carryPhase = 0;
+            _carrySnapActive = false;
+            _carrySnapSettling = false;
+            _scruffPending = false;
+            _pressOwnedByCat = false;
+            _perchPhase = 0;
+            _perchTravelMode = 0;
+            _perchTravelTargetWindow = false;
+            _selfPlayMode = false;
+            _shooPhase = 0;
+            _flingPhase = 0;
+            _pouncePhase = 0;
+            _skidPhase = 0;
+            _laserConfusedTimer = 0f;
+            _laserBatCooldown = 0f;
+            _laserSkidCooldown = 0f;
+            _laserSkidTimer = 0f;
+            _laserRunTime = 0f;
+            _laserPeakSpeed = 0f;
+            _laserWasHunting = false;
+            _windowAnchor.Detach();
+            ResetLiquidAndCrushState();
+            _delayedKeyTimer = 0f;
+            _delayedKeyNormal = 0;
+            _delayedKeyEnter = 0;
+            _delayedKeyBackspace = 0;
+            _delayedVolTimer = 0f;
+            _delayedVolPending = false;
+            _lastPresentedWinX = int.MinValue;
+            _lastPresentedWinY = int.MinValue;
+            if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
+            _paperCatDirty = true;
+            _forceRender = true;
+        }
+
+        internal bool ToggleTreatStick()
+        {
+            if (!IsPrimary) return _host.ToggleTreatStick();
+            if (_treatActive)
+            {
+                CancelTreatStick(!_treatStartedEating);
+                return true;
+            }
+            if (_paused || _hiddenForFullscreen) return false;
+            if (_fishTreats < TreatStickCost) return false;
+
+            // Strict 3-way mutual exclusion: silently turn off laser pointer / yarn ball
+            if (_laserActive)
+            {
+                StopLaserPointer(false);
+            }
+            if (_yarnActive)
+            {
+                StopYarnBall(true);
+            }
+
+            _fishTreats -= TreatStickCost;
+            SaveSettings();
+
+            _treatActive = true;
+            _treatStartedEating = false;
+            _treatPopFading = false;
+            _treatPopTimer = 0f;
+            _treatProgress = 0f;
+            _treatIdleTimer = 0f;
+            _treatPurrSoundTimer = 0f;
+            CancelSocialSkit();
+            CancelClipCourier();
+            CancelScreenGlass();
+            CancelFishTug();
+            CancelSpiderRightingAll(true);
+
+            InterruptForTreatStick(this, 0f);
+            if (_dualCatEnabled && _partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+            {
+                InterruptForTreatStick(_partnerCat, 0.12f);
+            }
+
+            Native.POINT cur;
+            Native.GetCursorPos(out cur);
+            Rectangle wa = GetWorkAreaFast(cur);
+            if (_treatStickForm == null || _treatStickForm.IsDisposed)
+            {
+                _treatStickForm = new TreatStickForm();
+            }
+            _treatStickForm.UpdateStick(cur.x, cur.y, wa, 0f, _globalTime, 1f, 1f, out _treatTipX, out _treatTipY);
+            EnsureCatOnTop(_topCat ?? this, true);
+            SyncCatBoxZOrder();
+            RefreshFishUi(false);
+            return true;
+        }
+
+        private void ClearPendingCatPress()
+        {
+            Interlocked.Exchange(ref _pendingCatPress, 0);
+        }
+
+        private void InterruptForTreatStick(CatOverlayForm cat, float phaseOffset)
+        {
+            if (cat == null || cat.IsDisposed) return;
+            cat._shooPhase = 0;
+            cat._selfPlayMode = false;
+            cat._perchPhase = 0;
+            cat._perchTravelMode = 0;
+            cat._perchTravelTargetWindow = false;
+            cat.ExitCatBox(true);
+            cat.CancelPeekaboo(true);
+            cat.CancelWelcomeBack();
+            cat._pouncePhase = 0;
+            cat._pounceArcLift = 0f;
+            cat._skidPhase = 0;
+            cat._carryPhase = 0;
+            cat._carrySnapActive = false;
+            cat._carrySnapSettling = false;
+            cat._scruffPending = false;
+            cat._boxPressPending = false;
+            cat._pressOwnedByCat = false;
+            cat.ClearPendingCatPress();
+            cat.SafeReleaseOwnCapture();
+            cat.SetClickThrough(true);
+            if (HostRoot._catBoxForm != null && !HostRoot._catBoxForm.IsDisposed) HostRoot._catBoxForm.SetMagnetHighlight(false);
+            cat._crushPhase = 0;
+            cat._crushWorkArea = Rectangle.Empty;
+            cat._imeAvoidActive = false;
+            cat._imeAvoidHoldTimer = 0f;
+            cat._demoSleepPending = false;
+            cat._moodIgnoreTimer = 0f;
+            cat._idleSeconds = 0f;
+            cat._overrideDuration = 0f;
+            cat._hasLockedWorkArea = false;
+
+            // Immediately forgive anger/fling retaliation & zero cooldown!
+            if (cat._flingPhase != 0)
+            {
+                cat._flingPhase = 0;
+                cat._flingTimer = 0f;
+                cat._flingPostPassThrough = false;
+            }
+            cat._flingCooldown = 0f;
+
+            if (cat._windowAnchor.HasAnchor)
+            {
+                cat._windowAnchor.Detach();
+                cat._anchorHopY = 0f;
+                cat._anchorHopVy = 0f;
+            }
+
+            cat._treatParticipant = false;
+            cat._treatLickingNow = false;
+            cat._treatPhaseOffset = phaseOffset;
+            cat._isChasing = true;
+            cat._state = CatState.Run;
+            cat._stateTime = 0f;
+            cat._forceRender = true;
+        }
+
+        internal void CancelTreatStick(bool refund)
+        {
+            if (!IsPrimary)
+            {
+                _host.CancelTreatStick(refund);
+                return;
+            }
+            if (!_treatActive && !_treatPopFading) return;
+            bool shouldRefund = refund && _treatActive && !_treatStartedEating;
+            _treatActive = false;
+            _treatStartedEating = false;
+            _treatPopFading = false;
+            _treatPopTimer = 0f;
+            _treatProgress = 0f;
+            _treatIdleTimer = 0f;
+
+            _treatParticipant = false;
+            _treatLickingNow = false;
+            if (_state == CatState.LickTreat) { _state = CatState.Idle; _stateTime = 0f; _forceRender = true; }
+            if (_partnerCat != null && !_partnerCat.IsDisposed)
+            {
+                _partnerCat._treatParticipant = false;
+                _partnerCat._treatLickingNow = false;
+                if (_partnerCat._state == CatState.LickTreat)
+                {
+                    _partnerCat._state = CatState.Idle;
+                    _partnerCat._stateTime = 0f;
+                    _partnerCat._forceRender = true;
+                }
+            }
+
+            if (_treatStickForm != null && !_treatStickForm.IsDisposed)
+            {
+                _treatStickForm.HideImmediate();
+            }
+            SyncCatBoxZOrder();
+
+            if (shouldRefund)
+            {
+                _fishTreats += TreatStickCost;
+                SaveSettings();
+            }
+            RefreshFishUi(false);
+        }
+
+        private void ForceHideTreatStickIfVisible(bool refundIfNotStarted)
+        {
+            if (!IsPrimary)
+            {
+                _host.ForceHideTreatStickIfVisible(refundIfNotStarted);
+                return;
+            }
+            bool stickShowing = (_treatStickForm != null && !_treatStickForm.IsDisposed && (_treatStickForm.Visible || _treatStickForm.IsPopping));
+            if (_treatActive || _treatPopFading || stickShowing)
+            {
+                CancelTreatStick(refundIfNotStarted);
+            }
+            if (_treatStickForm != null && !_treatStickForm.IsDisposed)
+            {
+                _treatStickForm.HideImmediate();
+            }
+        }
+
+        private void UpdateTreatStickCoordinator(float dt, Native.POINT cur, bool partnerActive, CatOverlayForm partner)
+        {
+            if (!IsPrimary) return;
+
+            if (_treatPopFading)
+            {
+                _treatPopTimer += dt;
+                float u = Clamp(_treatPopTimer / 0.28f, 0f, 1f);
+                if (u >= 1f)
+                {
+                    _treatPopFading = false;
+                    if (_treatStickForm != null && !_treatStickForm.IsDisposed) _treatStickForm.HideImmediate();
+                    RefreshFishUi(false);
+                }
+                else if (_treatStickForm != null && !_treatStickForm.IsDisposed)
+                {
+                    Rectangle wa = GetWorkAreaFast(cur);
+                    float popS = 1f - u * u * 0.72f;
+                    float popA = 1f - u;
+                    _treatStickForm.IsPopping = true;
+                    _treatStickForm.UpdateStick(cur.x, cur.y, wa, 1f, _globalTime, popS, popA, out _treatTipX, out _treatTipY);
+                }
+                return;
+            }
+
+            if (!_treatActive) return;
+
+            if (!_treatStartedEating)
+            {
+                _treatIdleTimer += dt;
+                if (_treatIdleTimer >= 25f)
+                {
+                    CancelTreatStick(true);
+                    return;
+                }
+            }
+
+            Rectangle workArea = GetWorkAreaFast(cur);
+            if (_treatStickForm == null || _treatStickForm.IsDisposed)
+            {
+                _treatStickForm = new TreatStickForm();
+            }
+            _treatStickForm.IsPopping = false;
+            _treatStickForm.UpdateStick(cur.x, cur.y, workArea, _treatProgress, _globalTime, 1f, 1f, out _treatTipX, out _treatTipY);
+
+            // Check if mouse is steady and at least one visible cat is right at the treat tip (< 48 * scale)
+            float pDistTip = (float)Math.Sqrt((_treatTipX - _catX) * (_treatTipX - _catX) + (_treatTipY - _catY) * (_treatTipY - _catY));
+            float sDistTip = partnerActive
+                ? (float)Math.Sqrt((_treatTipX - partner._catX) * (_treatTipX - partner._catX) + (_treatTipY - partner._catY) * (_treatTipY - partner._catY))
+                : float.MaxValue;
+
+            if (!_treatStartedEating && _mouseSpeedSmooth < 220f)
+            {
+                bool readyToStart = partnerActive
+                    ? (_treatLickingNow || partner._treatLickingNow)
+                    : (_treatLickingNow || pDistTip < 48f * _scale);
+                if (readyToStart)
+                {
+                    _treatStartedEating = true;
+                    _treatIdleTimer = 0f;
+                }
+            }
+
+            int lickingCount = 0;
+            if (_mouseSpeedSmooth < 220f)
+            {
+                if (_treatLickingNow || (!partnerActive && pDistTip < 48f * _scale)) lickingCount++;
+                if (partnerActive && partner._treatLickingNow) lickingCount++;
+            }
+
+            if (_treatStartedEating)
+            {
+                if (lickingCount > 0)
+                {
+                    _treatIdleTimer = 0f;
+                    float rate = (lickingCount >= 2) ? (1f / 2.5f) : (1f / 3.4f);
+                    _treatProgress += dt * rate;
+                    if (_soundEnabled)
+                    {
+                        _treatPurrSoundTimer -= dt;
+                        if (_treatPurrSoundTimer <= 0f)
+                        {
+                            CatSound.PlayPurr();
+                            _treatPurrSoundTimer = 0.9f;
+                        }
+                    }
+                    if (_treatProgress >= 1f)
+                    {
+                        _treatProgress = 1f;
+                        _treatActive = false;
+                        _treatStartedEating = false;
+                        _treatPopFading = true;
+                        _treatPopTimer = 0f;
+                        if (_treatStickForm != null && !_treatStickForm.IsDisposed) _treatStickForm.IsPopping = true;
+
+                        if (_treatParticipant)
+                        {
+                            TriggerState(CatState.Purr, 1.0f);
+                            _treatParticipant = false;
+                            _treatLickingNow = false;
+                        }
+                        if (partnerActive && partner._treatParticipant)
+                        {
+                            partner.TriggerState(CatState.Purr, 1.0f);
+                            partner._treatParticipant = false;
+                            partner._treatLickingNow = false;
+                        }
+                        DiscoverEgg("TreatLick");
+                        RefreshFishUi(false);
+                    }
+                }
+                else
+                {
+                    // Auto-stow (no refund) if user waves treat around with no cat licking for 25s
+                    _treatIdleTimer += dt;
+                    if (_treatIdleTimer >= 25f)
+                    {
+                        CancelTreatStick(false);
+                    }
+                }
+            }
+        }
+
+        internal bool ToggleLaserPointer()
+        {
+            if (!IsPrimary) return _host.ToggleLaserPointer();
+            if (_laserActive)
+            {
+                StopLaserPointer(true);
+                return true;
+            }
+            if (_paused || _hiddenForFullscreen) return false;
+
+            // Strict 3-way mutual exclusion: safely stow treat stick & yarn ball first
+            if (_treatActive || _treatPopFading)
+            {
+                CancelTreatStick(!_treatStartedEating);
+            }
+            if (_yarnActive)
+            {
+                StopYarnBall(true);
+            }
+            CancelSocialSkit();
+
+            _laserActive = true;
+            _laserIdleTime = 0f;
+            _laserHuntTime = 0f;
+            _laserMouseSpeed = 0f;
+            CancelClipCourier();
+            CancelScreenGlass();
+            CancelFishTug();
+            CancelSpiderRightingAll(true);
+            Interlocked.Exchange(ref _pendingLaserCancel, 0);
+
+            Native.POINT cur;
+            Native.GetCursorPos(out cur);
+            _laserLastMouseX = cur.x;
+            _laserLastMouseY = cur.y;
+            if (_laserDotForm == null || _laserDotForm.IsDisposed)
+            {
+                _laserDotForm = new LaserDotForm();
+            }
+            _laserDotForm.ShowAt(cur.x, cur.y);
+            _laserDotX = _laserDotForm.DotX;
+            _laserDotY = _laserDotForm.DotY;
+
+            InterruptForLaser(this);
+            if (_dualCatEnabled && _partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+            {
+                InterruptForLaser(_partnerCat);
+            }
+            SyncCatBoxZOrder();
+            RefreshFishUi(false);
+            return true;
+        }
+
+        private void InterruptForLaser(CatOverlayForm cat)
+        {
+            if (cat == null || cat.IsDisposed) return;
+            cat._scruffPending = false;
+            cat._boxPressPending = false;
+            cat._pressOwnedByCat = false;
+            cat.ClearPendingCatPress();
+            cat.SafeReleaseOwnCapture();
+            cat.SetClickThrough(true);
+            if (HostRoot._catBoxForm != null && !HostRoot._catBoxForm.IsDisposed) HostRoot._catBoxForm.SetMagnetHighlight(false);
+
+            // Never interrupt an active paper-flatten revive animation; it joins automatically once crushPhase == 0
+            if (cat._crushPhase != 0) return;
+
+            bool wasHigh = (cat._perchPhase != 0 || cat._perchTravelMode != 0 || cat._windowAnchor.HasAnchor);
+            cat._shooPhase = 0;
+            cat._selfPlayMode = false;
+            cat._perchPhase = 0;
+            cat._perchTravelMode = 0;
+            cat._perchTravelTargetWindow = false;
+            cat.ExitCatBox(true);
+            cat.CancelPeekaboo(true);
+            cat.CancelWelcomeBack();
+            cat._pouncePhase = 0;
+            cat._pounceArcLift = wasHigh ? 10f * cat._scale : 0f;
+            cat._skidPhase = 0;
+            cat._carryPhase = 0;
+            cat._carrySnapActive = false;
+            cat._carrySnapSettling = false;
+            cat._imeAvoidActive = false;
+            cat._imeAvoidHoldTimer = 0f;
+            cat._demoSleepPending = false;
+            cat._moodIgnoreTimer = 0f;
+            cat._idleSeconds = 0f;
+            cat._overrideDuration = 0f;
+            cat._hasLockedWorkArea = false;
+            cat._treatParticipant = false;
+            cat._treatLickingNow = false;
+            if (cat._flingPhase != 0)
+            {
+                cat._flingPhase = 0;
+                cat._flingTimer = 0f;
+                cat._flingPostPassThrough = false;
+            }
+            if (cat._windowAnchor.HasAnchor)
+            {
+                cat._windowAnchor.Detach();
+                cat._anchorHopY = 0f;
+                cat._anchorHopVy = 0f;
+                cat._prevAnchorWinUpSpeed = 0f;
+            }
+
+            cat._laserConfusedTimer = 0f;
+            cat._laserBatCooldown = 0.25f;
+            cat._laserSkidCooldown = 0f;
+            cat._laserSkidTimer = 0f;
+            cat._laserRunTime = 0f;
+            cat._laserPeakSpeed = 0f;
+            cat._isExhausted = false;
+            cat._stamina = 1.0f;
+            cat._laserWasHunting = true;
+            cat._isChasing = true;
+            cat._state = wasHigh ? CatState.PounceLeap : CatState.Run;
+            cat._stateTime = 0f;
+            cat._forceRender = true;
+        }
+
+        internal void StopLaserPointer(bool triggerConfused)
+        {
+            if (!IsPrimary)
+            {
+                _host.StopLaserPointer(triggerConfused);
+                return;
+            }
+            if (!_laserActive)
+            {
+                if (_laserDotForm != null && !_laserDotForm.IsDisposed) _laserDotForm.HideImmediate();
+                return;
+            }
+
+            _laserActive = false;
+            _laserIdleTime = 0f;
+            _laserMouseSpeed = 0f;
+            Interlocked.Exchange(ref _pendingLaserCancel, 0);
+
+            if (_laserDotForm != null && !_laserDotForm.IsDisposed)
+            {
+                _laserDotForm.HideImmediate();
+            }
+            SyncCatBoxZOrder();
+
+            if (triggerConfused)
+            {
+                EnterLaserConfused(this);
+                if (_dualCatEnabled && _partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+                {
+                    EnterLaserConfused(_partnerCat);
+                }
+            }
+            else
+            {
+                _laserWasHunting = false;
+                _laserConfusedTimer = 0f;
+                _laserSkidTimer = 0f;
+                _isChasing = false;
+                if (_partnerCat != null && !_partnerCat.IsDisposed)
+                {
+                    _partnerCat._laserWasHunting = false;
+                    _partnerCat._laserConfusedTimer = 0f;
+                    _partnerCat._laserSkidTimer = 0f;
+                    _partnerCat._isChasing = false;
+                }
+            }
+            RefreshFishUi(false);
+        }
+
+        private void EnterLaserConfused(CatOverlayForm cat)
+        {
+            if (cat == null || cat.IsDisposed || !cat.Visible || cat._crushPhase != 0 || !cat._laserWasHunting) return;
+            cat._laserConfusedDur = 1.4f;
+            cat._laserConfusedTimer = 1.4f;
+            cat._laserWasHunting = false;
+            cat._laserSkidTimer = 0f;
+            cat._laserRunTime = 0f;
+            cat._laserPeakSpeed = 0f;
+            cat._catVx = 0f;
+            cat._catVy = 0f;
+            cat._isChasing = false;
+            cat._skidPhase = 0;
+            cat._overrideDuration = 0f;
+            cat._idleSeconds = 0f;
+            cat._state = CatState.Idle;
+            cat._stateTime = 0f;
+            cat._forceRender = true;
+            HostRoot.DiscoverEgg("LaserHunt");
+        }
+
+        private void UpdateLaserCoordinator(float dt, Native.POINT cur, bool partnerActive, CatOverlayForm partner)
+        {
+            if (!IsPrimary || !_laserActive) return;
+
+            float mdx = cur.x - _laserLastMouseX;
+            float mdy = cur.y - _laserLastMouseY;
+            float move = (float)Math.Sqrt(mdx * mdx + mdy * mdy);
+            if (move > 1.2f)
+            {
+                _laserIdleTime = 0f;
+                _laserLastMouseX = cur.x;
+                _laserLastMouseY = cur.y;
+            }
+            else
+            {
+                _laserIdleTime += dt;
+            }
+
+            float instSpd = move / Math.Max(dt, 0.001f);
+            float sBlend = 1f - (float)Math.Exp(-14.0 * dt);
+            _laserMouseSpeed += (instSpd - _laserMouseSpeed) * sBlend;
+
+            if (_laserIdleTime >= 45f)
+            {
+                StopLaserPointer(true);
+                return;
+            }
+
+            if (_laserDotForm == null || _laserDotForm.IsDisposed)
+            {
+                _laserDotForm = new LaserDotForm();
+            }
+            _laserDotForm.UpdateAt(cur.x, cur.y, dt);
+            _laserDotX = _laserDotForm.DotX;
+            _laserDotY = _laserDotForm.DotY;
+
+            _laserHuntTime += dt;
+            if (_laserHuntTime >= 1.8f)
+            {
+                DiscoverEgg("LaserHunt");
+            }
+        }
+
+        internal void EnsureCatOnTop(CatOverlayForm cat, bool force = false)
+        {
+            if (!IsPrimary)
+            {
+                _host.EnsureCatOnTop(cat, force);
+                return;
+            }
+            if (cat == null || cat.IsDisposed || !cat.IsHandleCreated || !cat.Visible) return;
+            if (!force && _topCat == cat) return;
+            Native.SetWindowPos(cat.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            _topCat = cat;
+            SyncCatBoxZOrder();
+        }
+
+        internal bool CanAcceptMousePress(CatOverlayForm requester)
+        {
+            if (!IsPrimary) return _host.CanAcceptMousePress(requester);
+            if (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible && _partnerCat != requester)
+            {
+                if (_partnerCat._carryPhase == 1 || _partnerCat._pressOwnedByCat)
+                    return false;
+            }
+            if (this != requester && (_carryPhase == 1 || _pressOwnedByCat))
+                return false;
+            return true;
+        }
+
+        internal void RecallIfResting()
+        {
+            if (_selfPlayMode) ExitSelfPlayMode(false);
+            else if (_shooPhase != 0) RecallFromCorner(false);
+        }
+
+        internal void ShooIfFree()
+        {
+            if (_carryPhase == 0 && _crushPhase == 0 && _flingPhase == 0 && _shooPhase == 0)
+            {
+                ShooToCorner();
+            }
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (!IsPrimary) return;
+            _topCat = this;
             SyncPartnerVisibility();
+            if (_catBoxEnabled && !_paused && !_hiddenForFullscreen) EnsureCatBoxShown();
             if (_isFirstRun)
             {
                 _isFirstRun = false;
@@ -452,26 +1333,45 @@ namespace CatCursorApp
 
         private void SyncPartnerVisibility()
         {
+            if (!IsPrimary) return;
             bool shouldShow = _dualCatEnabled && !_paused && !_hiddenForFullscreen;
             if (shouldShow)
             {
                 if (_partnerCat == null || _partnerCat.IsDisposed)
                 {
-                    _partnerCat = new PartnerCatForm();
-                    _partnerCat.ResetNear(_catX, _catY, _scale);
+                    _partnerCat = new CatOverlayForm(this);
                 }
-                if (!_partnerCat.Visible)
+                else
+                {
+                    _partnerCat.SyncConfigFromHost();
+                }
+                if (!_partnerCat.Visible && !_partnerCat._screenGlassActive)
                 {
                     _partnerCat.ResetNear(_catX, _catY, _scale);
                     _partnerCat.Show();
+                    EnsureCatOnTop(_partnerCat, true);
+                    SyncCatBoxZOrder();
                 }
-                _partnerCat.MarkDirty();
+                _partnerCat._forceRender = true;
             }
             else
             {
+                CancelSocialSkit();
+                if (_partnerCat != null && _screenGlassCat == _partnerCat) CancelScreenGlass();
+                if (_fishTugActive) CancelFishTug();
+                if (_partnerCat != null && _partnerCat._spiderActive) _partnerCat.CancelSpiderRighting(true);
                 if (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
                 {
+                    _partnerCat.ExitCatBox(false);
+                    _partnerCat.CancelPeekaboo(true);
+                    _partnerCat.CancelWelcomeBack();
+                    _partnerCat.ClearPendingInteractionQueues();
+                    _partnerCat.SetClickThrough(true);
                     _partnerCat.Hide();
+                    if (SharedGpu != null) SharedGpu.ResetSlot(1);
+                    if (_topCat == _partnerCat) _topCat = this;
+                    EnforceBedCapacity();
+                    SyncCatBoxZOrder();
                 }
             }
         }
@@ -594,10 +1494,7 @@ namespace CatCursorApp
             _scruffPending = false;
             _pressOwnedByCat = false;
             SetClickThrough(true);
-            if (IsHandleCreated)
-            {
-                try { Native.ReleaseCapture(); } catch { }
-            }
+            SafeReleaseOwnCapture();
 
             _flingCooldown = WindowAnchorTracker.FlingCooldownSeconds;
             _flingWorkArea = flingWork;
@@ -609,8 +1506,20 @@ namespace CatCursorApp
                 _catVx = (_facingX >= 0f ? 180f : -180f) * _scale;
             }
             _catVy = Clamp(winVy * 0.35f, -320f * _scale, 120f * _scale) - 520f * _scale;
+            if (!IsPrimary)
+            {
+                // Slight +-7 deg takeoff fan-out so same-window dual fling never overlaps like clones
+                const float angleRad = 0.122f; // ~7 deg
+                float ca = (float)Math.Cos(angleRad);
+                float sa = (float)Math.Sin(angleRad);
+                float nvx = _catVx * ca - _catVy * sa;
+                float nvy = _catVx * sa + _catVy * ca;
+                _catVx = nvx + ((_catX < HostRoot._catX) ? -32f : 32f) * _scale;
+                _catVy = nvy;
+            }
             _flingPhase = 1;
             _flingTimer = 0f;
+            ClearClipCarry();
             _state = CatState.FlingAirborne;
             _stateTime = 0f;
             if (_soundEnabled)
@@ -685,15 +1594,12 @@ namespace CatCursorApp
             _state = CatState.Falling;
             _stateTime = 0f;
             SetClickThrough(true);
-            if (IsHandleCreated)
-            {
-                try { Native.ReleaseCapture(); } catch { }
-            }
+            SafeReleaseOwnCapture();
             Native.POINT catPt = new Native.POINT { x = (int)Math.Round(_catX), y = (int)Math.Round(_catY) };
             Rectangle dropWork = GetWorkAreaFast(catPt);
             LockWorkArea(dropWork);
-            IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-            Native.FindDropLedgeBelow(_catX, _catY, dropWork, Handle, partnerHwnd, GetSettingsHwnd(), lostHwnd, _scale, out _fallLandY, out _fallLandHwnd);
+            SharedSnapshot.Refresh(SharedClock.Elapsed.TotalSeconds, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+            SharedSnapshot.FindDropLedgeBelow(_catX, _catY, dropWork, lostHwnd, _scale, out _fallLandY, out _fallLandHwnd);
             _forceRender = true;
         }
 
@@ -737,12 +1643,10 @@ namespace CatCursorApp
             _state = CatState.Falling;
             _stateTime = 0f;
             SetClickThrough(true);
-            if (IsHandleCreated)
-            {
-                try { Native.ReleaseCapture(); } catch { }
-            }
-            IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-            Native.FindDropLedgeBelow(_catX, _catY, popWork, Handle, partnerHwnd, GetSettingsHwnd(), IntPtr.Zero, _scale, out _fallLandY, out _fallLandHwnd);
+            SafeReleaseOwnCapture();
+            SharedSnapshot.Refresh(SharedClock.Elapsed.TotalSeconds, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+            SharedSnapshot.FindDropLedgeBelow(_catX, _catY, popWork, IntPtr.Zero, _scale, out _fallLandY, out _fallLandHwnd);
+            HostRoot.DiscoverEgg("WindowPopUp");
             _forceRender = true;
         }
 
@@ -754,11 +1658,12 @@ namespace CatCursorApp
             targetRect = new Native.RECT();
 
             float catHalfW = 38f * _scale;
-            IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-            IntPtr settingsHwnd = GetSettingsHwnd();
+            IntPtr pHwnd = PrimaryHwnd;
+            IntPtr partnerHwnd = PartnerHwnd;
+            IntPtr settingsHwnd = SharedSettingsHwnd;
             IntPtr fg = Native.GetForegroundWindow();
 
-            if (fg != IntPtr.Zero && fg != Handle && fg != partnerHwnd && fg != settingsHwnd && !Native.IsShellDesktopClass(fg))
+            if (fg != IntPtr.Zero && fg != pHwnd && fg != partnerHwnd && fg != settingsHwnd && !Native.IsShellDesktopClass(fg))
             {
                 Native.RECT r;
                 if (Native.TryGetVisibleWindowBounds(fg, out r))
@@ -773,7 +1678,20 @@ namespace CatCursorApp
                         if (maxX > minX + 20f)
                         {
                             float candX = PickOrganicPerchX(minX, maxX);
-                            if (!Native.IsTopEdgeStripOccluded(fg, candX, r.Top, 24f * _scale, Handle, partnerHwnd, settingsHwnd))
+                            CatOverlayForm sib = IsPrimary ? _partnerCat : _host;
+                            if (sib != null && sib.Visible && sib._windowAnchor.WindowHandle == fg)
+                            {
+                                float minGap = 56f * _scale;
+                                if (Math.Abs(candX - sib._catX) < minGap)
+                                {
+                                    float rightCand = sib._catX + minGap;
+                                    float leftCand = sib._catX - minGap;
+                                    if (rightCand <= maxX) candX = rightCand;
+                                    else if (leftCand >= minX) candX = leftCand;
+                                }
+                            }
+                            SharedSnapshot.Refresh(SharedClock.Elapsed.TotalSeconds, false, pHwnd, partnerHwnd, settingsHwnd);
+                            if (!SharedSnapshot.IsTopEdgeStripOccluded(fg, candX, r.Top, 24f * _scale))
                             {
                                 px = candX;
                                 py = r.Top - 16f * _scale;
@@ -812,7 +1730,8 @@ namespace CatCursorApp
 
             float caretX, caretY;
             long caretAge;
-            if (_caretTracker != null && _caretTracker.TryGetCaret(out caretX, out caretY, out caretAge))
+            CaretTracker ct = SharedCaret;
+            if (ct != null && ct.TryGetCaret(out caretX, out caretY, out caretAge))
             {
                 Native.POINT cPt = new Native.POINT { x = (int)Math.Round(caretX), y = (int)Math.Round(caretY) };
                 Rectangle cWork = GetWorkAreaFast(cPt);
@@ -892,7 +1811,13 @@ namespace CatCursorApp
                 }
 
                 _imeAvoidActive = true;
-                _imeAvoidTargetX = candX[bestIdx];
+                float avoidX = candX[bestIdx];
+                CatOverlayForm imeSib = IsPrimary ? _partnerCat : _host;
+                if (imeSib != null && imeSib.Visible && imeSib._imeAvoidActive && Math.Abs(avoidX - imeSib._imeAvoidTargetX) < 52f * _scale)
+                {
+                    avoidX = Clamp(avoidX + (IsPrimary ? 30f : -30f) * _scale, safeMinX, safeMaxX);
+                }
+                _imeAvoidTargetX = avoidX;
                 _imeAvoidTargetY = candY[bestIdx];
                 _imeAvoidLineY = caretY;
                 _imeAvoidHoldTimer = 3.0f;
@@ -976,7 +1901,7 @@ namespace CatCursorApp
                 _squeezeVel = 0f;
                 _skipHighDropAngry = true;
                 SetClickThrough(true);
-                if (IsHandleCreated) { try { Native.ReleaseCapture(); } catch { } }
+                SafeReleaseOwnCapture();
                 TriggerAnchorStepOffFall(_perchPhase == 2, anchorHwnd);
                 return;
             }
@@ -1011,7 +1936,7 @@ namespace CatCursorApp
             _squeezeVel = 0f;
 
             SetClickThrough(true);
-            if (IsHandleCreated) { try { Native.ReleaseCapture(); } catch { } }
+            SafeReleaseOwnCapture();
 
             _crushWorkArea = workArea;
             LockWorkArea(workArea);
@@ -1024,8 +1949,10 @@ namespace CatCursorApp
             _crushBoomY = _catY;
             _crushPhase = 1;
             _crushTimer = 0f;
+            ClearClipCarry();
             _state = CatState.Idle;
             _stateTime = 0f;
+            HostRoot.DiscoverEgg("PaperGameOver");
             if (_soundEnabled)
             {
                 CatSound.PlayMeow(0.45f, GetActiveMeowWav());
@@ -1045,12 +1972,17 @@ namespace CatCursorApp
             Interlocked.Exchange(ref _pendingKeyNormal, 0);
             Interlocked.Exchange(ref _pendingVolumeEvent, 0);
             Interlocked.Exchange(ref _pendingCatPress, 0);
+            Interlocked.Exchange(ref _pendingClipCopy, 0);
+            Interlocked.Exchange(ref _pendingClipPaste, 0);
+            ClearClipCarry();
             _shakeFlips.Clear();
             _circleSpinAccum = 0f;
             _leftDown = false;
             _dragAccumDist = 0;
             _scruffPending = false;
+            _boxPressPending = false;
             _pressOwnedByCat = false;
+            if (HostRoot._catBoxForm != null && !HostRoot._catBoxForm.IsDisposed) HostRoot._catBoxForm.SetMagnetHighlight(false);
             _imeAvoidActive = false;
             _imeAvoidHoldTimer = 0f;
             _sustainedTypingTimer = 0f;
@@ -1089,14 +2021,17 @@ namespace CatCursorApp
                 _state = CatState.Idle;
                 _stateTime = 0f;
             }
-            if (IsHandleCreated)
+            SafeReleaseOwnCapture();
+            if (IsPrimary && _partnerCat != null && !_partnerCat.IsDisposed)
             {
-                try { Native.ReleaseCapture(); } catch { }
+                _partnerCat.ClearPendingInteractionQueues();
             }
-            if (_partnerCat != null && !_partnerCat.IsDisposed)
-            {
-                _partnerCat.ClearQueuedReaction();
-            }
+            _delayedKeyTimer = 0f;
+            _delayedKeyNormal = 0;
+            _delayedKeyEnter = 0;
+            _delayedKeyBackspace = 0;
+            _delayedVolTimer = 0f;
+            _delayedVolPending = false;
         }
 
         private void ReclampActiveTargets(Rectangle workArea, bool monitorLost)
@@ -1231,10 +2166,7 @@ namespace CatCursorApp
             _carrySnapActive = false;
             _carrySnapSettling = false;
             SetClickThrough(true);
-            if (IsHandleCreated)
-            {
-                try { Native.ReleaseCapture(); } catch { }
-            }
+            SafeReleaseOwnCapture();
 
             float dx = _perchX - _catX;
             float dy = _perchY - _catY;
@@ -1258,6 +2190,7 @@ namespace CatCursorApp
                 _targetYawDeg = 0f;
                 _state = CatState.PounceCrouch;
                 _stateTime = 0f;
+                HostRoot.DiscoverEgg("PortalHop");
             }
             _forceRender = true;
         }
@@ -1288,6 +2221,9 @@ namespace CatCursorApp
 
         private void SendToTaskbarSelfPlay()
         {
+            ExitCatBox(true);
+            CancelPeekaboo(true);
+            CancelWelcomeBack();
             _shooPhase = 0;
             _selfPlayMode = false;
             Native.POINT cur;
@@ -1464,6 +2400,9 @@ namespace CatCursorApp
 
         private void ShooToCorner()
         {
+            ExitCatBox(true);
+            CancelPeekaboo(true);
+            CancelWelcomeBack();
             _selfPlayMode = false;
             _windowAnchor.Detach();
             _selfPlayWakeAccum = 0f;
@@ -1633,7 +2572,10 @@ namespace CatCursorApp
         {
             base.OnHandleCreated(e);
             _cachedHwnd = Handle;
-            RegisterRawInputDevices();
+            if (IsPrimary)
+            {
+                RegisterRawInputDevices();
+            }
         }
 
         private void RegisterRawInputDevices()
@@ -1667,14 +2609,27 @@ namespace CatCursorApp
             Native.SetWindowLong(Handle, Native.GWL_EXSTYLE, ex);
         }
 
+        private void SafeReleaseOwnCapture()
+        {
+            if (!IsHandleCreated) return;
+            try
+            {
+                if (Capture || Native.GetCapture() == Handle)
+                {
+                    Native.ReleaseCapture();
+                }
+            }
+            catch { }
+        }
+
         protected override void WndProc(ref Message m)
         {
-            if (WM_SHOW_SETTINGS != 0 && m.Msg == WM_SHOW_SETTINGS)
+            if (IsPrimary && WM_SHOW_SETTINGS != 0 && m.Msg == WM_SHOW_SETTINGS)
             {
                 OpenSettingsWindow();
                 return;
             }
-            if (m.Msg == Native.WM_APP_VSYNC)
+            if (IsPrimary && m.Msg == Native.WM_APP_VSYNC)
             {
                 try
                 {
@@ -1686,29 +2641,124 @@ namespace CatCursorApp
                 }
                 return;
             }
+            if (IsPrimary && m.Msg == 0x007E) // WM_DISPLAYCHANGE: monitor hot-unplug / resolution change
+            {
+                CancelFishTug();
+                CancelSpiderRightingAll(true);
+                CancelPeekaboo(true);
+                CancelScreenGlass();
+                StopYarnBall(true);
+                _cachedHMon = IntPtr.Zero;
+                _hasLockedWorkArea = false;
+                Rectangle newWa = GetPrimaryWorkAreaSafe();
+                ReclampActiveTargets(newWa, true);
+                _catX = Clamp(_catX, newWa.Left + 44f * _scale, Math.Max(newWa.Left + 44f * _scale, newWa.Right - 44f * _scale));
+                _catY = Clamp(_catY, newWa.Top + 44f * _scale, Math.Max(newWa.Top + 44f * _scale, newWa.Bottom - 36f * _scale));
+                _forceRender = true;
+                if (_partnerCat != null && !_partnerCat.IsDisposed)
+                {
+                    _partnerCat.CancelPeekaboo(true);
+                    _partnerCat._cachedHMon = IntPtr.Zero;
+                    _partnerCat._hasLockedWorkArea = false;
+                    _partnerCat.ReclampActiveTargets(newWa, true);
+                    _partnerCat._catX = Clamp(_partnerCat._catX, newWa.Left + 44f * _partnerCat._scale, Math.Max(newWa.Left + 44f * _partnerCat._scale, newWa.Right - 44f * _partnerCat._scale));
+                    _partnerCat._catY = Clamp(_partnerCat._catY, newWa.Top + 44f * _partnerCat._scale, Math.Max(newWa.Top + 44f * _partnerCat._scale, newWa.Bottom - 36f * _partnerCat._scale));
+                    _partnerCat._forceRender = true;
+                }
+                if (_catBoxEnabled && !_paused && !_hiddenForFullscreen)
+                {
+                    EnsureCatBoxShown();
+                }
+                if (_weatherOverlayForm != null && !_weatherOverlayForm.IsDisposed)
+                {
+                    string effW = GetEffectiveWeatherMode();
+                    if (_paused || _hiddenForFullscreen || effW == "off")
+                    {
+                        _weatherOverlayForm.HideImmediate();
+                    }
+                    else
+                    {
+                        IntPtr wHwnd = _weatherOverlayForm.IsHandleCreated ? _weatherOverlayForm.Handle : IntPtr.Zero;
+                        _weatherOverlayForm.Advance(0f, effW, newWa, SharedSnapshot, IntPtr.Zero, IntPtr.Zero, wHwnd, true);
+                    }
+                }
+                SyncCatBoxZOrder();
+            }
             if (m.Msg == Native.WM_MOUSEACTIVATE)
             {
                 // Never steal keyboard focus from the user's editor/chat when clicking or dragging the cat!
                 m.Result = (IntPtr)Native.MA_NOACTIVATE;
                 return;
             }
-            if (m.Msg == Native.WM_LBUTTONDOWN && !_isClickThrough && !_fullClickThrough && !_paused && !_hiddenForFullscreen && _crushPhase == 0 && !IsSqueezedPassThrough() && _flingPhase == 0 && !_flingPostPassThrough && _perchTravelMode == 0 && !_carrySnapSettling && _carryPhase != 2)
+            if (m.Msg == Native.WM_LBUTTONDOWN && !_isClickThrough && !_fullClickThrough && !_paused && !_hiddenForFullscreen && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && _peekPhase == 0 && _crushPhase == 0 && !IsSqueezedPassThrough() && _flingPhase == 0 && !_flingPostPassThrough && _perchTravelMode == 0 && !_carrySnapSettling && _carryPhase != 2 && HostRoot.CanAcceptMousePress(this))
             {
                 Native.POINT pt;
                 Native.GetCursorPos(out pt);
-                _catPressX = pt.x;
-                _catPressY = pt.y;
-                _pressOwnedByCat = true;
-                Interlocked.Increment(ref _pendingCatPress);
-                Native.SetCapture(Handle);
-                return;
+                if (_boxPhase == 2)
+                {
+                    if (IsCursorOnBoxedCatHead(pt))
+                    {
+                        _boxPressPending = true;
+                        _boxPressStartX = pt.x;
+                        _boxPressStartY = pt.y;
+                        _pressOwnedByCat = true;
+                        HostRoot._leftDown = true;
+                        HostRoot.EnsureCatOnTop(this);
+                        Native.SetCapture(Handle);
+                    }
+                    return;
+                }
+                if (_boxPhase == 0)
+                {
+                    if (_welcomePhase != 0) CancelWelcomeBack();
+                    _catPressX = pt.x;
+                    _catPressY = pt.y;
+                    _pressOwnedByCat = true;
+                    HostRoot.EnsureCatOnTop(this);
+                    Interlocked.Increment(ref _pendingCatPress);
+                    Native.SetCapture(Handle);
+                    return;
+                }
+            }
+            if (m.Msg == 0x0203 && _boxPhase == 2 && !_isClickThrough && !_fullClickThrough && !_paused && !_hiddenForFullscreen && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive)
+            {
+                // WM_LBUTTONDBLCLK on peeking boxed cat head wakes all cats from bed cleanly
+                Native.POINT dpt;
+                Native.GetCursorPos(out dpt);
+                if (IsCursorOnBoxedCatHead(dpt))
+                {
+                    _boxPressPending = false;
+                    _pressOwnedByCat = false;
+                    _boxLastTapTick = 0;
+                    SafeReleaseOwnCapture();
+                    HostRoot.WakeAllCatsFromBed();
+                    return;
+                }
+            }
+            if (m.Msg == 0x0205 && _boxPhase == 2 && !_isClickThrough && !_fullClickThrough && !_paused && !_hiddenForFullscreen && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive)
+            {
+                // WM_RBUTTONUP on peeking boxed cat head opens the same quick toybox menu
+                Native.POINT rpt;
+                Native.GetCursorPos(out rpt);
+                if (IsCursorOnBoxedCatHead(rpt))
+                {
+                    _boxPressPending = false;
+                    _pressOwnedByCat = false;
+                    SafeReleaseOwnCapture();
+                    try
+                    {
+                        HostRoot.BeginInvoke((MethodInvoker)delegate { HostRoot.ShowCatBedMenu(rpt.x, rpt.y); });
+                    }
+                    catch { }
+                    return;
+                }
             }
             if (m.Msg == Native.WM_LBUTTONUP)
             {
-                Native.ReleaseCapture();
+                SafeReleaseOwnCapture();
                 return;
             }
-            if (m.Msg == Native.WM_INPUT && !_paused && !_hiddenForFullscreen && _rawBuf != IntPtr.Zero)
+            if (IsPrimary && m.Msg == Native.WM_INPUT && !_paused && !_hiddenForFullscreen && _rawBuf != IntPtr.Zero)
             {
                 ProcessRawInput(m.LParam);
             }
@@ -1757,7 +2807,7 @@ namespace CatCursorApp
                         Interlocked.Add(ref _pendingWheelDelta, delta);
                     }
                 }
-                else if (dwType == Native.RIM_TYPEKEYBOARD && _keyboardEnabled)
+                else if (dwType == Native.RIM_TYPEKEYBOARD)
                 {
                     Native.RAWINPUT_KEYBOARD raw = (Native.RAWINPUT_KEYBOARD)Marshal.PtrToStructure(_rawBuf, typeof(Native.RAWINPUT_KEYBOARD));
                     bool isKeyDown = (raw.keyboard.Flags & Native.RI_KEY_BREAK) == 0
@@ -1765,6 +2815,48 @@ namespace CatCursorApp
                     if (isKeyDown)
                     {
                         ushort vk = raw.keyboard.VKey;
+                        // Esc cleanly cancels an active screen-glass close-up or toy without blocking Esc for other apps!
+                        if (vk == Native.VK_ESCAPE && IsScreenGlassPlaying())
+                        {
+                            CancelScreenGlass();
+                            return;
+                        }
+                        if (vk == Native.VK_ESCAPE && _yarnActive)
+                        {
+                            Interlocked.Exchange(ref _pendingYarnCancel, 1);
+                            return;
+                        }
+                        if (vk == Native.VK_ESCAPE && _fishTugActive)
+                        {
+                            Interlocked.Exchange(ref _pendingFishTugCancel, 1);
+                            return;
+                        }
+                        if (vk == Native.VK_ESCAPE && IsSpiderRightingActive)
+                        {
+                            Interlocked.Exchange(ref _pendingSpiderCancel, 1);
+                            return;
+                        }
+                        if (vk == Native.VK_ESCAPE && _laserActive)
+                        {
+                            Interlocked.Exchange(ref _pendingLaserCancel, 1);
+                            return;
+                        }
+                        if (vk == Native.VK_ESCAPE && _treatActive)
+                        {
+                            Interlocked.Exchange(ref _pendingTreatCancel, 1);
+                            return;
+                        }
+                        // Wave 6 Ctrl+C / Ctrl+V key chord sensing ONLY (ZERO Clipboard API access!)
+                        bool ctrlOnly = (Native.GetAsyncKeyState(0x11) < 0)
+                                        && !(Native.GetAsyncKeyState(0x12) < 0)
+                                        && !(Native.GetAsyncKeyState(0x5B) < 0)
+                                        && !(Native.GetAsyncKeyState(0x5C) < 0);
+                        if (ctrlOnly)
+                        {
+                            if (vk == 0x43) Interlocked.Exchange(ref _pendingClipCopy, 1);
+                            else if (vk == 0x56) Interlocked.Exchange(ref _pendingClipPaste, 1);
+                        }
+                        if (!_keyboardEnabled) return;
                         // Ignore pure modifiers, Win/F-keys, PrintScreen, and media/volume keys so shortcuts & screenshots don't trigger typing
                         bool isIgnoredKey =
                             (vk >= 0x10 && vk <= 0x14) || // Shift, Ctrl, Alt, Pause, CapsLock
@@ -1780,6 +2872,12 @@ namespace CatCursorApp
                             (Native.GetAsyncKeyState(0x5C) < 0);   // RWin
                         if (!isIgnoredKey && !shortcutChordHeld)
                         {
+                            _fishKeyAccum++;
+                            if (_fishKeyAccum >= 40)
+                            {
+                                _fishKeyAccum -= 40;
+                                AddFishTreats(1);
+                            }
                             if (vk == Native.VK_RETURN)
                             {
                                 Interlocked.Increment(ref _pendingKeyEnter);
@@ -1887,33 +2985,383 @@ namespace CatCursorApp
 
         private void TriggerState(CatState next, float duration)
         {
+            _socialSkitOwnsOverride = false;
             _state = next;
             _stateTime = 0f;
             _overrideDuration = duration;
             _forceRender = true;
         }
 
+        private struct SharedFrameInput
+        {
+            public double NowSec;
+            public float Dt;
+            public Native.POINT Cur;
+            public float FrameDx;
+            public float FrameDy;
+            public float MoveDelta;
+            public float MouseSpeedSmooth;
+            public bool LeftDown;
+            public int DragAccumDist;
+            public int LeftClick;
+            public int LeftUp;
+            public int RightClick;
+            public int MiddleClick;
+            public int WheelDelta;
+            public int VolumeEvent;
+            public int VolumeMilli;
+            public int KeyNormal;
+            public int KeyEnter;
+            public int KeyBackspace;
+            public bool AllowInteractive;
+            public bool RouteWheel;
+            public bool RouteClickBat;
+            public bool TriggerDizzy;
+            public bool SystemBusy;
+            public bool AnyCatPress;
+        }
+
+        private struct FrameRenderPlan
+        {
+            public bool NeedRender;
+            public bool OnlyMoveWindow;
+            public bool IsCalm;
+            public int WinX;
+            public int WinY;
+            public bool GpuSubmitted;
+            public bool PortalActive;
+            public bool CatVisible;
+            public float PortalSinkY;
+        }
+
+        private bool IsHoverEligible(Native.POINT cur, float hitDist, float catInteractRadius)
+        {
+            if (_fullClickThrough || _paused || _hiddenForFullscreen
+                || HostRoot._laserActive || HostRoot._yarnActive || HostRoot._fishTugActive || _spiderActive
+                || _peekPhase != 0 || _welcomePhase != 0
+                || _scrollPassTimer > 0f || _crushPhase != 0
+                || IsSqueezedPassThrough() || _flingPhase != 0 || _flingPostPassThrough
+                || _perchTravelMode != 0 || _carrySnapSettling
+                || _carryPhase == 2 || _shooPhase == 1)
+                return false;
+            if (_boxPhase == 2) return IsCursorOnBoxedCatHead(cur);
+            return _boxPhase == 0 && hitDist <= catInteractRadius;
+        }
+
+        private bool IsWheelEligible(float distToMouse)
+        {
+            bool busyMoving = _isChasing || (_catSpeedSmooth > 45f) || _settlingCircle || (_perchPhase == 1) || (_shooPhase == 1) || (_pouncePhase != 0) || (_skidPhase != 0);
+            bool busyAction = (_overrideDuration > 0f) && (
+                _state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall
+                || _state == CatState.Butterfly || _state == CatState.Stretch || _state == CatState.Meow
+                || _state == CatState.Typing || _state == CatState.LeftPaw || _state == CatState.RightPaw
+                || _state == CatState.BothPaws || _state == CatState.WakeUp
+                || _state == CatState.Sleep || _state == CatState.LieDown || _state == CatState.Tired);
+            return !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && distToMouse <= 155f * _scale && !busyMoving
+                && (!busyAction || _state == CatState.Roll)
+                && _boxPhase == 0 && _peekPhase == 0 && _welcomePhase == 0
+                && _crushPhase == 0 && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0
+                && _shooPhase == 0 && _carryPhase == 0 && _perchPhase == 0 && !_selfPlayMode
+                && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.Tired
+                && _state != CatState.SpinAndFall;
+        }
+
+        private bool IsClickBatEligible(float distToMouse)
+        {
+            bool busyMoving = _isChasing || (_catSpeedSmooth > 45f) || _settlingCircle || (_perchPhase == 1) || (_shooPhase == 1) || (_pouncePhase != 0) || (_skidPhase != 0);
+            bool busyAction = (_overrideDuration > 0f) && (
+                _state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall
+                || _state == CatState.Butterfly || _state == CatState.Stretch || _state == CatState.Meow
+                || _state == CatState.Typing || _state == CatState.LeftPaw || _state == CatState.RightPaw
+                || _state == CatState.BothPaws || _state == CatState.WakeUp
+                || _state == CatState.Sleep || _state == CatState.LieDown || _state == CatState.Tired);
+            return !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && distToMouse <= 165f * _scale && !busyMoving && !busyAction
+                && _boxPhase == 0 && _peekPhase == 0 && _welcomePhase == 0
+                && _crushPhase == 0 && !IsSqueezedPassThrough()
+                && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0 && _carryPhase == 0
+                && _shooPhase == 0 && _perchPhase == 0 && !_selfPlayMode
+                && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.Tired
+                && _state != CatState.SpinAndFall;
+        }
+
+        private bool IsDizzyEligible(float distToMouse)
+        {
+            return !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && !_leftDown
+                && _boxPhase == 0 && _peekPhase == 0 && _welcomePhase == 0
+                && (_crushPhase == 0) && (_perchTravelMode == 0) && !_carrySnapSettling
+                && (_flingPhase == 0) && (_shooPhase == 0) && (_carryPhase == 0) && !_selfPlayMode
+                && _state != CatState.SpinAndFall && _state != CatState.Sleep && _state != CatState.LieDown
+                && (distToMouse <= 480f * _scale || _isChasing);
+        }
+
+        private void QueueDelayedTyping(int keyEnter, int keyBack, int keyNorm)
+        {
+            if (keyEnter == 0 && keyBack == 0 && keyNorm == 0) return;
+            if (_shooPhase != 0 || _state == CatState.Sleep || _state == CatState.LieDown) return;
+            _timeSinceLastKey = 0f;
+            if (_imeAvoidActive && _crushPhase == 0 && _carryPhase == 0 && _flingPhase == 0 && _perchTravelMode == 0)
+            {
+                _imeAvoidHoldTimer = 3.0f;
+            }
+            _delayedKeyEnter += keyEnter;
+            _delayedKeyBackspace += keyBack;
+            _delayedKeyNormal += keyNorm;
+            if (_delayedKeyTimer <= 0f)
+            {
+                _delayedKeyTimer = 0.07f + (float)_rng.NextDouble() * 0.06f; // 0.07~0.13s duet offset
+            }
+        }
+
+        private void QueueDelayedVolume(int volumeMilli)
+        {
+            _delayedVolMilli = volumeMilli;
+            _delayedVolPending = true;
+            _delayedVolTimer = 0.10f;
+        }
+
+        private float GetHitDistToPoint(Native.POINT pt)
+        {
+            float dx = pt.x - _catX;
+            float dy = pt.y - (_catY - 6f * _scale);
+            return (float)Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private bool IsEligibleForSocialSkit()
+        {
+            return !_paused && !_hiddenForFullscreen
+                && _carryPhase == 0 && !_carrySnapSettling
+                && _perchPhase == 0 && _perchTravelMode == 0
+                && !_selfPlayMode && _shooPhase == 0
+                && _flingPhase == 0 && _crushPhase == 0
+                && _pouncePhase == 0 && _skidPhase == 0
+                && _overrideDuration <= 0f && !_isChasing
+                && _catSpeedSmooth < 25f
+                && _state != CatState.Sleep && _state != CatState.LieDown
+                && _state != CatState.SpinAndFall && _state != CatState.Roll
+                && _state != CatState.Tired && _state != CatState.Typing
+                && _state != CatState.Meow;
+        }
+
+        private static void ClearSkitOwnedOverride(CatOverlayForm cat)
+        {
+            if (cat == null || cat.IsDisposed || !cat._socialSkitOwnsOverride) return;
+            cat._socialSkitOwnsOverride = false;
+            cat._overrideDuration = 0f;
+            if (cat._state == CatState.Purr || cat._state == CatState.LeftPaw || cat._state == CatState.RightPaw)
+            {
+                cat._state = CatState.Idle;
+                cat._stateTime = 0f;
+                cat._forceRender = true;
+            }
+        }
+
+        private void CancelSocialSkit()
+        {
+            if (!IsPrimary)
+            {
+                _host.CancelSocialSkit();
+                return;
+            }
+            if (_socialSkitKind != 0)
+            {
+                _socialSkitKind = 0;
+                _socialSkitTimer = 0f;
+                _socialSkitPartnerHit = false;
+                ClearSkitOwnedOverride(this);
+                ClearSkitOwnedOverride(_partnerCat);
+                _socialSkitCooldown = RollRange(28f, 48f);
+            }
+        }
+
+        private void StepSocialSkit(float dt, CatOverlayForm partner, float moveDelta, bool userInteracted, Rectangle workArea)
+        {
+            if (!IsPrimary || partner == null || !partner.Visible
+                || _treatActive || _laserActive || _yarnActive || _fishTugActive || IsSpiderRightingActive || _laserConfusedTimer > 0f || partner._laserConfusedTimer > 0f)
+            {
+                CancelSocialSkit();
+                return;
+            }
+
+            bool mouseMovedForSkit = (moveDelta > 1.5f || _mouseSpeedSmooth > 22f);
+            if (_socialSkitKind != 0)
+            {
+                // Absolute interrupt rule: any user input or non-ground-free state cancels immediately!
+                bool stateAborted = _carryPhase != 0 || _crushPhase != 0 || _flingPhase != 0 || _perchPhase != 0 || _selfPlayMode || _shooPhase != 0
+                                    || partner._carryPhase != 0 || partner._crushPhase != 0 || partner._flingPhase != 0 || partner._perchPhase != 0 || partner._selfPlayMode || partner._shooPhase != 0;
+                if (userInteracted || mouseMovedForSkit || stateAborted)
+                {
+                    CancelSocialSkit();
+                    return;
+                }
+
+                _socialSkitTimer += dt;
+                float catHalfW = 38f * _scale;
+                float catTop = 42f * _scale;
+                float catBottom = 36f * _scale;
+
+                if (_socialSkitKind == 1)
+                {
+                    // Skit 1: Cuddle Nuzzle (~2.0s) — glide to cozy 46*scale separation, face each other & purr softly (no loud sound)
+                    float blend = 1f - (float)Math.Exp(-8.5 * dt);
+                    _catX = Clamp(_catX + (_socialSkitTargetAX - _catX) * blend, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    _catY = Clamp(_catY + (_socialSkitTargetAY - _catY) * blend, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    partner._catX = Clamp(partner._catX + (_socialSkitTargetBX - partner._catX) * blend, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                    partner._catY = Clamp(partner._catY + (_socialSkitTargetBY - partner._catY) * blend, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    _catVx = 0f; _catVy = 0f;
+                    partner._catVx = 0f; partner._catVy = 0f;
+                    _targetYawDeg = (_catX <= partner._catX) ? 28f : -28f;
+                    partner._targetYawDeg = (partner._catX <= _catX) ? 28f : -28f;
+                    if (_socialSkitTimer >= 0.35f && _socialSkitTimer - dt < 0.35f)
+                    {
+                        TriggerState(CatState.Purr, 1.65f);
+                        _socialSkitOwnsOverride = true;
+                        partner.TriggerState(CatState.Purr, 1.65f);
+                        partner._socialSkitOwnsOverride = true;
+                    }
+                    if (_socialSkitTimer >= 2.0f)
+                    {
+                        CancelSocialSkit();
+                    }
+                }
+                else if (_socialSkitKind == 2)
+                {
+                    // Skit 2: Playful Tap (~1.3s) — lively cat closes to ~54*scale and taps, partner taps back +0.22s later, then step back
+                    CatOverlayForm initCat = (_socialSkitInitiator == 0) ? this : partner;
+                    CatOverlayForm respCat = (_socialSkitInitiator == 0) ? partner : this;
+                    float dx = respCat._catX - initCat._catX;
+                    float dy = respCat._catY - initCat._catY;
+                    float d = (float)Math.Sqrt(dx * dx + dy * dy);
+                    float ux = (d > 1f) ? (dx / d) : 1f;
+                    float uy = (d > 1f) ? (dy / d) : 0f;
+
+                    initCat._targetYawDeg = Clamp((float)(Math.Atan2(ux, uy) * 180.0 / Math.PI), -48f, 48f);
+                    respCat._targetYawDeg = Clamp((float)(Math.Atan2(-ux, -uy) * 180.0 / Math.PI), -48f, 48f);
+
+                    if (_socialSkitTimer < 0.30f)
+                    {
+                        float goalX = Clamp(respCat._catX - ux * 54f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        float goalY = Clamp(respCat._catY - uy * 54f * _scale, workArea.Top + catTop, workArea.Bottom - catBottom);
+                        float blend = 1f - (float)Math.Exp(-10.0 * dt);
+                        initCat._catX += (goalX - initCat._catX) * blend;
+                        initCat._catY += (goalY - initCat._catY) * blend;
+                    }
+                    else if (_socialSkitTimer >= 0.30f && _socialSkitTimer - dt < 0.30f)
+                    {
+                        initCat.TriggerState((ux >= 0f) ? CatState.LeftPaw : CatState.RightPaw, 0.44f);
+                        initCat._socialSkitOwnsOverride = true;
+                    }
+                    if (!_socialSkitPartnerHit && _socialSkitTimer >= 0.52f)
+                    {
+                        _socialSkitPartnerHit = true;
+                        respCat.TriggerState((ux >= 0f) ? CatState.RightPaw : CatState.LeftPaw, 0.40f);
+                        respCat._socialSkitOwnsOverride = true;
+                    }
+                    if (_socialSkitTimer >= 0.85f && _socialSkitTimer < 1.30f)
+                    {
+                        float back = 42f * _scale * dt;
+                        initCat._catX = Clamp(initCat._catX - ux * back, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        initCat._catY = Clamp(initCat._catY - uy * back, workArea.Top + catTop, workArea.Bottom - catBottom);
+                        respCat._catX = Clamp(respCat._catX + ux * back * 0.6f, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        respCat._catY = Clamp(respCat._catY + uy * back * 0.6f, workArea.Top + catTop, workArea.Bottom - catBottom);
+                    }
+                    if (_socialSkitTimer >= 1.30f)
+                    {
+                        CancelSocialSkit();
+                    }
+                }
+                return;
+            }
+
+            // Cooldown & idle gate before starting a new low-frequency skit (28~48s)
+            if (userInteracted || mouseMovedForSkit || _mouseCalmTime < 3.5f) return;
+            _socialSkitCooldown -= dt;
+            if (_socialSkitCooldown > 0f) return;
+
+            if (!IsEligibleForSocialSkit() || !partner.IsEligibleForSocialSkit()) return;
+
+            float sepX = partner._catX - _catX;
+            float sepY = partner._catY - _catY;
+            float sepDist = (float)Math.Sqrt(sepX * sepX + sepY * sepY);
+
+            bool pLively = (_personality == CatPersonality.Curious || _personality == CatPersonality.Clingy || _personality == CatPersonality.Chaotic);
+            bool sLively = (partner._personality == CatPersonality.Curious || partner._personality == CatPersonality.Clingy || partner._personality == CatPersonality.Chaotic);
+            bool canCuddle = (sepDist < 125f * _scale);
+            bool canTap = (pLively || sLively) && (sepDist < 150f * _scale);
+            if (!canCuddle && !canTap)
+            {
+                _socialSkitCooldown = 6.0f;
+                return;
+            }
+
+            bool pickCuddle = canCuddle && (!canTap || _rng.NextDouble() < 0.55);
+            if (pickCuddle)
+            {
+                float catHalfW = 38f * _scale;
+                float catTop = 42f * _scale;
+                float catBottom = 36f * _scale;
+                float midX = (_catX + partner._catX) * 0.5f;
+                float midY = (_catY + partner._catY) * 0.5f;
+                float side = (_catX <= partner._catX) ? -1f : 1f;
+                _socialSkitTargetAX = Clamp(midX + side * 23f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                _socialSkitTargetAY = Clamp(midY, workArea.Top + catTop, workArea.Bottom - catBottom);
+                _socialSkitTargetBX = Clamp(midX - side * 23f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                _socialSkitTargetBY = Clamp(midY + 2f * _scale, workArea.Top + catTop, workArea.Bottom - catBottom);
+                _socialSkitKind = 1;
+                _socialSkitTimer = 0f;
+            }
+            else
+            {
+                _socialSkitKind = 2;
+                _socialSkitTimer = 0f;
+                _socialSkitPartnerHit = false;
+                if (pLively && sLively) _socialSkitInitiator = (_rng.NextDouble() < 0.5) ? 0 : 1;
+                else _socialSkitInitiator = pLively ? 0 : 1;
+            }
+        }
+
         private void OnFrame()
         {
-            if (_paused) return;
+            if (!IsPrimary || _paused) return;
             double nowSec = _clock.Elapsed.TotalSeconds;
 
             // Fullscreen game / video auto-hide check (~every 0.40s, zero CPU/GPU while hidden)
             if (_autoHideFullscreen && (nowSec - _lastFullscreenCheckSec >= 0.40 || _lastFullscreenCheckSec < 0.0))
             {
                 _lastFullscreenCheckSec = nowSec;
-                IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                bool isFs = Native.IsForegroundFullscreen(Handle, partnerHwnd);
+                bool isFs = Native.IsForegroundFullscreen(PrimaryHwnd, PartnerHwnd);
                 if (isFs != _hiddenForFullscreen)
                 {
                     _hiddenForFullscreen = isFs;
                     ClearPendingInteractionQueues();
+                    if (isFs)
+                    {
+                        StopLaserPointer(false);
+                        StopYarnBall(true);
+                        ForceHideTreatStickIfVisible(!_treatStartedEating);
+                        CancelFishTug();
+                        CancelSpiderRightingAll(true);
+                        CancelSocialSkit();
+                        CancelClipCourier();
+                        CancelScreenGlass();
+                        CancelPeekaboo(true);
+                        CancelWelcomeBack();
+                        if (_weatherOverlayForm != null && !_weatherOverlayForm.IsDisposed) _weatherOverlayForm.HideImmediate();
+                        if (_partnerCat != null && !_partnerCat.IsDisposed)
+                        {
+                            _partnerCat.CancelPeekaboo(true);
+                            _partnerCat.CancelWelcomeBack();
+                        }
+                        if (_catBoxForm != null && !_catBoxForm.IsDisposed) _catBoxForm.HideBoth();
+                        if (_gpuSdf != null) { _gpuSdf.ResetSlot(0); _gpuSdf.ResetSlot(1); }
+                    }
                     Visible = !isFs && !_paused;
                     SyncPartnerVisibility();
                     if (!isFs)
                     {
                         _forceRender = true;
                         _lastClockSec = nowSec;
+                        EnsureCatOnTop(_topCat ?? this, true);
+                        if (_catBoxEnabled && !_paused) EnsureCatBoxShown();
                     }
                 }
             }
@@ -1924,6 +3372,7 @@ namespace CatCursorApp
                 Visible = !_paused;
                 SyncPartnerVisibility();
                 _forceRender = true;
+                EnsureCatOnTop(_topCat ?? this, true);
             }
             if (_hiddenForFullscreen) return;
 
@@ -1932,9 +3381,313 @@ namespace CatCursorApp
             if (dt < 0.001f) dt = 0.001f;
             if (dt > 0.05f) dt = 0.05f;
 
+            _tickCount++;
+
+            // Periodic volume poll fallback every ~160ms
+            if ((_tickCount % 16) == 0) _volumeWatcher.PollFallback();
+
+            // Read cursor & compute shared motion / shake / spin ONCE on host
+            Native.POINT cur;
+            Native.GetCursorPos(out cur);
+            int dxMove = cur.x - _lastMouseX;
+            int dyMove = cur.y - _lastMouseY;
+            float frameDx = cur.x - _targetX;
+            float frameDy = cur.y - _targetY;
+            float moveDelta = (float)Math.Sqrt(frameDx * frameDx + frameDy * frameDy);
+            float instantSpeed = moveDelta / dt;
+            float speedBlend = 1f - (float)Math.Exp(-14.0 * dt);
+            _mouseSpeedSmooth = _mouseSpeedSmooth * (1f - speedBlend) + instantSpeed * speedBlend;
+            if (moveDelta > 0.8f && _leftDown) _dragAccumDist += (int)moveDelta;
+
+            long nowTick = Environment.TickCount;
+            if (Math.Abs(dxMove) > 14)
+            {
+                int dir = dxMove > 0 ? 1 : -1;
+                if (_lastMoveDir != 0 && dir != _lastMoveDir)
+                {
+                    ShakeFlip sf = new ShakeFlip();
+                    sf.Tick = nowTick;
+                    sf.Dist = Math.Abs(dxMove);
+                    _shakeFlips.Enqueue(sf);
+                }
+                _lastMoveDir = dir;
+                _lastMouseX = cur.x;
+            }
+            if (Math.Abs(dyMove) > 14)
+            {
+                int dirY = dyMove > 0 ? 1 : -1;
+                if (_lastMoveDirY != 0 && dirY != _lastMoveDirY)
+                {
+                    ShakeFlip sf = new ShakeFlip();
+                    sf.Tick = nowTick;
+                    sf.Dist = Math.Abs(dyMove);
+                    _shakeFlips.Enqueue(sf);
+                }
+                _lastMoveDirY = dirY;
+                _lastMouseY = cur.y;
+            }
+            while (_shakeFlips.Count > 0 && Math.Abs(nowTick - _shakeFlips.Peek().Tick) > 700)
+            {
+                _shakeFlips.Dequeue();
+            }
+
+            if (moveDelta > 3.5f && _mouseSpeedSmooth > 220f)
+            {
+                float ux = frameDx / moveDelta;
+                float uy = frameDy / moveDelta;
+                if (_lastSpinDirX != 0f || _lastSpinDirY != 0f)
+                {
+                    float dAng = (float)Math.Atan2(_lastSpinDirX * uy - _lastSpinDirY * ux, _lastSpinDirX * ux + _lastSpinDirY * uy);
+                    dAng = Clamp(dAng, -1.2f, 1.2f);
+                    if (Math.Abs(dAng) > 0.02f)
+                    {
+                        if (_circleSpinAccum == 0f || (dAng > 0f) == (_circleSpinAccum > 0f))
+                            _circleSpinAccum += dAng;
+                        else if (Math.Abs(dAng) > 0.12f)
+                            _circleSpinAccum = dAng;
+                    }
+                }
+                _lastSpinDirX = ux;
+                _lastSpinDirY = uy;
+            }
+            else
+            {
+                if (_circleSpinAccum > 0f) _circleSpinAccum = Math.Max(0f, _circleSpinAccum - dt * 4.5f);
+                else if (_circleSpinAccum < 0f) _circleSpinAccum = Math.Min(0f, _circleSpinAccum + dt * 4.5f);
+                if (_mouseSpeedSmooth < 100f) { _lastSpinDirX = 0f; _lastSpinDirY = 0f; }
+            }
+
+            // Drain all Raw Input & Volume queues ONCE on host
+            int volEvent = Interlocked.Exchange(ref _pendingVolumeEvent, 0);
+            int volMilli = _pendingVolumeMilli;
+            int wheel = Interlocked.Exchange(ref _pendingWheelDelta, 0);
+            int midClick = Interlocked.Exchange(ref _pendingMiddleClick, 0);
+            int rightClick = Interlocked.Exchange(ref _pendingRightClick, 0);
+            int leftClick = Interlocked.Exchange(ref _pendingLeftClick, 0);
+            int leftUp = Interlocked.Exchange(ref _pendingLeftUp, 0);
+            int keyEnter = Interlocked.Exchange(ref _pendingKeyEnter, 0);
+            int keyBack = Interlocked.Exchange(ref _pendingKeyBackspace, 0);
+            int keyNorm = Interlocked.Exchange(ref _pendingKeyNormal, 0);
+
+            if (_fishPurrCooldown > 0f) _fishPurrCooldown = Math.Max(0f, _fishPurrCooldown - dt);
+            if (_fishEggCooldown > 0f) _fishEggCooldown = Math.Max(0f, _fishEggCooldown - dt);
+            if (Interlocked.Exchange(ref _pendingLaserCancel, 0) != 0 && _laserActive)
+            {
+                StopLaserPointer(true);
+            }
+            if (Interlocked.Exchange(ref _pendingTreatCancel, 0) != 0 && _treatActive)
+            {
+                CancelTreatStick(!_treatStartedEating);
+            }
+            if (Interlocked.Exchange(ref _pendingYarnCancel, 0) != 0 && _yarnActive)
+            {
+                StopYarnBall(false);
+            }
+
+            bool partnerActive = _dualCatEnabled && _partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible;
+            CatOverlayForm partner = partnerActive ? _partnerCat : null;
+            bool anyRawActivity = (leftClick > 0 || leftUp > 0 || rightClick > 0 || midClick > 0 || wheel != 0
+                                   || keyEnter > 0 || keyBack > 0 || keyNorm > 0);
+            UpdateNightGlowCoordinator(dt);
+            UpdateMusicVibeCoordinator(dt);
+            UpdateWeatherCoordinator(dt);
+            UpdateScreenGlassCoordinator(dt, cur, moveDelta, anyRawActivity, partnerActive, partner);
+            UpdateClipCourierCoordinator(dt, cur, partnerActive, partner);
+            UpdateWelcomeBackCoordinator(dt, cur, moveDelta, anyRawActivity);
+            UpdateLaserCoordinator(dt, cur, partnerActive, partner);
+            UpdateYarnBallCoordinator(dt, nowSec, cur, moveDelta);
+            UpdateFishTugCoordinator(dt, partnerActive, partner);
+            UpdateSpiderCoordinator(dt, partnerActive, partner);
+            UpdateTreatStickCoordinator(dt, cur, partnerActive, partner);
+            UpdateCatBoxCoordinator(dt, cur, partnerActive, partner);
+            UpdatePeekabooCoordinator(dt, cur, partnerActive, partner);
+
+            bool systemBusy = false;
+            if ((_tickCount % 16) == 0 || _state == CatState.Loading || (partnerActive && partner._state == CatState.Loading))
+            {
+                Native.CURSORINFO ci = new Native.CURSORINFO();
+                ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
+                if (Native.GetCursorInfo(out ci))
+                {
+                    systemBusy = (ci.hCursor == _waitCursor || ci.hCursor == _appStartingCursor);
+                }
+            }
+
+            // Shake / dizzy detection ONCE on host
+            bool triggerDizzy = false;
+            if (Math.Abs(nowTick - _lastShakeTriggerTick) > 1500)
+            {
+                float pDistD = GetHitDistToPoint(cur);
+                float sDistD = partnerActive ? partner.GetHitDistToPoint(cur) : float.MaxValue;
+                if (IsDizzyEligible(pDistD) || (partnerActive && partner.IsDizzyEligible(sDistD)))
+                {
+                    int totalDist = 0;
+                    foreach (ShakeFlip f in _shakeFlips) totalDist += f.Dist;
+                    bool vigorousShake = (_shakeFlips.Count >= 6 && totalDist > 850f * _scale);
+                    bool dizzyCircle = (Math.Abs(_circleSpinAccum) >= (float)(2.15 * 2.0 * Math.PI));
+                    if (vigorousShake || dizzyCircle)
+                    {
+                        _lastShakeTriggerTick = nowTick;
+                        _shakeFlips.Clear();
+                        _circleSpinAccum = 0f;
+                        triggerDizzy = true;
+                    }
+                }
+            }
+
+            // Distance & centralized overlap / Z-order hit-test arbitration
+            float pHitDist = GetHitDistToPoint(cur);
+            float sHitDist = partnerActive ? partner.GetHitDistToPoint(cur) : float.MaxValue;
+            float pRadius = 42f * _scale;
+            float sRadius = partnerActive ? (42f * partner._scale) : 0f;
+
+            CatOverlayForm interactOwner = null;
+            if (_carryPhase == 1 || _pressOwnedByCat)
+            {
+                interactOwner = this;
+            }
+            else if (partnerActive && (partner._carryPhase == 1 || partner._pressOwnedByCat))
+            {
+                interactOwner = partner;
+            }
+            else if (partnerActive)
+            {
+                bool pHov = IsHoverEligible(cur, pHitDist, pRadius);
+                bool sHov = partner.IsHoverEligible(cur, sHitDist, sRadius);
+                if (pHov && sHov)
+                {
+                    interactOwner = (_topCat == partner) ? partner : this;
+                }
+            }
+
+            bool pAllowInteractive = (interactOwner == null || interactOwner == this);
+            bool sAllowInteractive = partnerActive && (interactOwner == null || interactOwner == partner);
+
+            // Wheel & click-bat routing: pick closest eligible cat (tie-break: _topCat)
+            bool pRouteWheel = false, sRouteWheel = false;
+            if (wheel != 0)
+            {
+                bool pw = IsWheelEligible(pHitDist);
+                bool sw = partnerActive && partner.IsWheelEligible(sHitDist);
+                if (pw && sw)
+                {
+                    if (_topCat == partner && Math.Abs(sHitDist - pHitDist) < 24f * _scale) sRouteWheel = true;
+                    else if (pHitDist <= sHitDist) pRouteWheel = true;
+                    else sRouteWheel = true;
+                }
+                else if (pw) pRouteWheel = true;
+                else if (sw) sRouteWheel = true;
+            }
+
+            bool anyCatPress = (_pendingCatPress > 0) || _pressOwnedByCat || (partnerActive && (partner._pendingCatPress > 0 || partner._pressOwnedByCat));
+            bool pRouteBat = false, sRouteBat = false;
+            if (!anyCatPress && (leftClick > 0 || rightClick > 0 || midClick > 0))
+            {
+                bool pb = IsClickBatEligible(pHitDist);
+                bool sb = partnerActive && partner.IsClickBatEligible(sHitDist);
+                if (pb && sb)
+                {
+                    if (_topCat == partner && Math.Abs(sHitDist - pHitDist) < 24f * _scale) sRouteBat = true;
+                    else if (pHitDist <= sHitDist) pRouteBat = true;
+                    else sRouteBat = true;
+                }
+                else if (pb) pRouteBat = true;
+                else if (sb) sRouteBat = true;
+            }
+
+            // Enqueue natural delayed duet events on partner (typing 0.07~0.13s, volume ~0.10s)
+            if (partnerActive)
+            {
+                if (keyEnter > 0 || keyBack > 0 || keyNorm > 0)
+                {
+                    partner.QueueDelayedTyping(keyEnter, keyBack, keyNorm);
+                }
+                if (volEvent > 0)
+                {
+                    partner.QueueDelayedVolume(volMilli);
+                }
+                bool anyUserEvent = (leftClick > 0 || rightClick > 0 || midClick > 0 || wheel != 0
+                                     || keyEnter > 0 || keyBack > 0 || keyNorm > 0 || volEvent > 0 || anyCatPress);
+                Rectangle skitWork = GetWorkAreaFast(cur);
+                StepSocialSkit(dt, partner, moveDelta, anyUserEvent, skitWork);
+            }
+            else if (_socialSkitKind != 0)
+            {
+                CancelSocialSkit();
+            }
+
+            SharedFrameInput pInput = new SharedFrameInput
+            {
+                NowSec = nowSec, Dt = dt, Cur = cur,
+                FrameDx = frameDx, FrameDy = frameDy, MoveDelta = moveDelta,
+                MouseSpeedSmooth = _mouseSpeedSmooth,
+                LeftDown = _leftDown, DragAccumDist = _dragAccumDist,
+                LeftClick = leftClick, LeftUp = leftUp, RightClick = rightClick, MiddleClick = midClick,
+                WheelDelta = wheel, VolumeEvent = volEvent, VolumeMilli = volMilli,
+                KeyNormal = keyNorm, KeyEnter = keyEnter, KeyBackspace = keyBack,
+                AllowInteractive = pAllowInteractive, RouteWheel = pRouteWheel, RouteClickBat = pRouteBat,
+                TriggerDizzy = triggerDizzy, SystemBusy = systemBusy, AnyCatPress = anyCatPress
+            };
+
+            FrameRenderPlan pPlan = new FrameRenderPlan { IsCalm = true };
+            if (!_screenGlassActive)
+            {
+                pPlan = StepCatFrame(ref pInput, partner);
+            }
+            FrameRenderPlan sPlan = new FrameRenderPlan();
+            if (partnerActive)
+            {
+                SharedFrameInput sInput = pInput;
+                sInput.AllowInteractive = sAllowInteractive;
+                sInput.RouteWheel = sRouteWheel;
+                sInput.RouteClickBat = sRouteBat;
+                // Partner receives typing & volume through its own short-delay duet queue
+                sInput.VolumeEvent = 0;
+                sInput.KeyNormal = 0;
+                sInput.KeyEnter = 0;
+                sInput.KeyBackspace = 0;
+                sPlan = partner.StepCatFrame(ref sInput, this);
+            }
+
+            _isCalmIdle = pPlan.IsCalm && (!partnerActive || sPlan.IsCalm) && !IsScreenGlassActive;
+
+            // Phase A: Zero-blocking 3-buffer ring async GPU submit (Slot 0 = primary, Slot 1 = partner) + immediate WDDM Flush
+            if (SharedGpu != null && SharedGpu.IsAvailable)
+            {
+                bool submittedAny = false;
+                if (!_screenGlassActive && pPlan.NeedRender)
+                {
+                    pPlan.GpuSubmitted = TrySubmitGpuSlot(ref pPlan);
+                    if (pPlan.GpuSubmitted) submittedAny = true;
+                }
+                if (partnerActive && sPlan.NeedRender)
+                {
+                    sPlan.GpuSubmitted = partner.TrySubmitGpuSlot(ref sPlan);
+                    if (sPlan.GpuSubmitted) submittedAny = true;
+                }
+                if (submittedAny) SharedGpu.Flush();
+            }
+
+            // Phase B: Non-blocking DO_NOT_WAIT readback & present (drains pending staging even when idle!)
+            if (!_screenGlassActive) FinishFramePresent(ref pPlan);
+            if (partnerActive) partner.FinishFramePresent(ref sPlan);
+        }
+
+        private FrameRenderPlan StepCatFrame(ref SharedFrameInput input, CatOverlayForm sibling)
+        {
+            double nowSec = input.NowSec;
+            float dt = input.Dt;
+            Native.POINT cur = input.Cur;
+            float frameDx = input.FrameDx;
+            float frameDy = input.FrameDy;
+            float moveDelta = input.MoveDelta;
+            _mouseSpeedSmooth = input.MouseSpeedSmooth;
+            _leftDown = input.LeftDown;
+            _dragAccumDist = input.DragAccumDist;
+            if (!IsPrimary) _tickCount++;
+
             _globalTime += dt;
             _stateTime += dt;
-            _tickCount++;
 
             if (_meowBubbleTimer > 0f) _meowBubbleTimer -= dt;
             if (_overrideDuration > 0f) _overrideDuration -= dt;
@@ -1989,17 +3742,12 @@ namespace CatCursorApp
                 _typingGazeTimer -= dt;
             }
             if (_runHeadingHoldTimer > 0f) _runHeadingHoldTimer = Math.Max(0f, _runHeadingHoldTimer - dt);
-
-            // Periodic volume poll fallback every ~160ms
-            if ((_tickCount % 16) == 0) _volumeWatcher.PollFallback();
-
-            // 1. Read cursor pos & instantaneous velocity
-            Native.POINT cur;
-            Native.GetCursorPos(out cur);
+            StepSlowBlinkTimers(dt);
 
             // Dynamically disable click-through ONLY when hovering directly on the cat's tight body (or carrying it),
             // so dragging the cat by the scruff NEVER selects text or drags elements in the window underneath!
             // If user starts a text drag OUTSIDE the cat (!_pressOwnedByCat), stays 100% click-through!
+            // Respect host overlap arbitration (input.AllowInteractive) so overlapping cats never fight for clicks!
             float catInteractRadius = 42f * _scale;
             float hitDist = (float)Math.Sqrt((cur.x - _catX) * (cur.x - _catX) + (cur.y - (_catY - 6f * _scale)) * (cur.y - (_catY - 6f * _scale)));
             if (_flingPostPassThrough && hitDist > catInteractRadius + 16f * _scale)
@@ -2007,7 +3755,16 @@ namespace CatCursorApp
                 _flingPostPassThrough = false;
             }
             bool squeezePassThrough = IsSqueezedPassThrough();
-            bool wantInteractive = !_fullClickThrough && !_paused && !_hiddenForFullscreen
+            bool boxHeadInteractive = (_boxPhase == 2) && (_boxPressPending || IsCursorOnBoxedCatHead(cur));
+            bool wantInteractive = input.AllowInteractive
+                && !_fullClickThrough && !_paused && !_hiddenForFullscreen
+                && !HostRoot._treatActive
+                && !HostRoot._laserActive
+                && !HostRoot._yarnActive
+                && !HostRoot._fishTugActive
+                && !_spiderActive
+                && _peekPhase == 0
+                && (_boxPhase == 0 || boxHeadInteractive)
                 && _scrollPassTimer <= 0f
                 && _crushPhase == 0
                 && !squeezePassThrough
@@ -2016,15 +3773,163 @@ namespace CatCursorApp
                 && _perchTravelMode == 0
                 && !_carrySnapSettling
                 && _carryPhase != 2
-                && (_carryPhase == 1 || _scruffPending || (_leftDown && _pressOwnedByCat) || (!_leftDown && _shooPhase != 1 && hitDist <= catInteractRadius));
+                && (_carryPhase == 1 || _scruffPending || _boxPressPending || (_leftDown && _pressOwnedByCat) || (!_leftDown && _shooPhase != 1 && (boxHeadInteractive || (_boxPhase == 0 && hitDist <= catInteractRadius))));
             SetClickThrough(!wantInteractive);
-            int dxMove = cur.x - _lastMouseX;
-            float frameDx = cur.x - _targetX;
-            float frameDy = cur.y - _targetY;
-            float moveDelta = (float)Math.Sqrt(frameDx * frameDx + frameDy * frameDy);
-            float instantSpeed = moveDelta / dt;
-            float speedBlend = 1f - (float)Math.Exp(-14.0 * dt);
-            _mouseSpeedSmooth = _mouseSpeedSmooth * (1f - speedBlend) + instantSpeed * speedBlend;
+
+            // Handle peeking boxed cat head click / double-click / drag-out (>6px) BEFORE StepCatBox owns the frame
+            if (_boxPressPending)
+            {
+                if (_boxPhase != 2 || _fullClickThrough || _paused || _hiddenForFullscreen)
+                {
+                    _boxPressPending = false;
+                    _pressOwnedByCat = false;
+                    SafeReleaseOwnCapture();
+                }
+                else
+                {
+                    float bd = (float)Math.Sqrt((cur.x - _boxPressStartX) * (cur.x - _boxPressStartX) + (cur.y - _boxPressStartY) * (cur.y - _boxPressStartY));
+                    if (_leftDown && input.LeftUp == 0)
+                    {
+                        if (bd > 6f)
+                        {
+                            // Seamlessly lift cat right out of the bed into scruff-carry (never drags the bed!)
+                            _boxPressPending = false;
+                            ExitCatBox(false);
+                            _carryPhase = 1;
+                            ClearClipCarry();
+                            _scruffPending = false;
+                            _pressOwnedByCat = true;
+                            SharedSnapshot.Refresh(nowSec, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                            HostRoot.EnsureCatOnTop(this);
+                            _fallReturnToPerch = false;
+                            _fallExcludeHwnd = IntPtr.Zero;
+                            _carrySwing = 0f;
+                            _carrySwingVel = 0f;
+                            _selfPlayMode = false;
+                            _shooPhase = 0;
+                            _perchPhase = 0;
+                            _windowAnchor.Detach();
+                            _pouncePhase = 0;
+                            _pounceArcLift = 0f;
+                            _settlingCircle = false;
+                            _isChasing = false;
+                            _isExhausted = false;
+                            _overrideDuration = 0f;
+                            _state = CatState.Carried;
+                            _stateTime = 0f;
+                            if (_soundEnabled && _petSoundCooldown <= 0f)
+                            {
+                                CatSound.PlayMeow(0.42f, GetActiveMeowWav());
+                                _petSoundCooldown = 1.2f;
+                            }
+                            _forceRender = true;
+                        }
+                    }
+                    else
+                    {
+                        _boxPressPending = false;
+                        _pressOwnedByCat = false;
+                        SafeReleaseOwnCapture();
+                        int nowTick = Environment.TickCount;
+                        uint tapDiff = unchecked((uint)(nowTick - _boxLastTapTick));
+                        if (_boxLastTapTick != 0 && tapDiff <= 360u)
+                        {
+                            _boxLastTapTick = 0;
+                            HostRoot.WakeAllCatsFromBed();
+                        }
+                        else
+                        {
+                            _boxLastTapTick = nowTick;
+                            HostRoot.OnCatBoxClicked(cur.x, cur.y);
+                        }
+                    }
+                }
+            }
+
+            // Wave 4-7 living-desktop overrides: Fish Tug, Spider-Cat, Edge Peek-a-Boo, Welcome Back, and Cat Box
+            StepMusicNote(dt);
+            bool isFishTugParticipant = HostRoot._fishTugActive && (this == HostRoot._fishTugLeftCat || this == HostRoot._fishTugRightCat);
+            if (_carryPhase == 0 && _crushPhase == 0 && _flingPhase == 0 && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive)
+            {
+                Rectangle primaryWa = GetPrimaryWorkAreaSafe();
+                StepClipCourier(dt, GetWorkAreaFast(cur));
+                bool lifeOwned = isFishTugParticipant;
+                if (!lifeOwned) lifeOwned = StepSpiderRighting(dt, cur);
+                if (!lifeOwned) lifeOwned = StepPeekaboo(dt, cur);
+                if (!lifeOwned) lifeOwned = StepWelcomeBack(dt, cur, primaryWa);
+                if (!lifeOwned) lifeOwned = StepCatBox(dt, cur, moveDelta, sibling, primaryWa);
+                if (!lifeOwned && _clipTrotTimer > 0f) lifeOwned = true;
+                if (lifeOwned)
+                {
+                    if (!isFishTugParticipant && !_spiderActive) StepWeatherCatReactions(dt, primaryWa);
+                    float lYawDiff = _targetYawDeg - _yawDeg;
+                    _yawDeg += lYawDiff * (1f - (float)Math.Exp(-14.0 * dt));
+                    if (_customSkin == null)
+                    {
+                        Pose3D lifePose = CatRig3D.EvaluateClip(
+                            _state, _stateTime, _globalTime, _walkPhase, _rollAngle,
+                            _lookTargetX, _lookTargetY,
+                            _meowBubbleTimer > 0f, _lastVolumeScalar,
+                            _typingHand, _typingCombo,
+                            _headSquash, _carrySwing, _landSquash,
+                            0f, 0f, 0f, 0f, 0f);
+                        float lifeMusicImm = GetMusicVibeImmersion(cur.x, cur.y);
+                        ApplySlowBlinkToPose(ref lifePose);
+                        ApplyBoxPokeHappyToPose(ref lifePose, true);
+                        ApplyMusicVibeToPose(ref lifePose, lifeMusicImm, true);
+                        ApplyClipCourierToPose(ref lifePose, true);
+                        ApplyFishTugPose(ref lifePose);
+                        ApplyNightWarmthToPose(ref lifePose);
+                        _blendedPose = Pose3D.Lerp(_blendedPose, lifePose, 1f - (float)Math.Exp(-20.0 * dt));
+                        ApplySlowBlinkToPose(ref _blendedPose);
+                        ApplyBoxPokeHappyToPose(ref _blendedPose, false);
+                        ApplyMusicVibeToPose(ref _blendedPose, lifeMusicImm, false);
+                        ApplyClipCourierToPose(ref _blendedPose, false);
+                        ApplyFishTugPose(ref _blendedPose);
+                        ApplyNightWarmthToPose(ref _blendedPose);
+                    }
+                    bool lPActive = false, lPCatVis = true;
+                    float lPOpen = 0f, lPSinkY = 0f;
+                    if (_customSkin == null)
+                    {
+                        ComputePortalVisualState(out lPActive, out lPOpen, out lPSinkY, out lPCatVis);
+                    }
+                    int lWinX = (int)Math.Round(_catX - CanvasPx * 0.5f);
+                    int lWinY = (int)Math.Round(_catY - _pounceArcLift - CanvasPx * 0.58f);
+                    bool lMoved = (lWinX != _lastWinX || lWinY != _lastWinY);
+                    bool lNightDirty = Math.Abs(HostRoot._nightWarmth - _lastRenderedNightWarmth) > 0.005f;
+                    bool lUmbrella = ShouldShowRainUmbrella();
+                    bool lWave6Active = lPActive || _peekPhase != 0 || _spiderActive || isFishTugParticipant || lUmbrella || _musicNoteActive || IsMusicVibeEligible() || _clipCarryTimer > 0f || _clipSpitTimer > 0f || _clipTrotTimer > 0f;
+                    bool lCalmBox = (_boxPhase == 2 && !lWave6Active && _boxPokeHappyTimer <= 0f && _slowBlinkTimer <= 0f && !lNightDirty && Math.Abs(lYawDiff) < 0.8f && !lMoved && _stateTime > 1.2f);
+                    bool lNeedRender = _forceRender || lNightDirty || lWave6Active || (_state != _lastRenderedState) || !lCalmBox || (nowSec - _lastRenderSec >= 0.032);
+                    if (lNeedRender)
+                    {
+                        _forceRender = false;
+                        _lastRenderSec = nowSec;
+                        _lastRenderedState = _state;
+                        _lastRenderedNightWarmth = HostRoot._nightWarmth;
+                        _lastWinX = lWinX;
+                        _lastWinY = lWinY;
+                    }
+                    else if (lMoved)
+                    {
+                        _lastWinX = lWinX;
+                        _lastWinY = lWinY;
+                    }
+                    return new FrameRenderPlan
+                    {
+                        NeedRender = lNeedRender,
+                        OnlyMoveWindow = !lNeedRender && lMoved,
+                        IsCalm = lCalmBox,
+                        WinX = lWinX,
+                        WinY = lWinY,
+                        GpuSubmitted = false,
+                        PortalActive = lPActive,
+                        CatVisible = lPCatVis,
+                        PortalSinkY = lPSinkY
+                    };
+                }
+            }
 
             if (moveDelta > 0.8f)
             {
@@ -2104,13 +4009,12 @@ namespace CatCursorApp
                         _imeAvoidHoldTimer = 0f;
                     }
                     _typingGazeTimer = 0f;
-                    if (_caretTracker != null) _caretTracker.ClearCaret();
+                    if (IsPrimary && _caretTracker != null) _caretTracker.ClearCaret();
                     if (_state == CatState.Typing)
                     {
                         _overrideDuration = 0f;
                     }
                 }
-                if (_leftDown) _dragAccumDist += (int)moveDelta;
                 if (Math.Abs(frameDx) > 0.5f && Math.Abs(frameDx) > Math.Abs(frameDy) * 0.8f)
                 {
                     if ((frameDx > 0f && _facingAccumX < 0f) || (frameDx < 0f && _facingAccumX > 0f))
@@ -2131,70 +4035,6 @@ namespace CatCursorApp
                 _idleSeconds += dt;
             }
 
-            // Shake & rapid-circle dizzy detection (decoupled from Purr & FollowMode!)
-            long nowTick = Environment.TickCount;
-            int dyMove = cur.y - _lastMouseY;
-            if (Math.Abs(dxMove) > 14)
-            {
-                int dir = dxMove > 0 ? 1 : -1;
-                if (_lastMoveDir != 0 && dir != _lastMoveDir)
-                {
-                    ShakeFlip sf = new ShakeFlip();
-                    sf.Tick = nowTick;
-                    sf.Dist = Math.Abs(dxMove);
-                    _shakeFlips.Enqueue(sf);
-                }
-                _lastMoveDir = dir;
-                _lastMouseX = cur.x;
-            }
-            if (Math.Abs(dyMove) > 14)
-            {
-                int dirY = dyMove > 0 ? 1 : -1;
-                if (_lastMoveDirY != 0 && dirY != _lastMoveDirY)
-                {
-                    ShakeFlip sf = new ShakeFlip();
-                    sf.Tick = nowTick;
-                    sf.Dist = Math.Abs(dyMove);
-                    _shakeFlips.Enqueue(sf);
-                }
-                _lastMoveDirY = dirY;
-                _lastMouseY = cur.y;
-            }
-            while (_shakeFlips.Count > 0 && Math.Abs(nowTick - _shakeFlips.Peek().Tick) > 700)
-            {
-                _shakeFlips.Dequeue();
-            }
-
-            if (moveDelta > 3.5f && _mouseSpeedSmooth > 220f)
-            {
-                float ux = frameDx / moveDelta;
-                float uy = frameDy / moveDelta;
-                if (_lastSpinDirX != 0f || _lastSpinDirY != 0f)
-                {
-                    float dAng = (float)Math.Atan2(_lastSpinDirX * uy - _lastSpinDirY * ux, _lastSpinDirX * ux + _lastSpinDirY * uy);
-                    dAng = Clamp(dAng, -1.2f, 1.2f);
-                    if (Math.Abs(dAng) > 0.02f)
-                    {
-                        if (_circleSpinAccum == 0f || (dAng > 0f) == (_circleSpinAccum > 0f))
-                        {
-                            _circleSpinAccum += dAng;
-                        }
-                        else if (Math.Abs(dAng) > 0.12f)
-                        {
-                            _circleSpinAccum = dAng;
-                        }
-                    }
-                }
-                _lastSpinDirX = ux;
-                _lastSpinDirY = uy;
-            }
-            else
-            {
-                if (_circleSpinAccum > 0f) _circleSpinAccum = Math.Max(0f, _circleSpinAccum - dt * 4.5f);
-                else if (_circleSpinAccum < 0f) _circleSpinAccum = Math.Min(0f, _circleSpinAccum + dt * 4.5f);
-                if (_mouseSpeedSmooth < 100f) { _lastSpinDirX = 0f; _lastSpinDirY = 0f; }
-            }
-
             float preDistToMouse = (float)Math.Sqrt((cur.x - _catX) * (cur.x - _catX) + (cur.y - (_catY - 6f * _scale)) * (cur.y - (_catY - 6f * _scale)));
             bool catBusyMoving = _isChasing || (_catSpeedSmooth > 45f) || _settlingCircle || (_perchPhase == 1) || (_shooPhase == 1) || (_pouncePhase != 0) || (_skidPhase != 0);
             bool catBusyAction = (_overrideDuration > 0f) && (
@@ -2204,50 +4044,49 @@ namespace CatCursorApp
                 || _state == CatState.BothPaws || _state == CatState.WakeUp
                 || _state == CatState.Sleep || _state == CatState.LieDown || _state == CatState.Tired);
 
-            bool allowDizzy = !_leftDown && (_crushPhase == 0) && (_perchTravelMode == 0) && !_carrySnapSettling && (_flingPhase == 0) && (_shooPhase == 0) && (_carryPhase == 0) && !_selfPlayMode
-                && _state != CatState.SpinAndFall && _state != CatState.Sleep && _state != CatState.LieDown
-                && (preDistToMouse <= 480f * _scale || _isChasing);
-            if (allowDizzy && Math.Abs(nowTick - _lastShakeTriggerTick) > 1500)
+            if (input.TriggerDizzy && IsDizzyEligible(preDistToMouse))
             {
-                int totalDist = 0;
-                foreach (ShakeFlip f in _shakeFlips) totalDist += f.Dist;
-                bool vigorousShake = (_shakeFlips.Count >= 6 && totalDist > 850f * _scale);
-                bool dizzyCircle = (Math.Abs(_circleSpinAccum) >= (float)(2.15 * 2.0 * Math.PI));
-                if (vigorousShake || dizzyCircle)
-                {
-                    _lastShakeTriggerTick = nowTick;
-                    _shakeFlips.Clear();
-                    _circleSpinAccum = 0f;
-                    _skidPhase = 0;
-                    _pouncePhase = 0;
-                    _pounceArcLift = 0f;
-                    _pounceTeaseAccum = 0f;
-                    _perchPhase = 0;
-                    _windowAnchor.Detach();
-                    _isChasing = false;
-                    _catVx = 0f; _catVy = 0f;
-                    TriggerState(CatState.SpinAndFall, 2.8f);
-                    if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.SpinAndFall, 2.6f, 0f);
-                }
+                _skidPhase = 0;
+                _pouncePhase = 0;
+                _pounceArcLift = 0f;
+                _pounceTeaseAccum = 0f;
+                _perchPhase = 0;
+                _windowAnchor.Detach();
+                _isChasing = false;
+                _catVx = 0f; _catVy = 0f;
+                TriggerState(CatState.SpinAndFall, IsPrimary ? 2.8f : 2.6f);
             }
 
             _targetX = cur.x;
             _targetY = cur.y;
 
-            // 2. Process Volume change event (skipped while shooed napping in corner, solo self-play, or busy tumbling/carried)
-            if (Interlocked.Exchange(ref _pendingVolumeEvent, 0) > 0 && _crushPhase == 0 && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0 && _shooPhase == 0 && !_selfPlayMode && _carryPhase == 0 && _state != CatState.SpinAndFall)
+            // Tick partner delayed volume duet queue (~0.10s offset)
+            int volEv = input.VolumeEvent;
+            int volMilli = input.VolumeMilli;
+            if (!IsPrimary && _delayedVolPending)
             {
-                _lastVolumeScalar = _pendingVolumeMilli / 1000f;
+                _delayedVolTimer -= dt;
+                if (_delayedVolTimer <= 0f)
+                {
+                    _delayedVolPending = false;
+                    volEv = 1;
+                    volMilli = _delayedVolMilli;
+                }
+            }
+
+            // 2. Process Volume change event (skipped while shooed napping in corner, solo self-play, treat stick, or busy tumbling/carried)
+            if (volEv > 0 && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && _crushPhase == 0 && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0 && _shooPhase == 0 && !_selfPlayMode && _carryPhase == 0 && _state != CatState.SpinAndFall)
+            {
+                _lastVolumeScalar = volMilli / 1000f;
                 _idleSeconds = 0f;
                 _isChasing = false; // Stop & focus to meow rather than sliding mid-run
-                TriggerState(CatState.Meow, 1.15f);
+                TriggerState(CatState.Meow, IsPrimary ? 1.15f : 1.05f);
                 _meowBubbleTimer = 1.25f;
-                if (_partnerCat != null && _partnerCat.Visible) _partnerCat.TriggerReaction(CatState.Meow, 1.05f, 0f);
-                if (_soundEnabled) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
+                if (_soundEnabled && IsPrimary) CatSound.PlayMeow(_lastVolumeScalar, GetActiveMeowWav());
             }
 
             // 3. Process Scroll wheel
-            int wheel = Interlocked.Exchange(ref _pendingWheelDelta, 0);
+            int wheel = input.WheelDelta;
             if (wheel != 0)
             {
                 _scrollPassTimer = 0.65f;
@@ -2255,34 +4094,26 @@ namespace CatCursorApp
             }
             // Real-cat single-focus rule: only roll on wheel when the cat has ALREADY arrived beside the cursor
             // and is calmly hanging out (never rolls mid-chase or from across the screen!)
-            bool nearCursorForPlay = (preDistToMouse <= 155f * _scale);
-            if (wheel != 0 && nearCursorForPlay && !catBusyMoving
-                && (!catBusyAction || _state == CatState.Roll)
-                && _crushPhase == 0 && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0 && _shooPhase == 0 && _carryPhase == 0 && _perchPhase == 0 && !_selfPlayMode
-                && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.Tired
-                && _state != CatState.SpinAndFall)
+            if (wheel != 0 && !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && input.RouteWheel && IsWheelEligible(preDistToMouse))
             {
                 _idleSeconds = 0f;
                 _isChasing = false;
                 _rollVel = (wheel > 0 ? 540f : -540f);
                 TriggerState(CatState.Roll, 0.55f);
-                if (_partnerCat != null && _partnerCat.Visible && _partnerCat.IsCalmOrStationary)
-                    _partnerCat.TriggerReaction(CatState.Roll, 0.55f, -_rollVel * 0.85f);
             }
 
             // 4. Process Mouse Clicks & Scruff-Grab Carry!
             //    - Hold & drag on cat (>=12px or >=0.22s): Pick up by the scruff & dangle/drop onto any window ledge!
             //    - Quick short click on cat: Click-to-Shoo to bottom-right corner nap (or recall back from corner)!
-            int midClick = Interlocked.Exchange(ref _pendingMiddleClick, 0);
-            int rightClick = Interlocked.Exchange(ref _pendingRightClick, 0);
-            int leftClick = Interlocked.Exchange(ref _pendingLeftClick, 0);
-            int leftUp = Interlocked.Exchange(ref _pendingLeftUp, 0);
+            int midClick = input.MiddleClick;
+            int rightClick = input.RightClick;
+            int leftClick = input.LeftClick;
+            int leftUp = input.LeftUp;
             int catPress = Interlocked.Exchange(ref _pendingCatPress, 0);
             if (leftClick > 0 || rightClick > 0 || midClick > 0)
             {
                 _sustainedTypingTimer = 0f;
             }
-            bool nearCursorForBat = (preDistToMouse <= 165f * _scale);
 
             if (_fullClickThrough)
             {
@@ -2296,6 +4127,7 @@ namespace CatCursorApp
                 _scruffPressX = _catPressX;
                 _scruffPressY = _catPressY;
                 _scruffHoldTime = 0f;
+                HostRoot.EnsureCatOnTop(this);
             }
 
             if (catPress == 0 && leftUp == 0 && !_leftDown)
@@ -2303,13 +4135,8 @@ namespace CatCursorApp
                 _pressOwnedByCat = false;
             }
 
-            bool clickedOnCat = (catPress > 0) || _pressOwnedByCat;
-            if (!clickedOnCat
-                     && nearCursorForBat && !catBusyMoving && !catBusyAction
-                     && _crushPhase == 0 && !IsSqueezedPassThrough()
-                     && _perchTravelMode == 0 && !_carrySnapSettling && _flingPhase == 0 && _carryPhase == 0 && _shooPhase == 0 && _perchPhase == 0 && !_selfPlayMode
-                     && _state != CatState.Sleep && _state != CatState.LieDown && _state != CatState.Tired
-                     && _state != CatState.SpinAndFall)
+            bool clickedOnCat = input.AnyCatPress || (catPress > 0) || _pressOwnedByCat;
+            if (!clickedOnCat && input.RouteClickBat && IsClickBatEligible(preDistToMouse))
             {
                 if (midClick > 0)
                 {
@@ -2348,9 +4175,12 @@ namespace CatCursorApp
                     _scruffHoldTime += dt;
                     if (dragFromPress >= 12f || _scruffHoldTime >= 0.22f)
                     {
-                        // Transition into scruff-grab carry!
+                        // Transition into scruff-grab carry! (Raise topmost once via centralized host arbiter & force-refresh Z-order snapshot)
                         _scruffPending = false;
                         _carryPhase = 1;
+                        ClearClipCarry();
+                        SharedSnapshot.Refresh(nowSec, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                        HostRoot.EnsureCatOnTop(this);
                         _fallReturnToPerch = false;
                         _fallExcludeHwnd = IntPtr.Zero;
                         _carrySwing = 0f;
@@ -2422,14 +4252,28 @@ namespace CatCursorApp
 
             // 4b. Process Keyboard Bongo Paws:
             // Single-focus rule: only tap paws when awake & stationary (never interrupts active running/rolling/butterfly!)
-            int keyEnter = Interlocked.Exchange(ref _pendingKeyEnter, 0);
-            int keyBack = Interlocked.Exchange(ref _pendingKeyBackspace, 0);
-            int keyNorm = Interlocked.Exchange(ref _pendingKeyNormal, 0);
+            int keyEnter = input.KeyEnter;
+            int keyBack = input.KeyBackspace;
+            int keyNorm = input.KeyNormal;
+            if (!IsPrimary && _delayedKeyTimer > 0f)
+            {
+                _delayedKeyTimer -= dt;
+                if (_delayedKeyTimer <= 0f)
+                {
+                    _delayedKeyTimer = 0f;
+                    keyEnter = _delayedKeyEnter;
+                    keyBack = _delayedKeyBackspace;
+                    keyNorm = _delayedKeyNormal;
+                    _delayedKeyEnter = 0;
+                    _delayedKeyBackspace = 0;
+                    _delayedKeyNormal = 0;
+                }
+            }
             bool catPerchedStationary = (_perchPhase == 2) || (_selfPlayMode && _selfPlayAct != 2);
             bool catSleepOrBusy = (_crushPhase != 0 || _perchTravelMode != 0 || _carrySnapSettling || _flingPhase != 0 || _shooPhase != 0 || _carryPhase != 0 || _perchPhase == 1 || _perchPhase == 3
                                    || _state == CatState.Sleep || _state == CatState.LieDown || _state == CatState.Tired
                                    || _state == CatState.SpinAndFall || _state == CatState.Meow);
-            bool allowTypingInterrupt = !catSleepOrBusy && (!catBusyMoving || catPerchedStationary) && (!catBusyAction || _state == CatState.Typing);
+            bool allowTypingInterrupt = !HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && !catSleepOrBusy && (!catBusyMoving || catPerchedStationary) && (!catBusyAction || _state == CatState.Typing);
             if ((keyEnter > 0 || keyBack > 0 || keyNorm > 0)
                 && _shooPhase == 0
                 && _state != CatState.Sleep && _state != CatState.LieDown)
@@ -2445,7 +4289,7 @@ namespace CatCursorApp
                 _typingCombo = Math.Min(99, _typingCombo + keyEnter + keyBack + keyNorm);
                 _typingComboDecay = 1.2f;
                 _typingGazeTimer = 6.0f;
-                if (_caretTracker != null) _caretTracker.NotifyKeystroke();
+                if (IsPrimary && _caretTracker != null) _caretTracker.NotifyKeystroke();
 
                 if (catPerchedStationary)
                 {
@@ -2458,7 +4302,6 @@ namespace CatCursorApp
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.44f;
-                    if (_partnerCat != null && _partnerCat.Visible && _partnerCat.IsCalmOrStationary) _partnerCat.TriggerReaction(CatState.Typing, 0.40f, 0f);
                 }
                 else if (keyBack > 0)
                 {
@@ -2466,7 +4309,6 @@ namespace CatCursorApp
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.40f;
-                    if (_partnerCat != null && _partnerCat.Visible && _partnerCat.IsCalmOrStationary) _partnerCat.TriggerReaction(CatState.Typing, 0.36f, 0f);
                 }
                 else
                 {
@@ -2474,7 +4316,6 @@ namespace CatCursorApp
                     _state = CatState.Typing;
                     _stateTime = 0f;
                     _overrideDuration = 0.40f;
-                    if (_partnerCat != null && _partnerCat.Visible && _partnerCat.IsCalmOrStationary) _partnerCat.TriggerReaction(CatState.Typing, 0.36f, 0f);
                 }
                 _forceRender = true;
             }
@@ -2523,10 +4364,12 @@ namespace CatCursorApp
             // Runs before prevCatX/prevCatY capture so dragging a window carries the cat instantaneously without faking run speed.
             if (_windowAnchor.HasAnchor && _crushPhase == 0 && (_perchPhase != 0 || _selfPlayMode))
             {
-                IntPtr anchorPartnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                IntPtr anchorSettingsHwnd = GetSettingsHwnd();
+                IntPtr anchorPartnerHwnd = PartnerHwnd;
+                IntPtr anchorPrimaryHwnd = PrimaryHwnd;
+                IntPtr anchorSettingsHwnd = SharedSettingsHwnd;
                 IntPtr anchorHwnd = _windowAnchor.WindowHandle;
-                AnchorUpdateResult aRes = _windowAnchor.Update(dt, _catX, _scale, Handle, anchorPartnerHwnd, anchorSettingsHwnd, GetWorkAreaFast);
+                SharedSnapshot.Refresh(nowSec, false, anchorPrimaryHwnd, anchorPartnerHwnd, anchorSettingsHwnd);
+                AnchorUpdateResult aRes = _windowAnchor.Update(dt, _catX, _scale, anchorPrimaryHwnd, anchorPartnerHwnd, anchorSettingsHwnd, GetWorkAreaFast, SharedSnapshot);
                 if (aRes.Status == AnchorUpdateStatus.Valid)
                 {
                     if ((_perchPhase == 1 || _perchPhase == 3) && aRes.SqueezeRatio > 0.15f)
@@ -2604,6 +4447,7 @@ namespace CatCursorApp
                                     if (hopSpd > 20f)
                                     {
                                         _anchorHopVy = -hopSpd;
+                                        HostRoot.DiscoverEgg("WindowPopUp");
                                     }
                                 }
                                 _prevAnchorWinUpSpeed = Math.Max(winUpSpeed, _prevAnchorWinUpSpeed * (float)Math.Exp(-14.0 * safeAnchorDt));
@@ -2612,9 +4456,24 @@ namespace CatCursorApp
                             if (_perchPhase == 2)
                             {
                                 _squeezeTarget = aRes.SqueezeRatio;
-                                _perchX = aRes.TargetX;
+                                if (aRes.SqueezeRatio >= 0.45f) HostRoot.DiscoverEgg("LiquidPancake");
+                                float targetXSpaced = aRes.TargetX;
+                                if (sibling != null && sibling.Visible && sibling._windowAnchor.WindowHandle == anchorHwnd && (sibling._perchPhase == 2 || sibling._selfPlayMode))
+                                {
+                                    float availW = Math.Max(0f, aRes.MaxX - aRes.MinX);
+                                    float effGap = Math.Min(56f * _scale, availW * 0.85f);
+                                    float curSep = Math.Abs(targetXSpaced - sibling._catX);
+                                    if (curSep < effGap)
+                                    {
+                                        bool iAmLeft = (_catX < sibling._catX) || (Math.Abs(_catX - sibling._catX) < 0.5f && IsPrimary);
+                                        float push = (effGap - curSep) * 0.5f;
+                                        targetXSpaced = Clamp(targetXSpaced + (iAmLeft ? -push : push), aRes.MinX, aRes.MaxX);
+                                        _windowAnchor.SyncOffsetFromCatX(targetXSpaced);
+                                    }
+                                }
+                                _perchX = targetXSpaced;
                                 _perchY = baseTargetY;
-                                if (winMoved || _anchorHopY < -0.1f || _anchorHopVy < 0f)
+                                if (winMoved || _anchorHopY < -0.1f || _anchorHopVy < 0f || Math.Abs(_perchX - _catX) > 0.5f)
                                 {
                                     _catX = _perchX;
                                     _catY = baseTargetY + _anchorHopY;
@@ -2623,6 +4482,7 @@ namespace CatCursorApp
                             else
                             {
                                 _squeezeTarget = aRes.SqueezeRatio;
+                                if (aRes.SqueezeRatio >= 0.45f) HostRoot.DiscoverEgg("LiquidPancake");
                                 _selfPlayMinX = aRes.MinX;
                                 _selfPlayMaxX = aRes.MaxX;
                                 _selfPlayHomeY = baseTargetY;
@@ -2638,6 +4498,20 @@ namespace CatCursorApp
                                     _catX = Clamp(_catX, aRes.MinX, aRes.MaxX);
                                     _selfPlayHomeX = Clamp(_selfPlayHomeX, aRes.MinX, aRes.MaxX);
                                     _selfPlayWalkX = Clamp(_selfPlayWalkX, aRes.MinX, aRes.MaxX);
+                                }
+                                if (sibling != null && sibling.Visible && sibling._windowAnchor.WindowHandle == anchorHwnd && (sibling._perchPhase == 2 || sibling._selfPlayMode))
+                                {
+                                    float availW = Math.Max(0f, aRes.MaxX - aRes.MinX);
+                                    float effGap = Math.Min(56f * _scale, availW * 0.85f);
+                                    float curSep = Math.Abs(_catX - sibling._catX);
+                                    if (curSep < effGap && _selfPlayAct != 2)
+                                    {
+                                        bool iAmLeft = (_catX < sibling._catX) || (Math.Abs(_catX - sibling._catX) < 0.5f && IsPrimary);
+                                        float push = (effGap - curSep) * 0.5f;
+                                        _catX = Clamp(_catX + (iAmLeft ? -push : push), aRes.MinX, aRes.MaxX);
+                                        _selfPlayHomeX = Clamp(_selfPlayHomeX + (iAmLeft ? -push : push), aRes.MinX, aRes.MaxX);
+                                        _windowAnchor.SyncOffsetFromCatX(_catX);
+                                    }
                                 }
                             }
                         }
@@ -2818,7 +4692,7 @@ namespace CatCursorApp
                     Interlocked.Exchange(ref _pendingCatPress, 0);
                     _pressOwnedByCat = false;
                     _scruffPending = false;
-                    if (IsHandleCreated) { try { Native.ReleaseCapture(); } catch { } }
+                    SafeReleaseOwnCapture();
                 }
             }
 
@@ -2893,7 +4767,273 @@ namespace CatCursorApp
                 if (_lungeAmount < 0.05f) _lungeAmount = 0f;
             }
 
-            if (_crushPhase != 0)
+            if (HostRoot._yarnActive && _crushPhase == 0 && _carryPhase != 1)
+            {
+                StepYarnBallCatChase(dt, workArea, sibling, catHalfW, catTop, catBottom);
+            }
+            else if (HostRoot._laserActive && _crushPhase == 0)
+            {
+                // === WAVE 3: LASER POINTER HUNTING & DUAL-CAT DOT TAG ===
+                if (_windowAnchor.HasAnchor || _perchPhase != 0 || _perchTravelMode != 0 || _selfPlayMode || _shooPhase != 0 || _carryPhase != 0 || _carrySnapSettling || _flingPhase != 0)
+                {
+                    InterruptForLaser(this);
+                }
+
+                bool dualVis = (sibling != null && sibling.Visible && sibling._crushPhase == 0);
+                float laserMinX = workArea.Left + catHalfW;
+                float laserMaxX = Math.Max(laserMinX, workArea.Right - catHalfW);
+                float laserMinY = workArea.Top + catTop;
+                float laserMaxY = Math.Max(laserMinY, workArea.Bottom - catBottom);
+
+                float dotX = HostRoot._laserDotX;
+                float dotY = HostRoot._laserDotY;
+                float tx, ty;
+                if (dualVis)
+                {
+                    float halfSpan = 68f * _scale;
+                    float maxCenter = Math.Max(laserMinX + halfSpan, laserMaxX - halfSpan);
+                    float centerSlotX = Clamp(dotX, laserMinX + halfSpan, maxCenter);
+                    tx = Clamp(centerSlotX + (IsPrimary ? -halfSpan : halfSpan), laserMinX, laserMaxX);
+                    ty = Clamp(dotY + 26f * _scale, laserMinY, laserMaxY);
+                }
+                else
+                {
+                    float rawDx = _catX - dotX;
+                    float rawDy = (_catY - 2f * _scale) - dotY;
+                    float rawDist = (float)Math.Sqrt(rawDx * rawDx + rawDy * rawDy);
+                    if (rawDist > 10f * _scale)
+                    {
+                        _laserApproachDirX = rawDx / rawDist;
+                        _laserApproachDirY = rawDy / rawDist;
+                    }
+                    float safeOffset = 64f * _scale;
+                    tx = Clamp(dotX + _laserApproachDirX * safeOffset, laserMinX, laserMaxX);
+                    ty = Clamp(dotY + _laserApproachDirY * safeOffset * 0.72f + 10f * _scale, laserMinY, laserMaxY);
+                }
+
+                float dx = tx - _catX;
+                float dy = ty - _catY;
+                float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+                float dxDot = dotX - _catX;
+                float dyDot = dotY - (_catY - 2f * _scale);
+
+                _idleSeconds = 0f;
+                _laserWasHunting = true;
+                if (_laserBatCooldown > 0f) _laserBatCooldown = Math.Max(0f, _laserBatCooldown - dt);
+                if (_laserSkidCooldown > 0f) _laserSkidCooldown = Math.Max(0f, _laserSkidCooldown - dt);
+                if (_pouncePhase == 0 && _pounceArcLift > 0f)
+                {
+                    _pounceArcLift = Math.Max(0f, _pounceArcLift - dt * 110f * _scale);
+                }
+
+                if (_laserSkidTimer > 0f)
+                {
+                    // Quick sharp-turn / sudden-stop overshoot brake skid
+                    _laserSkidTimer = Math.Max(0f, _laserSkidTimer - dt);
+                    float decay = (float)Math.Exp(-8.5 * dt);
+                    _laserSkidSpeed *= decay;
+                    _catVx = _laserSkidDirX * _laserSkidSpeed;
+                    _catVy = _laserSkidDirY * _laserSkidSpeed;
+                    _catX = Clamp(_catX + _catVx * dt, laserMinX, laserMaxX);
+                    _catY = Clamp(_catY + _catVy * dt, laserMinY, laserMaxY);
+                    _brakeAmount = Math.Max(_brakeAmount, 0.85f);
+                    _targetYawDeg = Clamp((float)(Math.Atan2(dxDot, dyDot) * 180.0 / Math.PI), -160f, 160f);
+                    if (Math.Abs(dxDot) > 4f) _facingX = (dxDot >= 0f) ? 1f : -1f;
+                    _state = CatState.Idle;
+                    if (_laserSkidTimer <= 0f || _laserSkidSpeed < 30f * _scale)
+                    {
+                        _laserSkidTimer = 0f;
+                        _laserRunTime = 0f;
+                        _laserPeakSpeed = 0f;
+                    }
+                }
+                else if (dist < 22f * _scale && HostRoot._laserMouseSpeed < 220f)
+                {
+                    // Arrived beside the red dot: lock gaze, eagerly crouch/bat at the glowing dot
+                    _catVx *= 0.6f;
+                    _catVy *= 0.6f;
+                    _laserRunTime = 0f;
+                    _laserPeakSpeed = 0f;
+                    _targetYawDeg = Clamp(dxDot / Math.Max(36f * _scale, 1f) * 42f, -48f, 48f);
+                    if (Math.Abs(dxDot) > 4f) _facingX = (dxDot >= 0f) ? 1f : -1f;
+                    if (_overrideDuration <= 0f)
+                    {
+                        if (_laserBatCooldown <= 0f)
+                        {
+                            float dLen = (float)Math.Sqrt(dxDot * dxDot + dyDot * dyDot);
+                            if (dLen > 4f)
+                            {
+                                _lungeDirX = dxDot / dLen;
+                                _lungeDirY = dyDot / dLen;
+                                _lungeAmount = Math.Min(11f * _scale, Math.Max(0f, dLen - 14f * _scale));
+                            }
+                            CatState pawState = (_typingHand == 0) ? CatState.LeftPaw : CatState.RightPaw;
+                            _typingHand = (_typingHand == 0) ? 1 : 0;
+                            TriggerState(pawState, 0.30f);
+                            _laserBatCooldown = 0.78f;
+                        }
+                        else
+                        {
+                            _state = CatState.Idle;
+                        }
+                    }
+                }
+                else
+                {
+                    // High-response agile sprint toward the dot with sharp-turn skid detection
+                    float spd = Clamp(480f + dist * 2.9f, 480f, 960f) * _scale;
+                    float nx = dx / Math.Max(dist, 0.001f);
+                    float ny = dy / Math.Max(dist, 0.001f);
+                    float curSpd = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
+                    if (_laserSkidCooldown <= 0f && _laserRunTime > 0.16f && _laserPeakSpeed > 320f * _scale && curSpd > 180f * _scale)
+                    {
+                        float vxNorm = _catVx / curSpd;
+                        float vyNorm = _catVy / curSpd;
+                        float alignDot = vxNorm * nx + vyNorm * ny;
+                        bool sharpReverse = (alignDot < -0.35f && dist > 36f * _scale);
+                        bool suddenStopNear = (HostRoot._laserMouseSpeed < 120f && dist < 52f * _scale);
+                        if (sharpReverse || suddenStopNear)
+                        {
+                            _laserSkidDirX = vxNorm;
+                            _laserSkidDirY = vyNorm;
+                            _laserSkidSpeed = Clamp(curSpd * 0.85f, 180f * _scale, 640f * _scale);
+                            _laserSkidTimer = sharpReverse ? 0.19f : 0.15f;
+                            _laserSkidCooldown = 0.65f;
+                            _brakeAmount = 0.92f;
+                            _overrideDuration = 0f;
+                        }
+                    }
+
+                    if (_laserSkidTimer <= 0f)
+                    {
+                        float vBlend = 1f - (float)Math.Exp(-18.0 * dt);
+                        _catVx += (nx * spd - _catVx) * vBlend;
+                        _catVy += (ny * spd - _catVy) * vBlend;
+                        _catX = Clamp(_catX + _catVx * dt, laserMinX, laserMaxX);
+                        _catY = Clamp(_catY + _catVy * dt, laserMinY, laserMaxY);
+                        float newSpd = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
+                        _laserRunTime += dt;
+                        if (newSpd > _laserPeakSpeed) _laserPeakSpeed = newSpd;
+                        if (dist > 8f * _scale)
+                        {
+                            _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                            if (Math.Abs(_catVx) > 15f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+                        }
+                        if (_overrideDuration <= 0f)
+                        {
+                            _state = (dist > 56f * _scale || newSpd > 240f * _scale) ? CatState.Run : CatState.Walk;
+                        }
+                    }
+                }
+
+                // Dual-cat anti-overlap repulsion so two hunters never merge into a two-headed cat
+                if (dualVis)
+                {
+                    float sdx = _catX - sibling._catX;
+                    float sdy = _catY - sibling._catY;
+                    float sDist = (float)Math.Sqrt(sdx * sdx + sdy * sdy);
+                    float minSep = 86f * _scale;
+                    if (sDist < minSep)
+                    {
+                        float ux, uy;
+                        if (sDist < 1f) { ux = IsPrimary ? -1f : 1f; uy = 0f; }
+                        else { ux = sdx / sDist; uy = sdy / sDist; }
+                        float push = Math.Min((minSep - sDist) * 4.5f * dt, 220f * _scale * dt);
+                        _catX = Clamp(_catX + ux * push, laserMinX, laserMaxX);
+                        _catY = Clamp(_catY + uy * push, laserMinY, laserMaxY);
+                    }
+                }
+            }
+            else if (HostRoot._treatActive)
+            {
+                // === SOUL EASTER EGG: TREAT STICK CHASE & DUAL-CAT LICKING ===
+                bool dualVis = (sibling != null && sibling.Visible);
+                float treatMinX = workArea.Left + catHalfW;
+                float treatMaxX = Math.Max(treatMinX, workArea.Right - catHalfW);
+                float treatMinY = workArea.Top + catTop;
+                float treatMaxY = Math.Max(treatMinY, workArea.Bottom - catBottom);
+
+                // Dual-cat slots stay strictly separated inside screen bounds (64*scale ideal, >=48*scale enforced)
+                float tx;
+                if (dualVis)
+                {
+                    float halfSpan = 32f * _scale;
+                    float maxCenter = Math.Max(treatMinX + halfSpan, treatMaxX - halfSpan);
+                    float slotCenterX = Clamp(HostRoot._treatTipX, treatMinX + halfSpan, maxCenter);
+                    tx = Clamp(slotCenterX + (IsPrimary ? -halfSpan : halfSpan), treatMinX, treatMaxX);
+                }
+                else
+                {
+                    tx = Clamp(HostRoot._treatTipX - 24f * _scale, treatMinX, treatMaxX);
+                }
+                float ty = Clamp(HostRoot._treatTipY + 18f * _scale, treatMinY, treatMaxY);
+                float dxTip = HostRoot._treatTipX - _catX;
+                float dyTip = HostRoot._treatTipY - _catY;
+                float distToTip = (float)Math.Sqrt(dxTip * dxTip + dyTip * dyTip);
+                float dx = tx - _catX;
+                float dy = ty - _catY;
+                float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+
+                _idleSeconds = 0f;
+                _overrideDuration = 0f;
+                // In dual-cat mode, require reaching the cat's own side slot (<14*scale) so opposite approaches never overlap
+                bool canLick = dualVis
+                    ? (dist < 14f * _scale || (_treatLickingNow && dist < 28f * _scale))
+                    : (distToTip < 48f * _scale || (_treatLickingNow && distToTip < 64f * _scale) || (HostRoot._treatStartedEating && dist < 20f * _scale));
+                if (HostRoot._mouseSpeedSmooth < 220f && canLick)
+                {
+                    _catVx = 0f;
+                    _catVy = 0f;
+                    // Smoothly converge into assigned slot while licking & guard minimum horizontal separation
+                    float alignAlpha = 1f - (float)Math.Exp(-10.0 * dt);
+                    _catX = Clamp(_catX + (tx - _catX) * alignAlpha, treatMinX, treatMaxX);
+                    _catY = Clamp(_catY + (ty - _catY) * alignAlpha, treatMinY, treatMaxY);
+                    if (dualVis && sibling._treatLickingNow)
+                    {
+                        float minSep = 48f * _scale;
+                        float gapX = _catX - sibling._catX;
+                        float gapY = Math.Abs(_catY - sibling._catY);
+                        if (Math.Abs(gapX) < minSep && gapY < 42f * _scale)
+                        {
+                            float wantSide = IsPrimary ? -1f : 1f;
+                            _catX = Clamp(sibling._catX + wantSide * minSep, treatMinX, treatMaxX);
+                        }
+                    }
+                    _treatLickingNow = true;
+                    _treatParticipant = true;
+                    _targetYawDeg = Clamp(dxTip / Math.Max(40f * _scale, 1f) * 32f, -36f, 36f);
+                    if (Math.Abs(dxTip) > 4f) _facingX = (dxTip >= 0f) ? 1f : -1f;
+                    if (_state != CatState.LickTreat)
+                    {
+                        _state = CatState.LickTreat;
+                        _stateTime = _treatPhaseOffset;
+                        _forceRender = true;
+                    }
+                }
+                else
+                {
+                    _treatLickingNow = false;
+                    float spd = Clamp(380f + dist * 1.9f, 380f, 680f) * _scale;
+                    float nx = dx / Math.Max(dist, 0.001f);
+                    float ny = dy / Math.Max(dist, 0.001f);
+                    float vBlend = 1f - (float)Math.Exp(-14.0 * dt);
+                    _catVx += (nx * spd - _catVx) * vBlend;
+                    _catVy += (ny * spd - _catVy) * vBlend;
+                    _catX = Clamp(_catX + _catVx * dt, treatMinX, treatMaxX);
+                    _catY = Clamp(_catY + _catVy * dt, treatMinY, treatMaxY);
+                    if (dist > 8f * _scale)
+                    {
+                        _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
+                        if (Math.Abs(_catVx) > 15f) _facingX = (_catVx >= 0f) ? 1f : -1f;
+                    }
+                    else
+                    {
+                        _targetYawDeg = Clamp(dxTip / Math.Max(40f * _scale, 1f) * 32f, -36f, 36f);
+                    }
+                    _state = (dist > 70f * _scale) ? CatState.Run : CatState.Walk;
+                }
+            }
+            else if (_crushPhase != 0)
             {
                 // === "CATS ARE LIQUID" EXTREME CRUSH -> 2D PAPER FLUTTER -> CREAM BOOM -> ANGEL HALO REVIVE ===
                 Rectangle cw = _crushWorkArea.IsEmpty ? workArea : _crushWorkArea;
@@ -2919,7 +5059,8 @@ namespace CatCursorApp
                     // Beat 2 (0 ~ 0.62s): wide drifting leaf-flutter paper fall with side-edge flipping
                     float u = Clamp(_crushTimer / 0.62f, 0f, 1f);
                     float maxFallY = cw.Bottom - 36f * _scale;
-                    _catX = Clamp(_crushStartX + (float)Math.Sin(u * Math.PI * 2.5) * 34f * _scale, cw.Left + catHalfW, cw.Right - catHalfW);
+                    float phaseOff = IsPrimary ? 0f : 0.55f;
+                    _catX = Clamp(_crushStartX + (float)Math.Sin(u * Math.PI * 2.5 + phaseOff) * 34f * _scale, cw.Left + catHalfW, cw.Right - catHalfW);
                     _catY = Math.Min(maxFallY, _crushStartY + u * 125f * _scale);
                     if (_crushTimer >= 0.62f)
                     {
@@ -2939,7 +5080,9 @@ namespace CatCursorApp
                     {
                         _crushPhase = 4;
                         _crushTimer = 0f;
-                        _catX = Clamp(cw.Right - 95f * _scale, cw.Left + catHalfW, cw.Right - catHalfW);
+                        HostRoot.TryAwardEggFish();
+                        float reviveOffsetX = IsPrimary ? 0f : (-58f * _scale);
+                        _catX = Clamp(cw.Right - 95f * _scale + reviveOffsetX, cw.Left + catHalfW, cw.Right - catHalfW);
                         _catY = cw.Bottom - 34f * _scale;
                         _state = CatState.Idle;
                         _stateTime = 0f;
@@ -2949,7 +5092,8 @@ namespace CatCursorApp
                 else
                 {
                     // Beat 4 (0 ~ 1.10s): 0.45s dramatic blank beat + 0.65s bottom-right angel halo pop-in
-                    _catX = Clamp(cw.Right - 95f * _scale, cw.Left + catHalfW, cw.Right - catHalfW);
+                    float reviveOffsetX = IsPrimary ? 0f : (-58f * _scale);
+                    _catX = Clamp(cw.Right - 95f * _scale + reviveOffsetX, cw.Left + catHalfW, cw.Right - catHalfW);
                     _catY = cw.Bottom - 34f * _scale;
                     if (_crushTimer >= 0.45f && _haloTimer <= 0f && _crushTimer - dt < 0.45f)
                     {
@@ -3060,6 +5204,8 @@ namespace CatCursorApp
                         _flingPhase = 4;
                         _flingTimer = 0.42f;
                         _state = CatState.FlingBite;
+                        HostRoot.DiscoverEgg("FlingBite");
+                        HostRoot.TryAwardEggFish();
                         _stateTime = 0f;
                         if (_soundEnabled)
                         {
@@ -3223,8 +5369,11 @@ namespace CatCursorApp
                             bool validExit = false;
                             if (_windowAnchor.HasAnchor)
                             {
-                                IntPtr chkPartner = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                                AnchorUpdateResult chk = _windowAnchor.Update(dt, _perchX, _scale, Handle, chkPartner, GetSettingsHwnd(), GetWorkAreaFast);
+                                IntPtr chkPrimary = PrimaryHwnd;
+                                IntPtr chkPartner = PartnerHwnd;
+                                IntPtr chkSettings = SharedSettingsHwnd;
+                                SharedSnapshot.Refresh(nowSec, false, chkPrimary, chkPartner, chkSettings);
+                                AnchorUpdateResult chk = _windowAnchor.Update(dt, _perchX, _scale, chkPrimary, chkPartner, chkSettings, GetWorkAreaFast, SharedSnapshot);
                                 if (chk.Status == AnchorUpdateStatus.Valid && chk.SqueezeRatio <= 0.15f)
                                 {
                                     _perchX = chk.TargetX;
@@ -3249,6 +5398,7 @@ namespace CatCursorApp
                         _catY = _perchY;
                         _perchTravelMode = 3;
                         _perchTravelTimer = 0f;
+                        HostRoot.TryAwardEggFish();
                         _perchTravelDuration = 0.42f;
                         _perchPopLandedSquash = false;
                         _state = CatState.PounceLeap;
@@ -3302,7 +5452,6 @@ namespace CatCursorApp
                 _catVy = 0f;
                 _state = CatState.WindowPeek;
 
-                IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
                 Native.RECT liveRect;
                 bool stillValid = false;
                 float liveTargetX = _carrySnapX;
@@ -3324,7 +5473,8 @@ namespace CatCursorApp
                         {
                             liveTargetX = Clamp(_carrySnapX, minX, maxX);
                             liveLedgeY = liveRect.Top - 16f * _scale;
-                            if (!Native.IsTopEdgeStripOccluded(_carrySnapHwnd, liveTargetX, liveRect.Top, 24f * _scale, Handle, partnerHwnd, GetSettingsHwnd()))
+                            SharedSnapshot.Refresh(nowSec, false, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                            if (!SharedSnapshot.IsTopEdgeStripOccluded(_carrySnapHwnd, liveTargetX, liveRect.Top, 24f * _scale))
                             {
                                 stillValid = true;
                             }
@@ -3350,6 +5500,7 @@ namespace CatCursorApp
                         EnterSelfPlayMode(liveTargetX, liveLedgeY, _carrySnapHwnd, liveWork);
                         _landPauseTimer = 0.25f;
                         _moodIgnoreTimer = 0.25f;
+                        HostRoot.DiscoverEgg("WindowMagnet");
                     }
                 }
             }
@@ -3376,33 +5527,56 @@ namespace CatCursorApp
                     _targetYawDeg = Clamp(_carrySwing * -18f, -24f, 24f);
                     _state = CatState.Carried;
 
-                    // Keep cat floating above every window while dragged around
-                    Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-
-                    // Probe magnetic window top-rim snap zone while carrying the cat
-                    IntPtr snapPartnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                    IntPtr sHwnd; Native.RECT sRect; float sX, sY; Rectangle sWork;
-                    if (WindowAnchorTracker.TryFindMagneticCarryLedge(
-                        _catX, _catY, _scale, workArea, Handle, snapPartnerHwnd, GetSettingsHwnd(), GetWorkAreaFast,
-                        out sHwnd, out sRect, out sX, out sY, out sWork))
+                    // Probe Cat Bed magnetic drop zone FIRST on primary monitor working area (mutually exclusive with window top-rim magnet!)
+                    Rectangle bedWorkArea = HostRoot.GetPrimaryWorkAreaSafe();
+                    int bedDropSlot = -1;
+                    float bedSeatX = 0f, bedSeatY = 0f;
+                    bool bedMagnetHit = HostRoot.TryProbeBedMagnetDrop(_catX, _catY, this, bedWorkArea, out bedDropSlot, out bedSeatX, out bedSeatY);
+                    if (HostRoot._catBoxForm != null && !HostRoot._catBoxForm.IsDisposed)
                     {
-                        _carrySnapActive = true;
-                        _carrySnapHwnd = sHwnd;
-                        _carrySnapRect = sRect;
-                        _carrySnapX = sX;
-                        _carrySnapY = sY;
-                        _carrySnapWorkArea = sWork;
+                        HostRoot._catBoxForm.SetMagnetHighlight(bedMagnetHit);
                     }
-                    else
+
+                    if (bedMagnetHit)
                     {
                         _carrySnapActive = false;
                         _carrySnapHwnd = IntPtr.Zero;
                     }
+                    else
+                    {
+                        // Probe magnetic window top-rim snap zone while carrying the cat
+                        SharedSnapshot.Refresh(nowSec, false, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                        IntPtr sHwnd; Native.RECT sRect; float sX, sY; Rectangle sWork;
+                        if (SharedSnapshot.TryFindMagneticCarryLedge(
+                            _catX, _catY, _scale, GetWorkAreaFast,
+                            out sHwnd, out sRect, out sX, out sY, out sWork))
+                        {
+                            _carrySnapActive = true;
+                            _carrySnapHwnd = sHwnd;
+                            _carrySnapRect = sRect;
+                            _carrySnapX = sX;
+                            _carrySnapY = sY;
+                            _carrySnapWorkArea = sWork;
+                        }
+                        else
+                        {
+                            _carrySnapActive = false;
+                            _carrySnapHwnd = IntPtr.Zero;
+                        }
+                    }
 
                     if (!_leftDown)
                     {
-                        if (_carrySnapActive)
+                        if (HostRoot._catBoxForm != null && !HostRoot._catBoxForm.IsDisposed)
+                        {
+                            HostRoot._catBoxForm.SetMagnetHighlight(false);
+                        }
+                        if (bedMagnetHit)
+                        {
+                            // Dropped inside Cat Bed magnetic band: quiet pinned tuck-in!
+                            PlaceCatIntoBedQuiet(bedDropSlot, bedWorkArea);
+                        }
+                        else if (_carrySnapActive)
                         {
                             // Inside magnetic band: gentle 0.12s EaseOutCubic placement right onto the window rim!
                             _carrySnapActive = false;
@@ -3417,10 +5591,7 @@ namespace CatCursorApp
                             _carrySwingVel = 0f;
                             LockWorkArea(_carrySnapWorkArea);
                             SetClickThrough(true);
-                            if (IsHandleCreated)
-                            {
-                                try { Native.ReleaseCapture(); } catch { }
-                            }
+                            SafeReleaseOwnCapture();
                             _state = CatState.WindowPeek;
                             _stateTime = 0f;
                             _forceRender = true;
@@ -3439,15 +5610,12 @@ namespace CatCursorApp
                             _state = CatState.Falling;
                             _stateTime = 0f;
                             SetClickThrough(true);
-                            if (IsHandleCreated)
-                            {
-                                try { Native.ReleaseCapture(); } catch { }
-                            }
+                            SafeReleaseOwnCapture();
                             Native.POINT catDropPt = new Native.POINT { x = (int)Math.Round(_catX), y = (int)Math.Round(_catY) };
                             Rectangle dropWork = GetWorkAreaFast(catDropPt);
                             LockWorkArea(dropWork);
-                            IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                            Native.FindDropLedgeBelow(_catX, _catY, dropWork, Handle, partnerHwnd, GetSettingsHwnd(), IntPtr.Zero, _scale, out _fallLandY, out _fallLandHwnd);
+                            SharedSnapshot.Refresh(nowSec, true, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                            SharedSnapshot.FindDropLedgeBelow(_catX, _catY, dropWork, IntPtr.Zero, _scale, out _fallLandY, out _fallLandHwnd);
                             _forceRender = true;
                         }
                     }
@@ -3472,8 +5640,8 @@ namespace CatCursorApp
 
                     // Swept ledge re-check using fallPrevY so fast falling never tunnels through a moving window top rim!
                     {
-                        IntPtr partnerHwnd = (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.IsHandleCreated) ? _partnerCat.Handle : IntPtr.Zero;
-                        Native.FindDropLedgeBelow(_catX, fallPrevY, workArea, Handle, partnerHwnd, GetSettingsHwnd(), _fallExcludeHwnd, _scale, out _fallLandY, out _fallLandHwnd);
+                        SharedSnapshot.Refresh(nowSec, false, PrimaryHwnd, PartnerHwnd, SharedSettingsHwnd);
+                        SharedSnapshot.FindDropLedgeBelow(_catX, fallPrevY, workArea, _fallExcludeHwnd, _scale, out _fallLandY, out _fallLandHwnd);
                         if (_fallBounceCount >= 1)
                         {
                             if (_fallLandY > _fallSurfaceY + 18f * _scale)
@@ -3527,10 +5695,7 @@ namespace CatCursorApp
                             _flingWorkArea = workArea;
                             LockWorkArea(workArea);
                             SetClickThrough(true);
-                            if (IsHandleCreated)
-                            {
-                                try { Native.ReleaseCapture(); } catch { }
-                            }
+                            SafeReleaseOwnCapture();
 
                             if (_timeSinceLastKey < 1.2f && _mouseSpeedSmooth < 60f)
                             {
@@ -3903,7 +6068,8 @@ namespace CatCursorApp
                 _chaseRunTime = 0f;
                 _brakeAmount = 0f;
                 float cxTmp, cyTmp; long ageTmp;
-                if (_caretTracker != null && _caretTracker.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
+                CaretTracker ctIme = SharedCaret;
+                if (ctIme != null && ctIme.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
                 {
                     _targetYawDeg = Clamp((cxTmp - _catX) / Math.Max(150f * _scale, 1f) * 26f, -26f, 26f);
                 }
@@ -3914,6 +6080,27 @@ namespace CatCursorApp
             }
             else
             {
+                if (_laserConfusedTimer > 0f)
+                {
+                    if (_overrideDuration > 0f || _carryPhase != 0 || _shooPhase != 0 || _perchPhase != 0 || _selfPlayMode)
+                    {
+                        _laserConfusedTimer = 0f;
+                    }
+                    else
+                    {
+                        _laserConfusedTimer = Math.Max(0f, _laserConfusedTimer - dt);
+                        _catVx = 0f;
+                        _catVy = 0f;
+                        _isChasing = false;
+                        _idleSeconds = 0f;
+                        _state = CatState.Idle;
+                        if (_pouncePhase == 0 && _pounceArcLift > 0f)
+                        {
+                            _pounceArcLift = Math.Max(0f, _pounceArcLift - dt * 110f * _scale);
+                        }
+                        goto AfterGroundSteer;
+                    }
+                }
                 // === YARN-BALL PLAY PHYSICS (Treat mouse pointer as a yarn ball!) ===
                 // Use cursor visual center (OS pointer tip is top-left; arrow body extends right+down by ~20x24px)
                 // so approaching from bottom-right never slips underneath the arrow body!
@@ -3997,7 +6184,7 @@ namespace CatCursorApp
                 else
                 {
                     if (_fastFlickCooldown > 0f) _fastFlickCooldown = Math.Max(0f, _fastFlickCooldown - dt);
-                    if (_mouseSpeedSmooth < 340f) _mouseCalmTime = Math.Min(3.0f, _mouseCalmTime + dt);
+                    if (_mouseSpeedSmooth < 340f) _mouseCalmTime = Math.Min(60.0f, _mouseCalmTime + dt);
                     else _mouseCalmTime = 0f;
                 }
 
@@ -4175,6 +6362,7 @@ namespace CatCursorApp
                                 _petRubAccum = 0f;
                                 _stamina = Math.Min(1.0f, _stamina + 0.30f);
                                 if (_isExhausted && _stamina >= 0.70f) _isExhausted = false;
+                                HostRoot.TryAwardPurrFish();
                                 if (_state == CatState.Purr)
                                 {
                                     _overrideDuration = Math.Max(_overrideDuration, 1.45f);
@@ -4422,7 +6610,8 @@ namespace CatCursorApp
                         _catX += (_perchX - _catX) * snap;
                         _catY += ((_perchY + activeHopY) - _catY) * snap;
                         _catVx = 0f; _catVy = 0f;
-                        _targetYawDeg = _perchYawDeg;
+                        float perchImm = GetMusicVibeImmersion(_targetX, _targetY);
+                        _targetYawDeg = _perchYawDeg * (1f - perchImm);
 
                         // Spontaneous real-cat boredom timer: after resting/loafing for a while,
                         // if the human is still active at the computer, stretch and saunter over to visit!
@@ -4585,9 +6774,55 @@ namespace CatCursorApp
                     }
                     else
                     {
-                    if (canMove && _isChasing)
+                    // Dual-cat anti-overlap: when sibling is being carried in the air, stop at a safe side distance
+                    // and tilt head up curiously watching the dangling sibling instead of piling under the cursor!
+                    bool watchCarriedSibling = (sibling != null && sibling.Visible && sibling._carryPhase == 1
+                        && _carryPhase == 0 && !_carrySnapSettling && _perchPhase == 0 && _perchTravelMode == 0
+                        && !_selfPlayMode && _shooPhase == 0 && _flingPhase == 0 && _crushPhase == 0
+                        && _pouncePhase == 0 && _skidPhase == 0
+                        && _state != CatState.Sleep && _state != CatState.LieDown);
+
+                    if (watchCarriedSibling)
                     {
-                        float goalX = Clamp(cursorVisX + _approachDirX * playRadius, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        _isChasing = false;
+                        _chasePendingTime = 0f;
+                        float side = (_catX >= sibling._catX) ? 1f : -1f;
+                        if (Math.Abs(_catX - sibling._catX) < 12f * _scale) side = IsPrimary ? 1f : -1f;
+                        float safeDistX = 86f * _scale;
+                        if (side > 0f && sibling._catX + safeDistX > workArea.Right - catHalfW) side = -1f;
+                        else if (side < 0f && sibling._catX - safeDistX < workArea.Left + catHalfW) side = 1f;
+                        float watchGoalX = Clamp(sibling._catX + side * safeDistX, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        float watchGoalY = Clamp(Math.Max(sibling._catY + 76f * _scale, workArea.Bottom - 62f * _scale), workArea.Top + catTop, workArea.Bottom - catBottom);
+                        float wx = watchGoalX - _catX;
+                        float wy = watchGoalY - _catY;
+                        float wDist = (float)Math.Sqrt(wx * wx + wy * wy);
+                        if (canMove && wDist > 14f * _scale)
+                        {
+                            float wSpd = Math.Min(340f * _scale, 130f * _scale + wDist * 2.2f);
+                            float wBlend = 1f - (float)Math.Exp(-10.0 * dt);
+                            _catVx += ((wx / wDist) * wSpd - _catVx) * wBlend;
+                            _catVy += ((wy / wDist) * wSpd - _catVy) * wBlend;
+                        }
+                        else
+                        {
+                            float brake = (float)Math.Exp(-12.0 * dt);
+                            _catVx *= brake;
+                            _catVy *= brake;
+                            if (_catVx * _catVx + _catVy * _catVy < 16f) { _catVx = 0f; _catVy = 0f; }
+                        }
+                    }
+                    else if (canMove && _isChasing)
+                    {
+                        float chaseStaggerX = 0f;
+                        if (sibling != null && sibling.Visible
+                            && sibling._carryPhase == 0 && !sibling._carrySnapSettling
+                            && sibling._perchPhase == 0 && !sibling._selfPlayMode && sibling._shooPhase == 0
+                            && sibling._flingPhase == 0 && sibling._crushPhase == 0)
+                        {
+                            // Primary & partner take opposite lateral offsets (~58*scale apart) so they never fight for one spot
+                            chaseStaggerX = (IsPrimary ? 29f : -29f) * _scale;
+                        }
+                        float goalX = Clamp(cursorVisX + _approachDirX * playRadius + chaseStaggerX, workArea.Left + catHalfW, workArea.Right - catHalfW);
                         float goalY = Clamp(cursorVisY + _approachDirY * playRadius + 2f * _scale, workArea.Top + catTop, workArea.Bottom - catBottom);
                         float gx = goalX - _catX;
                         float gy = goalY - _catY;
@@ -4718,6 +6953,32 @@ namespace CatCursorApp
                     _catX = nextX;
                     _catY = nextY;
 
+                    // Dual-cat soft social repulsion on ground (< 55*scale) so two cats never merge into a "two-headed cat"
+                    // Pause repulsion during social skits (cuddle nuzzle / playful tap) or cuddle naps so spacing feels warm & natural!
+                    if (HostRoot._socialSkitKind == 0
+                        && _state != CatState.Sleep && _state != CatState.LieDown
+                        && sibling != null && sibling.Visible
+                        && sibling._state != CatState.Sleep && sibling._state != CatState.LieDown
+                        && _carryPhase == 0 && !_carrySnapSettling && _crushPhase == 0 && _flingPhase == 0 && _perchTravelMode == 0
+                        && sibling._carryPhase == 0 && !sibling._carrySnapSettling && sibling._crushPhase == 0 && sibling._flingPhase == 0 && sibling._perchTravelMode == 0
+                        && _perchPhase == 0 && sibling._perchPhase == 0 && !_selfPlayMode && !sibling._selfPlayMode
+                        && _shooPhase == 0 && sibling._shooPhase == 0)
+                    {
+                        float sdx = _catX - sibling._catX;
+                        float sdy = _catY - sibling._catY;
+                        float sDist = (float)Math.Sqrt(sdx * sdx + sdy * sdy);
+                        float minSep = 55f * _scale;
+                        if (sDist < minSep)
+                        {
+                            float ux, uy;
+                            if (sDist < 1f) { ux = IsPrimary ? 1f : -1f; uy = 0f; }
+                            else { ux = sdx / sDist; uy = sdy / sDist; }
+                            float push = Math.Min((minSep - sDist) * 3.8f * dt, 180f * _scale * dt);
+                            _catX = Clamp(_catX + ux * push, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                            _catY = Clamp(_catY + uy * push, workArea.Top + catTop, workArea.Bottom - catBottom);
+                        }
+                    }
+
                     float toMouseX = cursorVisX - _catX;
                     float toMouseY = cursorVisY - (_catY - 2f * _scale);
                     float catSpeed = (float)Math.Sqrt(_catVx * _catVx + _catVy * _catVy);
@@ -4728,10 +6989,17 @@ namespace CatCursorApp
                         _targetYawDeg = (float)(Math.Atan2(_catVx, _catVy) * 180.0 / Math.PI);
                         if (Math.Abs(_catVx) > 45f) _facingX = (_catVx >= 0f) ? 1f : -1f;
                     }
+                    else if (watchCarriedSibling)
+                    {
+                        float toSibX = sibling._catX - _catX;
+                        _targetYawDeg = Clamp(toSibX / Math.Max(90f * _scale, 1f) * 26f, -26f, 26f);
+                        if (Math.Abs(toSibX) > 16f * _scale) _facingX = (toSibX >= 0f) ? 1f : -1f;
+                    }
                     else if (_typingGazeTimer > 0f && _state != CatState.Sleep && _state != CatState.LieDown)
                     {
                         float cxTmp, cyTmp; long ageTmp;
-                        if (_caretTracker != null && _caretTracker.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
+                        CaretTracker ctYaw = SharedCaret;
+                        if (ctYaw != null && ctYaw.TryGetCaret(out cxTmp, out cyTmp, out ageTmp))
                         {
                             _targetYawDeg = Clamp((cxTmp - _catX) / Math.Max(150f * _scale, 1f) * 26f, -26f, 26f);
                         }
@@ -4746,7 +7014,9 @@ namespace CatCursorApp
                         if (!holdRunHeading)
                         {
                             // Body sits comfortably facing forward toward user while head & eyes smoothly follow cursor
-                            _targetYawDeg = (_idleSeconds > 4.5f) ? 0f : Clamp(toMouseX / Math.Max(45f * _scale, 1f) * 20f, -22f, 22f);
+                            float idleYaw = (_idleSeconds > 4.5f) ? 0f : Clamp(toMouseX / Math.Max(45f * _scale, 1f) * 20f, -22f, 22f);
+                            float groundImm = GetMusicVibeImmersion(_targetX, _targetY);
+                            _targetYawDeg = idleYaw * (1f - groundImm);
                         }
                     }
                     else if (distToMouse > 12f && _state != CatState.Sleep && _state != CatState.LieDown)
@@ -4754,8 +7024,10 @@ namespace CatCursorApp
                         if (!holdRunHeading)
                         {
                             // Keep body gently front-facing (+-28 deg) so head + eyes visibly swivel to track cursor in all 360 deg!
-                            _targetYawDeg = Clamp(toMouseX / Math.Max(55f * _scale, 1f) * 26f, -28f, 28f);
-                            if (Math.Abs(toMouseX) > 22f * _scale) _facingX = (toMouseX >= 0f) ? 1f : -1f;
+                            float groundImm = GetMusicVibeImmersion(_targetX, _targetY);
+                            float followYaw = Clamp(toMouseX / Math.Max(55f * _scale, 1f) * 26f, -28f, 28f);
+                            _targetYawDeg = followYaw * (1f - groundImm);
+                            if (groundImm <= 0f && Math.Abs(toMouseX) > 22f * _scale) _facingX = (toMouseX >= 0f) ? 1f : -1f;
                         }
                     }
                     }
@@ -4774,6 +7046,7 @@ namespace CatCursorApp
                 }
             }
 
+            AfterGroundSteer:
             // Real physical travel distance -> stride-coupled paws (ZERO foot sliding!)
             float catStep = (float)Math.Sqrt((_catX - prevCatX) * (_catX - prevCatX) + (_catY - prevCatY) * (_catY - prevCatY));
             float catInstSpeed = catStep / dt;
@@ -4806,7 +7079,7 @@ namespace CatCursorApp
                 _stamina = 1.0f;
                 _isExhausted = false;
             }
-            else if (_flingPhase != 0)
+            else if (_flingPhase != 0 || HostRoot._treatActive || HostRoot._laserActive || HostRoot._yarnActive || HostRoot._fishTugActive || _spiderActive || _laserConfusedTimer > 0f)
             {
                 _isExhausted = false;
             }
@@ -4877,8 +7150,43 @@ namespace CatCursorApp
             // - Otherwise: watch the mouse pointer!
             float desiredLookX = 0f, desiredLookY = 0f;
             float caretX = 0f, caretY = 0f; long caretAge = 0;
-            bool hasRealCaret = (_typingGazeTimer > 0f) && (_caretTracker != null) && _caretTracker.TryGetCaret(out caretX, out caretY, out caretAge);
-            if (hasRealCaret)
+            CaretTracker ctLook = SharedCaret;
+            bool hasRealCaret = (_typingGazeTimer > 0f) && (ctLook != null) && ctLook.TryGetCaret(out caretX, out caretY, out caretAge);
+            bool lookingUpAtCarriedSibling = (sibling != null && sibling.Visible && sibling._carryPhase == 1
+                && _carryPhase == 0 && !_carrySnapSettling && _perchPhase == 0 && _perchTravelMode == 0
+                && !_selfPlayMode && _shooPhase == 0 && _flingPhase == 0 && _crushPhase == 0
+                && _state != CatState.Sleep && _state != CatState.LieDown);
+            if (HostRoot._yarnActive && _crushPhase == 0)
+            {
+                float headScreenY = _catY - 14f * _scale;
+                float lookVecX = HostRoot._yarnX - _catX;
+                float lookVecY = HostRoot._yarnY - headScreenY;
+                float range = 68f * _scale;
+                float bodyYawComp = (Math.Abs(_yawDeg) < 70f) ? (_yawDeg / 65f) * 0.30f : 0f;
+                desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
+                desiredLookY = Clamp(lookVecY / range, -1f, 1f);
+            }
+            else if (HostRoot._laserActive && _crushPhase == 0)
+            {
+                float headScreenY = _catY - 14f * _scale;
+                float lookVecX = HostRoot._laserDotX - _catX;
+                float lookVecY = HostRoot._laserDotY - headScreenY;
+                float range = 62f * _scale;
+                float bodyYawComp = (Math.Abs(_yawDeg) < 70f) ? (_yawDeg / 65f) * 0.30f : 0f;
+                desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
+                desiredLookY = Clamp(lookVecY / range, -1f, 1f);
+            }
+            else if (lookingUpAtCarriedSibling)
+            {
+                float headScreenY = _catY - 14f * _scale;
+                float lookVecX = sibling._catX - _catX;
+                float lookVecY = sibling._catY - headScreenY;
+                float range = 110f * _scale;
+                float bodyYawComp = (Math.Abs(_yawDeg) < 70f) ? (_yawDeg / 65f) * 0.32f : 0f;
+                desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
+                desiredLookY = Clamp(lookVecY / range, -1f, -0.35f);
+            }
+            else if (hasRealCaret)
             {
                 float headScreenY = _catY - 14f * _scale;
                 float lookVecX = caretX - _catX;
@@ -4914,10 +7222,18 @@ namespace CatCursorApp
                 desiredLookX = Clamp(lookVecX / range - bodyYawComp, -1f, 1f);
                 desiredLookY = Clamp(lookVecY / range, -1f, 1f);
             }
+            float musicImm = lookingUpAtCarriedSibling ? 0f : GetMusicVibeImmersion(_targetX, _targetY);
+            if (musicImm > 0f)
+            {
+                float lookKeep = 1f - musicImm;
+                desiredLookX *= lookKeep;
+                desiredLookY *= lookKeep;
+            }
             float lookBlend = 1f - (float)Math.Exp(-22.0 * dt);
             _lookTargetX += (desiredLookX - _lookTargetX) * lookBlend;
             _lookTargetY += (desiredLookY - _lookTargetY) * lookBlend;
 
+            StepWeatherCatReactions(dt, workArea);
             // 6. Roll rotation integration
             if (_state == CatState.Roll)
             {
@@ -4926,18 +7242,9 @@ namespace CatCursorApp
             }
 
             // 7. Automatic state transitions (unified real cat speed across all follow modes)
-            if (_overrideDuration <= 0f)
+            if (!HostRoot._treatActive && !HostRoot._laserActive && !HostRoot._yarnActive && !HostRoot._fishTugActive && !_spiderActive && _laserConfusedTimer <= 0f && _overrideDuration <= 0f)
             {
-                bool systemBusy = false;
-                if ((_tickCount % 16) == 0 || _state == CatState.Loading)
-                {
-                    Native.CURSORINFO ci = new Native.CURSORINFO();
-                    ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
-                    if (Native.GetCursorInfo(out ci))
-                    {
-                        systemBusy = (ci.hCursor == _waitCursor || ci.hCursor == _appStartingCursor);
-                    }
-                }
+                bool systemBusy = input.SystemBusy;
 
                 float motionMetric = _catSpeedSmooth;
 
@@ -5096,7 +7403,40 @@ namespace CatCursorApp
                 }
                 else if (_idleSeconds > _floorNapBudget && (!_perchEnabled || _personality == CatPersonality.Lazy))
                 {
-                    if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
+                    // Skit 3: Cuddle Nap — when a ground sibling is already fast asleep and mouse is calm,
+                    // stroll over to nap cozily right beside it (~46*scale offset inside workArea).
+                    bool cuddleNapStroll = (sibling != null && sibling.Visible && sibling._state == CatState.Sleep
+                        && _perchPhase == 0 && !_selfPlayMode && _shooPhase == 0 && _carryPhase == 0
+                        && sibling._perchPhase == 0 && !sibling._selfPlayMode && sibling._shooPhase == 0 && sibling._carryPhase == 0
+                        && _mouseCalmTime > 3.5f);
+                    if (cuddleNapStroll)
+                    {
+                        float napSide = (_catX <= sibling._catX) ? -1f : 1f;
+                        if (napSide < 0f && sibling._catX - 46f * _scale < workArea.Left + catHalfW) napSide = 1f;
+                        else if (napSide > 0f && sibling._catX + 46f * _scale > workArea.Right - catHalfW) napSide = -1f;
+                        float napX = Clamp(sibling._catX + napSide * 46f * _scale, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                        float napY = Clamp(sibling._catY + 3f * _scale, workArea.Top + catTop, workArea.Bottom - catBottom);
+                        float ndx = napX - _catX;
+                        float ndy = napY - _catY;
+                        float nd = (float)Math.Sqrt(ndx * ndx + ndy * ndy);
+                        if (nd > 14f * _scale && nd < 320f * _scale)
+                        {
+                            float stepSpd = Math.Min(120f * _scale, nd * 2.2f);
+                            _catX = Clamp(_catX + (ndx / nd) * stepSpd * dt, workArea.Left + catHalfW, workArea.Right - catHalfW);
+                            _catY = Clamp(_catY + (ndy / nd) * stepSpd * dt, workArea.Top + catTop, workArea.Bottom - catBottom);
+                            _targetYawDeg = (napSide < 0f) ? 18f : -18f;
+                            _state = CatState.Walk;
+                        }
+                        else
+                        {
+                            _targetYawDeg = (napSide < 0f) ? 16f : -16f;
+                            if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
+                        }
+                    }
+                    else
+                    {
+                        if (_state != CatState.LieDown) { _state = CatState.LieDown; _stateTime = 0f; }
+                    }
                 }
                 else if (_didSettleCircle || _idleSeconds > 3.3f)
                 {
@@ -5122,13 +7462,49 @@ namespace CatCursorApp
                     _headSquash, _carrySwing, _landSquash,
                     moveSpeedNorm, _turnRateSmooth, _accelSmooth, _brakeAmount,
                     Clamp(effSqueezeRig, -0.22f, 1.0f));
-                float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.SpinAndFall || _state == CatState.PounceCrouch || _state == CatState.PounceLeap || _state == CatState.Carried || _state == CatState.Falling
-                                   || _state == CatState.FlingAirborne || _state == CatState.FlingLandCrouch || _state == CatState.FlingAngryDash || _state == CatState.FlingBite)
+                if ((HostRoot._laserActive || HostRoot._yarnActive) && _crushPhase == 0)
+                {
+                    // Eagerly perk ears forward & lock bright focused eyes on the red laser dot / yarn ball
+                    targetPose.EarLPitch = Math.Max(targetPose.EarLPitch, 0.24f);
+                    targetPose.EarRPitch = Math.Max(targetPose.EarRPitch, 0.24f);
+                    targetPose.EyeOpen = Math.Max(targetPose.EyeOpen, 1.05f);
+                }
+                else if (_laserConfusedTimer > 0f && _crushPhase == 0)
+                {
+                    // 1.4s confused search after laser turns off: tilt/sweep head side-to-side,
+                    // then mid-beat (remaining 0.85s..0.45s) lower head to sniff & lightly tap empty floor once!
+                    float elapsed = _laserConfusedDur - _laserConfusedTimer;
+                    float sweep = (float)Math.Sin(elapsed * 6.8f);
+                    targetPose.HeadYaw += sweep * 0.58f;
+                    targetPose.HeadRoll += sweep * 0.22f;
+                    targetPose.EyeLookX = Clamp(sweep * 0.90f, -1f, 1f);
+                    targetPose.EyeLookY = 0.52f;
+                    targetPose.EarLPitch += 0.14f;
+                    targetPose.EarRPitch += 0.14f;
+                    if (_laserConfusedTimer <= 0.85f && _laserConfusedTimer >= 0.45f)
+                    {
+                        float m = (float)Math.Sin(((0.85f - _laserConfusedTimer) / 0.40f) * Math.PI);
+                        targetPose.HeadPitch += m * 0.34f;
+                        targetPose.HeadY -= m * 3.0f;
+                        targetPose.LegFR = new LegPose(targetPose.LegFR.X, targetPose.LegFR.Y + m * 10f, targetPose.LegFR.Z + m * 11f, targetPose.LegFR.Curl + m * 0.45f);
+                    }
+                }
+                float poseAlpha = (_state == CatState.Roll || _state == CatState.Purr || _state == CatState.LickTreat || _state == CatState.SpinAndFall || _state == CatState.PounceCrouch || _state == CatState.PounceLeap || _state == CatState.Carried || _state == CatState.Falling
+                                   || _state == CatState.FlingAirborne || _state == CatState.FlingLandCrouch || _state == CatState.FlingAngryDash || _state == CatState.FlingBite
+                                   || HostRoot._laserActive || HostRoot._yarnActive || _laserConfusedTimer > 0f)
                     ? 1f - (float)Math.Exp(-28.0 * dt)
                     : ((_brakeAmount > 0.05f)
                         ? 1f - (float)Math.Exp(-26.0 * dt)
                         : 1f - (float)Math.Exp(-19.0 * dt));
+                ApplySlowBlinkToPose(ref targetPose);
+                ApplyMusicVibeToPose(ref targetPose, musicImm, true);
+                ApplyClipCourierToPose(ref targetPose, true);
+                ApplyNightWarmthToPose(ref targetPose);
                 _blendedPose = Pose3D.Lerp(_blendedPose, targetPose, poseAlpha);
+                ApplySlowBlinkToPose(ref _blendedPose);
+                ApplyMusicVibeToPose(ref _blendedPose, musicImm, false);
+                ApplyClipCourierToPose(ref _blendedPose, false);
+                ApplyNightWarmthToPose(ref _blendedPose);
             }
 
             // Adaptive timer & render throttle (apply playful click-bat lunge & parabolic pounce arc!)
@@ -5143,73 +7519,316 @@ namespace CatCursorApp
                                      && (_catSpeedSmooth < 2.0f);
             bool calmSelfPlay = (_selfPlayMode && (_state == CatState.Sleep || (_state == CatState.WindowPeek && _selfPlayActElapsed > 2.5f)));
             bool calmPerched = calmSelfPlay || (_perchPhase == 2 && (_state == CatState.Sleep || (_state == CatState.WindowPeek && _perchSitTimer > 2.5f)));
-            bool calmState = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || calmPerched)
-                             && _state != CatState.LieDown
-                             && settledTransition
-                             && !_settlingCircle
-                             && _perchPhase != 1
-                             && _shooPhase != 1
-                             && _pouncePhase == 0
-                             && _carryPhase == 0
-                             && !_carrySnapSettling
-                             && !(_carryPhase == 1 && _carrySnapActive)
-                             && _perchTravelMode == 0
-                             && _flingPhase == 0
-                             && _crushPhase == 0
-                             && _haloTimer <= 0f
-                             && Math.Abs(_anchorHopY) < 0.2f
-                             && _anchorHopVy >= 0f
-                             && Math.Abs(_squeezeVisual) < 0.004f
-                             && _squeezeTarget <= 0.004f
-                             && _headSquash <= 0.01f
-                             && _landSquash <= 0.01f
-                             && _brakeAmount <= 0.01f
-                             && _skidPhase == 0
-                             && _meowBubbleTimer <= 0f
-                             && _overrideDuration <= 0f
-                             && !_imeAvoidActive
-                             && !moved
-                             && (_idleSeconds > 3.6f || calmPerched);
+            bool nightDirty = Math.Abs(HostRoot._nightWarmth - _lastRenderedNightWarmth) > 0.005f;
+            bool hasNoActiveEffects = settledTransition
+                                      && !nightDirty
+                                      && !HostRoot._laserActive
+                                      && !HostRoot._yarnActive
+                                      && !HostRoot._fishTugActive
+                                      && !_spiderActive
+                                      && !ShouldShowRainUmbrella()
+                                      && !_musicNoteActive
+                                      && !IsMusicVibeEligible()
+                                      && _clipCarryTimer <= 0f
+                                      && _clipSpitTimer <= 0f
+                                      && _laserConfusedTimer <= 0f
+                                      && !HostRoot._treatActive
+                                      && !HostRoot._treatPopFading
+                                      && !_settlingCircle
+                                      && _perchPhase != 1
+                                      && _shooPhase != 1
+                                      && _pouncePhase == 0
+                                      && _carryPhase == 0
+                                      && !_carrySnapSettling
+                                      && !(_carryPhase == 1 && _carrySnapActive)
+                                      && _perchTravelMode == 0
+                                      && _flingPhase == 0
+                                      && _crushPhase == 0
+                                      && _haloTimer <= 0f
+                                      && _lungeAmount < 0.2f
+                                      && Math.Abs(_anchorHopY) < 0.2f
+                                      && _anchorHopVy >= 0f
+                                      && Math.Abs(_squeezeVisual) < 0.004f
+                                      && _squeezeTarget <= 0.004f
+                                      && _headSquash <= 0.01f
+                                      && _landSquash <= 0.01f
+                                      && _brakeAmount <= 0.01f
+                                      && _skidPhase == 0
+                                      && _meowBubbleTimer <= 0f
+                                      && _overrideDuration <= 0f
+                                      && !_imeAvoidActive;
+            bool deepSleepState = (_state == CatState.Sleep || _state == CatState.LieDown)
+                                  && hasNoActiveEffects;
+            bool calmCore = (_state == CatState.Idle || _state == CatState.Sit || _state == CatState.Sleep || calmPerched)
+                            && hasNoActiveEffects
+                            && (_idleSeconds > 3.6f || calmPerched);
+            bool calmState = calmCore && _state != CatState.LieDown && !moved;
 
-            _isCalmIdle = calmState && (!_dualCatEnabled || _partnerCat == null || !_partnerCat.Visible || _partnerCat.IsCalm);
+            // 8. Dynamic frame rate pacing:
+            //    - Active states (moving, dragging, falling, reactions, transitions, dirty): full native VSync
+            //    - Calm stationary (sitting / perched idle): ~33fps (0.030s)
+            //    - Deep sleep (Sleep / LieDown with no squash/actions): ~28fps (0.036s)
+            double calmInterval = deepSleepState
+                ? 0.036
+                : ((_customSkin != null && _customSkin.Resolve(_state) != null && _customSkin.Resolve(_state).IsAnimated)
+                    ? 0.033
+                    : 0.030);
+            bool needRender = _forceRender
+                              || nightDirty
+                              || (_state != _lastRenderedState)
+                              || (!calmCore && !deepSleepState)
+                              || (nowSec - _lastRenderSec >= calmInterval);
+            bool onlyMoveWindow = !needRender && moved;
 
-            // Only lift Z-order during active mouse dragging so we NEVER fight with IME candidate windows while typing
-            if (_leftDown && _dragAccumDist > 12)
+            bool pActive = false, pCatVis = true;
+            float pOpen = 0f, pSinkY = 0f;
+            if (needRender && _crushPhase == 0 && _customSkin == null)
             {
-                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                if (_partnerCat != null && _partnerCat.Visible) _partnerCat.RaiseTopMost();
+                ComputePortalVisualState(out pActive, out pOpen, out pSinkY, out pCatVis);
             }
 
-            // 8. Render & present main cat:
-            //    - Hardware D3D11 GPU active: full native monitor VSync (60/120/144/240Hz) always buttery smooth!
-            //    - CPU fallback: gentle throttle only when calmly resting (60fps awake / 40fps sleep)
-            bool gpuAccelerated = (_customSkin == null && _gpuSdf != null && _gpuSdf.IsAvailable);
-            double calmInterval = (_customSkin != null && _customSkin.Resolve(_state) != null && _customSkin.Resolve(_state).IsAnimated)
-                ? 0.033
-                : ((_state == CatState.Sleep) ? 0.025 : 0.016);
-            bool needRender = gpuAccelerated || _forceRender || moved || (_state != _lastRenderedState) || !calmState || (nowSec - _lastRenderSec >= calmInterval);
             if (needRender)
             {
                 _forceRender = false;
                 _lastRenderSec = nowSec;
                 _lastRenderedState = _state;
+                _lastRenderedNightWarmth = HostRoot._nightWarmth;
                 _lastWinX = winX;
                 _lastWinY = winY;
-                RenderAndPresent(winX, winY);
+            }
+            else if (onlyMoveWindow)
+            {
+                _lastWinX = winX;
+                _lastWinY = winY;
             }
 
-            // 9. Update & render Dual-Cat Companion (shares our D3D11 GpuSdfRenderer with zero extra GPU devices!)
-            if (_dualCatEnabled && _partnerCat != null && _partnerCat.Visible)
+            return new FrameRenderPlan
             {
-                CatSkin partnerSkin = PartnerCatForm.ResolvePartnerSkin(_skin, _partnerSkinOverride);
-                _partnerCat.UpdateAndRender(
-                    dt, nowSec, _globalTime, workArea,
-                    _catX, _catY, _catVx, _catVy, _catSpeedSmooth,
-                    _state, (_perchPhase == 1 || _perchPhase == 2) || _selfPlayMode, false,
-                    _targetX, _targetY, moveDelta, _idleSeconds,
-                    _scale, partnerSkin, _fatigueEnabled, _soundEnabled, _showBones,
-                    _typingHand, _typingCombo, _lastVolumeScalar, _gpuSdf, _accessory);
+                NeedRender = needRender,
+                OnlyMoveWindow = onlyMoveWindow,
+                IsCalm = (calmState || (deepSleepState && !moved)),
+                WinX = winX,
+                WinY = winY,
+                GpuSubmitted = false,
+                PortalActive = pActive,
+                CatVisible = pCatVis,
+                PortalSinkY = pSinkY
+            };
+        }
+
+        private bool TrySubmitGpuSlot(ref FrameRenderPlan plan)
+        {
+            GpuSdfRenderer gpu = SharedGpu;
+            if (!plan.NeedRender || _crushPhase != 0 || _customSkin != null || !plan.CatVisible || gpu == null || !gpu.IsAvailable)
+                return false;
+            float submitCx = CanvasPx * 0.5f;
+            float submitCy = CanvasPx * 0.58f + plan.PortalSinkY;
+            int submittedBufIdx;
+            bool ok = gpu.SubmitSlotAsync(SlotIndex, submitCx, submitCy, _scale, _skin, _blendedPose, _yawDeg, _showBones, _accessory, out submittedBufIdx);
+            if (!ok)
+            {
+                // All 3 ring staging buffers are busy in flight: retry next frame so we never drop the newest state!
+                _forceRender = true;
+                return false;
+            }
+            if (submittedBufIdx >= 0 && submittedBufIdx < 3)
+            {
+                bool pActive, pCatVis;
+                float pOpen, pSinkY;
+                ComputePortalVisualState(out pActive, out pOpen, out pSinkY, out pCatVis);
+                bool reviveActive = (_crushPhase == 4 && _crushTimer >= 0.45f);
+                float reviveP = reviveActive ? Clamp((_crushTimer - 0.45f) / 0.65f, 0f, 1f) : 0f;
+                float reviveHopY = reviveActive ? (-4f * reviveP * (1f - reviveP) * 28f * _scale) : 0f;
+                bool haloActive = (_haloTimer > 0f && (_crushPhase == 0 || reviveActive));
+                float haloAlpha = haloActive ? Clamp(_haloTimer / 0.35f, 0f, 1f) : 0f;
+                _gpuPostMeta[submittedBufIdx] = new GpuPostMeta
+                {
+                    PortalActive = pActive,
+                    PortalOpen = pOpen,
+                    CatVisible = pCatVis,
+                    CarrySnapActive = (_carryPhase == 1 && _carrySnapActive),
+                    CarrySnapDx = _carrySnapX - _catX,
+                    CarrySnapDy = _carrySnapY - _catY,
+                    ReviveActive = reviveActive,
+                    ReviveP = reviveP,
+                    ReviveHopY = reviveHopY,
+                    HaloActive = haloActive,
+                    HaloAlpha = haloAlpha,
+                    HaloHopOffset = reviveHopY,
+                    Scale = _scale,
+                    GlobalTime = _globalTime,
+                    PeekRotDeg = _peekRotDeg,
+                    MusicNoteActive = _musicNoteActive && _crushPhase == 0 && pCatVis,
+                    MusicNoteAge = _musicNoteAge,
+                    MusicNoteGlyph = _musicNoteGlyph,
+                    MusicNoteSide = _musicNoteSide,
+                    MusicNoteGold = _musicNoteGold,
+                    UmbrellaActive = (ShouldShowRainUmbrella() && _crushPhase == 0 && pCatVis)
+                };
+            }
+            return true;
+        }
+
+        private void PresentLayeredWindow(int winX, int winY)
+        {
+            _lastPresentedWinX = winX;
+            _lastPresentedWinY = winY;
+            Native.SIZE size = new Native.SIZE { cx = CanvasPx, cy = CanvasPx };
+            Native.POINT pointSource = new Native.POINT { x = 0, y = 0 };
+            Native.POINT topPos = new Native.POINT { x = winX, y = winY };
+            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION
+            {
+                BlendOp = Native.AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = Native.AC_SRC_ALPHA
+            };
+            Native.UpdateLayeredWindow(Handle, _screenDc, ref topPos, ref size, _memDc, ref pointSource, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        private void MoveLayeredWindowOnly(int winX, int winY)
+        {
+            if (winX == _lastPresentedWinX && winY == _lastPresentedWinY) return;
+            _lastPresentedWinX = winX;
+            _lastPresentedWinY = winY;
+            Native.SetWindowPos(Handle, IntPtr.Zero, winX, winY, 0, 0,
+                Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        }
+
+        private void DrawPostOverlays(ref GpuPostMeta pm)
+        {
+            if (pm.PortalActive && pm.PortalOpen > 0.02f)
+            {
+                _frameGraphics.Flush();
+                float portalCx = CanvasPx * 0.5f;
+                float portalCy = CanvasPx * 0.58f + 22f * pm.Scale;
+                float rx = 34f * pm.Scale * pm.PortalOpen;
+                float ry = 12f * pm.Scale * pm.PortalOpen;
+                ApplyPortalCompositeAndClip(_dibBitsPtr, CanvasPx, portalCx, portalCy, rx, ry, pm.CatVisible, pm.PortalOpen);
+                _frameGraphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                int rimAlpha = (int)Clamp(205f * pm.PortalOpen, 0f, 255f);
+                using (Pen rimPen = new Pen(Color.FromArgb(rimAlpha, 255, 240, 205), Math.Max(1.6f, 2.2f * pm.Scale)))
+                {
+                    rimPen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    rimPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    _frameGraphics.DrawArc(rimPen, portalCx - rx, portalCy - ry, rx * 2f, ry * 2f, 8f, 164f);
+                }
+            }
+
+            if (pm.CarrySnapActive)
+            {
+                float snapPx = CanvasPx * 0.5f + pm.CarrySnapDx;
+                float snapPy = CanvasPx * 0.58f + pm.CarrySnapDy + 34f * pm.Scale;
+                float pulse = 0.85f + 0.15f * (float)Math.Sin(pm.GlobalTime * 8.0f);
+                int glowA = (int)(72f * pulse);
+                int rimA = (int)(120f * pulse);
+                float gx = 28f * pm.Scale;
+                float gy = 7f * pm.Scale;
+                _frameGraphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(glowA, 255, 236, 185)))
+                using (Pen p = new Pen(Color.FromArgb(rimA, 255, 248, 225), Math.Max(1.5f, 2.0f * pm.Scale)))
+                {
+                    p.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    _frameGraphics.FillEllipse(br, snapPx - gx, snapPy - gy, gx * 2f, gy * 2f);
+                    _frameGraphics.DrawArc(p, snapPx - gx, snapPy - gy, gx * 2f, gy * 2f, 12f, 156f);
+                }
+            }
+
+            if (pm.ReviveActive)
+            {
+                float popS = Math.Max(0.05f, EaseOutBack(pm.ReviveP));
+                float footX = CanvasPx * 0.5f;
+                float footY = CanvasPx * 0.58f + 32f * pm.Scale;
+                _frameGraphics.Flush();
+                ApplyFootAnchoredSquash(popS, popS, footX, footY, pm.ReviveHopY);
+                DrawReviveRing(_frameGraphics, footX, footY, pm.ReviveP, pm.Scale);
+            }
+
+            if (pm.HaloActive)
+            {
+                DrawAngelHalo(_frameGraphics, CanvasPx * 0.5f, CanvasPx * 0.58f - 48f * pm.Scale + pm.HaloHopOffset, pm.Scale, pm.HaloAlpha);
+            }
+
+            if (Math.Abs(pm.PeekRotDeg) > 0.5f)
+            {
+                _frameGraphics.Flush();
+                ApplyBitmapRotation(pm.PeekRotDeg, CanvasPx * 0.5f, CanvasPx * 0.58f + 4f * pm.Scale);
+            }
+
+            if (pm.MusicNoteActive || pm.UmbrellaActive)
+            {
+                DrawWave6CatOverlays(
+                    _frameGraphics, CanvasPx * 0.5f, CanvasPx * 0.58f, pm.Scale, pm.GlobalTime,
+                    pm.MusicNoteActive, pm.MusicNoteAge, MusicNoteDuration, pm.MusicNoteGlyph, pm.MusicNoteSide, pm.MusicNoteGold,
+                    pm.UmbrellaActive);
+            }
+        }
+
+        private void FinishFramePresent(ref FrameRenderPlan plan)
+        {
+            GpuSdfRenderer gpu = SharedGpu;
+            bool nonGpuPath = (_crushPhase != 0 || _customSkin != null || !plan.CatVisible);
+            if (nonGpuPath)
+            {
+                if (gpu != null) gpu.ResetSlot(SlotIndex);
+                if (plan.NeedRender)
+                {
+                    RenderAndPresent(plan.WinX, plan.WinY, false);
+                }
+                else if (plan.OnlyMoveWindow)
+                {
+                    MoveLayeredWindowOnly(plan.WinX, plan.WinY);
+                }
+                return;
+            }
+
+            if (gpu != null && gpu.IsAvailable && gpu.HasPendingSlot(SlotIndex))
+            {
+                bool hasMeta;
+                int readBufIdx;
+                GpuReadbackResult rr = gpu.TryReadbackSlotAsync(SlotIndex, _dibBitsPtr, CanvasPx * 4, _frameGraphics, true, out hasMeta, out readBufIdx);
+                if (rr == GpuReadbackResult.Ready)
+                {
+                    if (readBufIdx >= 0 && readBufIdx < 3)
+                    {
+                        GpuPostMeta pm = _gpuPostMeta[readBufIdx];
+                        bool hasOverlay = (pm.PortalActive && pm.PortalOpen > 0.02f)
+                            || pm.CarrySnapActive
+                            || pm.ReviveActive
+                            || pm.HaloActive
+                            || pm.MusicNoteActive
+                            || pm.UmbrellaActive
+                            || Math.Abs(pm.PeekRotDeg) > 0.5f;
+                        if (hasOverlay)
+                        {
+                            DrawPostOverlays(ref pm);
+                            _frameGraphics.Flush();
+                        }
+                    }
+                    PresentLayeredWindow(plan.WinX, plan.WinY);
+                    return;
+                }
+                if (rr == GpuReadbackResult.StillDrawing)
+                {
+                    // Zero blocking! Keep previous bitmap crisp and follow window position immediately
+                    MoveLayeredWindowOnly(plan.WinX, plan.WinY);
+                    return;
+                }
+                if (rr == GpuReadbackResult.DeviceError)
+                {
+                    RenderAndPresent(plan.WinX, plan.WinY, false);
+                    return;
+                }
+            }
+
+            if (plan.NeedRender && (gpu == null || !gpu.IsAvailable))
+            {
+                RenderAndPresent(plan.WinX, plan.WinY, false);
+            }
+            else if (plan.OnlyMoveWindow || plan.WinX != _lastPresentedWinX || plan.WinY != _lastPresentedWinY)
+            {
+                MoveLayeredWindowOnly(plan.WinX, plan.WinY);
             }
         }
 
@@ -5360,6 +7979,41 @@ namespace CatCursorApp
             _frameGraphics.Flush();
         }
 
+        private unsafe void ApplyBitmapRotation(float angleDeg, float pivotX, float pivotY)
+        {
+            if (_squashScratchBmp == null || _squashScratchBmp.Width != CanvasPx || _squashScratchBmp.Height != CanvasPx)
+            {
+                if (_squashScratchBmp != null) _squashScratchBmp.Dispose();
+                _squashScratchBmp = new Bitmap(CanvasPx, CanvasPx, PixelFormat.Format32bppPArgb);
+            }
+            Rectangle rect = new Rectangle(0, 0, CanvasPx, CanvasPx);
+            BitmapData dstData = _squashScratchBmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                uint* src = (uint*)_dibBitsPtr.ToPointer();
+                uint* dst = (uint*)dstData.Scan0.ToPointer();
+                int count = CanvasPx * CanvasPx;
+                for (int i = 0; i < count; i++) dst[i] = src[i];
+            }
+            finally
+            {
+                _squashScratchBmp.UnlockBits(dstData);
+            }
+            _frameGraphics.Clear(Color.Transparent);
+            var oldInterp = _frameGraphics.InterpolationMode;
+            var oldMode = _frameGraphics.SmoothingMode;
+            _frameGraphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            _frameGraphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            _frameGraphics.TranslateTransform(pivotX, pivotY);
+            _frameGraphics.RotateTransform(angleDeg);
+            _frameGraphics.TranslateTransform(-pivotX, -pivotY);
+            _frameGraphics.DrawImage(_squashScratchBmp, 0, 0, CanvasPx, CanvasPx);
+            _frameGraphics.ResetTransform();
+            _frameGraphics.InterpolationMode = oldInterp;
+            _frameGraphics.SmoothingMode = oldMode;
+            _frameGraphics.Flush();
+        }
+
         private unsafe void EnsurePaperCatSnapshot()
         {
             bool needRebuild = (_paperCatBmp == null)
@@ -5393,7 +8047,9 @@ namespace CatCursorApp
                     CatState.Idle, 0f, 0f, 0f, 0f,
                     0f, 0f, false, 0f, 0, 0,
                     0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, true);
-                bool gpuOk = (_gpuSdf != null && _gpuSdf.IsAvailable) && _gpuSdf.RenderToBuffer(
+                ApplyNightWarmthToPose(ref flatPose);
+                GpuSdfRenderer gpu = SharedGpu;
+                bool gpuOk = (gpu != null && gpu.IsAvailable) && gpu.RenderToBuffer(
                     _dibBitsPtr, CanvasPx * 4, _frameGraphics,
                     snapCx, snapCy, _scale, _skin, flatPose, 0f, false, _accessory);
                 if (!gpuOk)
@@ -5595,7 +8251,41 @@ namespace CatCursorApp
             }
         }
 
-        private void RenderAndPresent(int winX, int winY)
+        private void ComputePortalVisualState(out bool portalActive, out float portalOpen, out float catSinkY, out bool catVisible)
+        {
+            if (TryComputePeekPortalVisualState(out portalActive, out portalOpen, out catSinkY, out catVisible))
+            {
+                return;
+            }
+            portalOpen = 0f;
+            catSinkY = 0f;
+            portalActive = (_perchTravelMode == 2 || _perchTravelMode == 3);
+            catVisible = true;
+            if (!portalActive) return;
+
+            float u = Clamp(_perchTravelTimer / Math.Max(0.01f, _perchTravelDuration), 0f, 1f);
+            if (_perchTravelMode == 2)
+            {
+                if (u < 0.22f) portalOpen = Math.Max(0f, EaseOutBack(u / 0.22f));
+                else if (u <= 0.80f) portalOpen = 1f;
+                else portalOpen = Clamp((1f - u) / 0.20f, 0f, 1f);
+                catVisible = (u < 0.80f);
+                float sinkP = (u <= 0.22f) ? 0f : Clamp((u - 0.22f) / 0.58f, 0f, 1f);
+                catSinkY = sinkP * sinkP * 92f * _scale;
+            }
+            else
+            {
+                if (u < 0.20f) portalOpen = Math.Max(0f, EaseOutBack(u / 0.20f));
+                else if (u <= 0.78f) portalOpen = 1f;
+                else portalOpen = Clamp((1f - u) / 0.22f, 0f, 1f);
+                catVisible = (u >= 0.20f);
+                float riseP = (u <= 0.20f) ? 0f : Clamp((u - 0.20f) / 0.58f, 0f, 1f);
+                float easeOut = 1f - (1f - riseP) * (1f - riseP);
+                catSinkY = (1f - easeOut) * 92f * _scale;
+            }
+        }
+
+        private void RenderAndPresent(int winX, int winY, bool mainGpuSubmitted = false)
         {
             if (_crushPhase == 1 || _crushPhase == 2 || _crushPhase == 3)
             {
@@ -5651,33 +8341,9 @@ namespace CatCursorApp
                 return;
             }
 
-            float portalOpen = 0f;
-            float catSinkY = 0f;
-            bool portalActive = (_perchTravelMode == 2 || _perchTravelMode == 3);
-            bool catVisible = true;
-            if (portalActive)
-            {
-                float u = Clamp(_perchTravelTimer / Math.Max(0.01f, _perchTravelDuration), 0f, 1f);
-                if (_perchTravelMode == 2)
-                {
-                    if (u < 0.22f) portalOpen = Math.Max(0f, EaseOutBack(u / 0.22f));
-                    else if (u <= 0.80f) portalOpen = 1f;
-                    else portalOpen = Clamp((1f - u) / 0.20f, 0f, 1f);
-                    catVisible = (u < 0.80f);
-                    float sinkP = (u <= 0.22f) ? 0f : Clamp((u - 0.22f) / 0.58f, 0f, 1f);
-                    catSinkY = sinkP * sinkP * 92f * _scale;
-                }
-                else
-                {
-                    if (u < 0.20f) portalOpen = Math.Max(0f, EaseOutBack(u / 0.20f));
-                    else if (u <= 0.78f) portalOpen = 1f;
-                    else portalOpen = Clamp((1f - u) / 0.22f, 0f, 1f);
-                    catVisible = (u >= 0.20f);
-                    float riseP = (u <= 0.20f) ? 0f : Clamp((u - 0.20f) / 0.58f, 0f, 1f);
-                    float easeOut = 1f - (1f - riseP) * (1f - riseP);
-                    catSinkY = (1f - easeOut) * 92f * _scale;
-                }
-            }
+            bool portalActive, catVisible;
+            float portalOpen, catSinkY;
+            ComputePortalVisualState(out portalActive, out portalOpen, out catSinkY, out catVisible);
 
             float drawCx = CanvasPx * 0.5f;
             float drawCy = CanvasPx * 0.58f + catSinkY;
@@ -5685,7 +8351,6 @@ namespace CatCursorApp
             if (!catVisible)
             {
                 _frameGraphics.Clear(Color.Transparent);
-                _frameGraphics.Flush();
             }
             else if (_customSkin != null)
             {
@@ -5702,11 +8367,11 @@ namespace CatCursorApp
                     _typingCombo,
                     _typingStrokeCount,
                     _yawDeg);
-                _frameGraphics.Flush();
             }
             else
             {
-                bool gpuOk = (_gpuSdf != null && _gpuSdf.IsAvailable) && _gpuSdf.RenderToBuffer(
+                GpuSdfRenderer gpu = SharedGpu;
+                bool gpuOk = gpu != null && gpu.IsAvailable && gpu.RenderToBuffer(
                     _dibBitsPtr, CanvasPx * 4, _frameGraphics,
                     drawCx, drawCy,
                     _scale, _skin, _blendedPose, _yawDeg, _showBones, _accessory);
@@ -5724,11 +8389,11 @@ namespace CatCursorApp
                         _showBones,
                         _accessory);
                 }
-                _frameGraphics.Flush();
             }
 
             if (portalActive && portalOpen > 0.02f)
             {
+                _frameGraphics.Flush();
                 float portalCx = CanvasPx * 0.5f;
                 float portalCy = CanvasPx * 0.58f + 22f * _scale;
                 float rx = 34f * _scale * portalOpen;
@@ -5742,7 +8407,6 @@ namespace CatCursorApp
                     rimPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
                     _frameGraphics.DrawArc(rimPen, portalCx - rx, portalCy - ry, rx * 2f, ry * 2f, 8f, 164f);
                 }
-                _frameGraphics.Flush();
             }
 
             if (_carryPhase == 1 && _carrySnapActive)
@@ -5763,7 +8427,6 @@ namespace CatCursorApp
                     _frameGraphics.FillEllipse(br, snapPx - gx, snapPy - gy, gx * 2f, gy * 2f);
                     _frameGraphics.DrawArc(p, snapPx - gx, snapPy - gy, gx * 2f, gy * 2f, 12f, 156f);
                 }
-                _frameGraphics.Flush();
             }
 
             // Foot-anchored liquid pancake squash / overshoot bounce (0 shader risk; works on GPU/CPU/2D skins!)
@@ -5774,9 +8437,9 @@ namespace CatCursorApp
                 float hopY = -4f * p * (1f - p) * 28f * _scale;
                 float footX = CanvasPx * 0.5f;
                 float footY = CanvasPx * 0.58f + 32f * _scale;
+                _frameGraphics.Flush();
                 ApplyFootAnchoredSquash(popS, popS, footX, footY, hopY);
                 DrawReviveRing(_frameGraphics, footX, footY, p, _scale);
-                _frameGraphics.Flush();
             }
             else if (!portalActive && _crushPhase == 0 && _customSkin != null)
             {
@@ -5787,6 +8450,7 @@ namespace CatCursorApp
                     float s = Clamp(effSqueeze, -0.22f, 1.0f);
                     float scaleY = 1.0f - 0.62f * s;
                     float scaleX = 1.0f + 0.42f * s;
+                    _frameGraphics.Flush();
                     ApplyFootAnchoredSquash(scaleX, scaleY, CanvasPx * 0.5f, CanvasPx * 0.58f + 32f * _scale);
                 }
             }
@@ -5798,41 +8462,71 @@ namespace CatCursorApp
                     ? (-4f * Clamp((_crushTimer - 0.45f) / 0.65f, 0f, 1f) * (1f - Clamp((_crushTimer - 0.45f) / 0.65f, 0f, 1f)) * 28f * _scale)
                     : 0f;
                 DrawAngelHalo(_frameGraphics, CanvasPx * 0.5f, CanvasPx * 0.58f - 48f * _scale + hopOffset, _scale, hAlpha);
-                _frameGraphics.Flush();
             }
 
-            Native.SIZE size = new Native.SIZE { cx = CanvasPx, cy = CanvasPx };
-            Native.POINT pointSource = new Native.POINT { x = 0, y = 0 };
-            Native.POINT topPos = new Native.POINT { x = winX, y = winY };
-            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION
+            if (Math.Abs(_peekRotDeg) > 0.5f && _crushPhase == 0)
             {
-                BlendOp = Native.AC_SRC_OVER,
-                BlendFlags = 0,
-                SourceConstantAlpha = 255,
-                AlphaFormat = Native.AC_SRC_ALPHA
-            };
+                _frameGraphics.Flush();
+                ApplyBitmapRotation(_peekRotDeg, CanvasPx * 0.5f, CanvasPx * 0.58f + 4f * _scale);
+            }
 
-            Native.UpdateLayeredWindow(Handle, _screenDc, ref topPos, ref size, _memDc, ref pointSource, 0, ref blend, Native.ULW_ALPHA);
+            bool cpuNoteActive = (_musicNoteActive && _crushPhase == 0 && catVisible);
+            bool cpuUmbrellaActive = (ShouldShowRainUmbrella() && _crushPhase == 0 && catVisible);
+            if (cpuNoteActive || cpuUmbrellaActive)
+            {
+                DrawWave6CatOverlays(
+                    _frameGraphics, CanvasPx * 0.5f, CanvasPx * 0.58f, _scale, _globalTime,
+                    cpuNoteActive, _musicNoteAge, MusicNoteDuration, _musicNoteGlyph, _musicNoteSide, _musicNoteGold,
+                    cpuUmbrellaActive);
+            }
+
+            _frameGraphics.Flush();
+            PresentLayeredWindow(winX, winY);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            _vsyncRunning = false;
-            _cachedHwnd = IntPtr.Zero;
-            SettingsForm sf = _settingsForm;
-            _settingsForm = null;
-            if (sf != null && !sf.IsDisposed) { sf.Close(); }
-            if (_partnerCat != null) { _partnerCat.Close(); _partnerCat.Dispose(); _partnerCat = null; }
-            if (_caretTracker != null) { _caretTracker.Dispose(); _caretTracker = null; }
-            if (_gpuSdf != null) { _gpuSdf.Dispose(); _gpuSdf = null; }
-            if (_rawBuf != IntPtr.Zero)
+            if (IsPrimary)
             {
-                Marshal.FreeHGlobal(_rawBuf);
-                _rawBuf = IntPtr.Zero;
+                _vsyncRunning = false;
+                _cachedHwnd = IntPtr.Zero;
+                SettingsForm sf = _settingsForm;
+                _settingsForm = null;
+                if (sf != null && !sf.IsDisposed) { sf.Close(); }
+                ForceHideTreatStickIfVisible(!_treatStartedEating);
+                StopLaserPointer(false);
+                StopYarnBall(true);
+                CancelFishTug();
+                CancelSpiderRightingAll(true);
+                CancelClipCourier();
+                CancelScreenGlass();
+                if (_partnerCat != null) { _partnerCat.Close(); _partnerCat.Dispose(); _partnerCat = null; }
+                if (_weatherOverlayForm != null) { _weatherOverlayForm.HideImmediate(); _weatherOverlayForm.Close(); _weatherOverlayForm.Dispose(); _weatherOverlayForm = null; }
+                if (_fishTugForm != null) { _fishTugForm.HideImmediate(); _fishTugForm.Close(); _fishTugForm.Dispose(); _fishTugForm = null; }
+                if (_screenGlassForm != null) { _screenGlassForm.Close(); _screenGlassForm.Dispose(); _screenGlassForm = null; }
+                if (_clipParcelForm != null) { _clipParcelForm.Close(); _clipParcelForm.Dispose(); _clipParcelForm = null; }
+                if (_yarnBallForm != null) { _yarnBallForm.Close(); _yarnBallForm.Dispose(); _yarnBallForm = null; }
+                if (_laserDotForm != null) { _laserDotForm.Close(); _laserDotForm.Dispose(); _laserDotForm = null; }
+                if (_treatStickForm != null) { _treatStickForm.Close(); _treatStickForm.Dispose(); _treatStickForm = null; }
+                if (_catBedMenu != null) { _catBedMenu.Close(); _catBedMenu.Dispose(); _catBedMenu = null; }
+                if (_catBoxForm != null) { _catBoxForm.HideBoth(); _catBoxForm.Close(); _catBoxForm.Dispose(); _catBoxForm = null; }
+                CatBedSdfBaker.ClearCaches();
+                if (_caretTracker != null) { _caretTracker.Dispose(); _caretTracker = null; }
+                if (_windowSnapshot != null) { _windowSnapshot.Dispose(); }
+                if (_gpuSdf != null) { _gpuSdf.Dispose(); _gpuSdf = null; }
+                if (_rawBuf != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(_rawBuf);
+                    _rawBuf = IntPtr.Zero;
+                }
+                if (_volumeWatcher != null) _volumeWatcher.Dispose();
+                if (_musicWatcher != null) { _musicWatcher.Dispose(); _musicWatcher = null; }
+                if (_tray != null)
+                {
+                    _tray.Visible = false;
+                    _tray.Dispose();
+                }
             }
-            _volumeWatcher.Dispose();
-            _tray.Visible = false;
-            _tray.Dispose();
             if (_customSkin != null) { _customSkin.Dispose(); _customSkin = null; }
             if (_frameGraphics != null) { _frameGraphics.Dispose(); _frameGraphics = null; }
             if (_squashScratchBmp != null) { _squashScratchBmp.Dispose(); _squashScratchBmp = null; }
@@ -5850,7 +8544,10 @@ namespace CatCursorApp
                 Native.ReleaseDC(IntPtr.Zero, _screenDc);
                 _screenDc = IntPtr.Zero;
             }
-            Native.timeEndPeriod(1);
+            if (IsPrimary)
+            {
+                Native.timeEndPeriod(1);
+            }
             base.OnFormClosing(e);
         }
 

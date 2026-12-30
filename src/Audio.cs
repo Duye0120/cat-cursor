@@ -118,11 +118,11 @@ namespace CatCursorApp
 
         [ComImport]
         [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-        private class MMDeviceEnumeratorComObject { }
+        internal class MMDeviceEnumeratorComObject { }
 
         [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
         [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceEnumerator
+        internal interface IMMDeviceEnumerator
         {
             int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
             int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
@@ -130,9 +130,12 @@ namespace CatCursorApp
 
         [Guid("D666063F-1587-4E43-81F1-B948E807363F")]
         [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDevice
+        internal interface IMMDevice
         {
             int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            int OpenPropertyStore(int stgmAccess, out IntPtr ppProperties);
+            [PreserveSig]
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -188,6 +191,263 @@ namespace CatCursorApp
                 catch { }
                 return 0;
             }
+        }
+    }
+
+    // =========================================================================
+    // Zero-Permission WASAPI Output Peak Watcher (eRender ONLY, NO mic/capture)
+    // =========================================================================
+    internal sealed class MusicOutputWatcher : IDisposable
+    {
+        private static readonly Guid IID_IAudioMeterInformation = new Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
+
+        private readonly AutoResetEvent _stopEvent = new AutoResetEvent(false);
+        private Thread _worker;
+        private volatile bool _disposed = false;
+        private volatile bool _enabled = true;
+        private volatile float _currentPeak = 0f;
+
+        private VolumeWatcher.IMMDeviceEnumerator _enumerator;
+        private VolumeWatcher.IMMDevice _device;
+        private IAudioMeterInformation _meter;
+        private string _boundDeviceId = null;
+        private int _lastRetryTick = 0;
+        private int _lastDeviceCheckTick = 0;
+
+        public float CurrentPeak
+        {
+            get { return _enabled ? _currentPeak : 0f; }
+        }
+
+        public bool Enabled
+        {
+            get { return _enabled; }
+            set
+            {
+                _enabled = value;
+                if (!value) _currentPeak = 0f;
+            }
+        }
+
+        public bool IsRunning
+        {
+            get { return !_disposed && _worker != null && _worker.IsAlive; }
+        }
+
+        public void Start()
+        {
+            if (_disposed || _worker != null) return;
+            _lastRetryTick = Environment.TickCount - 5000;
+            _worker = new Thread(WorkerLoop);
+            _worker.IsBackground = true;
+            _worker.Priority = ThreadPriority.BelowNormal;
+            _worker.SetApartmentState(ApartmentState.MTA);
+            _worker.Name = "CatCursorMusicWatcher";
+            _worker.Start();
+        }
+
+        private void WorkerLoop()
+        {
+            try
+            {
+                while (!_disposed)
+                {
+                    if (!_enabled)
+                    {
+                        _currentPeak = 0f;
+                        if (_disposed) break;
+                        try
+                        {
+                            if (_stopEvent.WaitOne(200)) break;
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    int now = Environment.TickCount;
+                    if (_meter == null)
+                    {
+                        if (unchecked((uint)(now - _lastRetryTick)) >= 2000u)
+                        {
+                            _lastRetryTick = now;
+                            _lastDeviceCheckTick = now;
+                            TryBindDevice();
+                        }
+                    }
+                    else if (unchecked((uint)(now - _lastDeviceCheckTick)) >= 2500u)
+                    {
+                        _lastDeviceCheckTick = now;
+                        if (HasDefaultDeviceChanged())
+                        {
+                            _currentPeak = 0f;
+                            ReleaseCom();
+                            _lastRetryTick = now;
+                            TryBindDevice();
+                        }
+                    }
+
+                    if (_meter != null)
+                    {
+                        try
+                        {
+                            float peak;
+                            int hr = _meter.GetPeakValue(out peak);
+                            if (hr == 0)
+                            {
+                                if (float.IsNaN(peak) || float.IsInfinity(peak)) peak = 0f;
+                                else if (peak < 0f) peak = 0f;
+                                else if (peak > 1f) peak = 1f;
+                                _currentPeak = peak;
+                            }
+                            else
+                            {
+                                _currentPeak = 0f;
+                                ReleaseCom();
+                                _lastRetryTick = Environment.TickCount;
+                            }
+                        }
+                        catch
+                        {
+                            _currentPeak = 0f;
+                            ReleaseCom();
+                            _lastRetryTick = Environment.TickCount;
+                        }
+                    }
+                    else
+                    {
+                        _currentPeak = 0f;
+                    }
+
+                    if (_disposed) break;
+                    try
+                    {
+                        if (_stopEvent.WaitOne(50)) break;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                _currentPeak = 0f;
+                ReleaseCom();
+            }
+        }
+
+        private bool HasDefaultDeviceChanged()
+        {
+            if (_enumerator == null) return true;
+            VolumeWatcher.IMMDevice curDev = null;
+            try
+            {
+                int hr = _enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out curDev);
+                if (hr != 0 || curDev == null) return true;
+                string curId;
+                hr = curDev.GetId(out curId);
+                if (hr != 0) return false;
+                return !string.Equals(_boundDeviceId, curId, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return true;
+            }
+            finally
+            {
+                if (curDev != null)
+                {
+                    try { Marshal.ReleaseComObject(curDev); } catch { }
+                }
+            }
+        }
+
+        private void TryBindDevice()
+        {
+            ReleaseCom();
+            try
+            {
+                _enumerator = (VolumeWatcher.IMMDeviceEnumerator)new VolumeWatcher.MMDeviceEnumeratorComObject();
+                int hr = _enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out _device);
+                if (hr != 0 || _device == null)
+                {
+                    ReleaseCom();
+                    return;
+                }
+
+                string devId;
+                if (_device.GetId(out devId) == 0)
+                {
+                    _boundDeviceId = devId;
+                }
+
+                Guid iid = IID_IAudioMeterInformation;
+                object obj;
+                hr = _device.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out obj);
+                if (hr != 0 || obj == null)
+                {
+                    ReleaseCom();
+                    return;
+                }
+
+                _meter = (IAudioMeterInformation)obj;
+            }
+            catch
+            {
+                ReleaseCom();
+            }
+        }
+
+        private void ReleaseCom()
+        {
+            _boundDeviceId = null;
+            if (_meter != null)
+            {
+                try { Marshal.ReleaseComObject(_meter); } catch { }
+                _meter = null;
+            }
+            if (_device != null)
+            {
+                try { Marshal.ReleaseComObject(_device); } catch { }
+                _device = null;
+            }
+            if (_enumerator != null)
+            {
+                try { Marshal.ReleaseComObject(_enumerator); } catch { }
+                _enumerator = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _currentPeak = 0f;
+            try { _stopEvent.Set(); } catch (ObjectDisposedException) { }
+            Thread w = _worker;
+            _worker = null;
+            bool safeToDisposeEvent = true;
+            if (w != null && w.IsAlive && Thread.CurrentThread != w)
+            {
+                try { safeToDisposeEvent = w.Join(500); }
+                catch { safeToDisposeEvent = false; }
+            }
+            if (safeToDisposeEvent)
+            {
+                try { _stopEvent.Dispose(); } catch { }
+            }
+        }
+
+        [Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioMeterInformation
+        {
+            // First method after IUnknown (vtable slot 3)
+            [PreserveSig]
+            int GetPeakValue(out float pfPeak);
         }
     }
 

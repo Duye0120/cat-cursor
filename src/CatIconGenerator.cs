@@ -476,6 +476,150 @@ namespace CatCursorApp
             return path;
         }
 
+        // Crisp vector accessory icons shared across SettingsForm chips and cards
+        public static void DrawAccessoryVectorIcon(Graphics g, float cx, float cy, float sz, CatAccessory acc, bool onDark, float dpi)
+        {
+            float r = sz * 0.5f;
+            if (acc == CatAccessory.None)
+            {
+                Color c = onDark ? Color.FromArgb(220, 255, 255, 255) : Color.FromArgb(255, 118, 126, 142);
+                using (Pen p = new Pen(c, Math.Max(1.4f, 1.5f * dpi)))
+                {
+                    g.DrawEllipse(p, cx - r * 0.78f, cy - r * 0.78f, r * 1.56f, r * 1.56f);
+                    g.DrawLine(p, cx - r * 0.52f, cy + r * 0.52f, cx + r * 0.52f, cy - r * 0.52f);
+                }
+            }
+            else if (acc == CatAccessory.BellCollar)
+            {
+                using (Pen cp = new Pen(Color.FromArgb(255, 224, 68, 62), Math.Max(2.2f, 2.4f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(cp, cx - r * 0.95f, cy - r * 0.75f, r * 1.90f, r * 1.10f, 18f, 144f);
+                float br = r * 0.44f;
+                using (SolidBrush bb = new SolidBrush(Color.FromArgb(255, 248, 198, 56)))
+                    g.FillEllipse(bb, cx - br, cy + r * 0.06f, br * 2f, br * 2f);
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(230, 255, 255, 235)))
+                    g.FillEllipse(sh, cx - br * 0.45f, cy + r * 0.20f, br * 0.50f, br * 0.40f);
+            }
+            else if (acc == CatAccessory.Scarf)
+            {
+                Color mint = Color.FromArgb(255, 76, 196, 166);
+                Color mintDeep = Color.FromArgb(255, 50, 164, 138);
+                using (GraphicsPath tail = CreateRoundedRect(cx + r * 0.14f, cy - r * 0.10f, r * 0.54f, r * 0.98f, 2.2f * dpi))
+                using (SolidBrush tb = new SolidBrush(mintDeep))
+                    g.FillPath(tb, tail);
+                using (GraphicsPath band = CreateRoundedRect(cx - r * 0.92f, cy - r * 0.45f, r * 1.84f, r * 0.68f, 3.2f * dpi))
+                using (SolidBrush bb = new SolidBrush(mint))
+                    g.FillPath(bb, band);
+            }
+            else if (acc == CatAccessory.Sunglasses)
+            {
+                Color frame = onDark ? Color.FromArgb(255, 238, 196, 98) : Color.FromArgb(255, 52, 56, 66);
+                Color lens = onDark ? Color.FromArgb(255, 78, 92, 118) : Color.FromArgb(255, 28, 34, 44);
+                using (Pen fp = new Pen(frame, Math.Max(1.4f, 1.5f * dpi)))
+                using (SolidBrush lb = new SolidBrush(lens))
+                {
+                    g.DrawLine(fp, cx - r * 0.20f, cy - r * 0.15f, cx + r * 0.20f, cy - r * 0.15f);
+                    g.FillEllipse(lb, cx - r * 0.98f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
+                    g.FillEllipse(lb, cx + r * 0.14f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
+                    g.DrawEllipse(fp, cx - r * 0.98f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
+                    g.DrawEllipse(fp, cx + r * 0.14f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
+                }
+            }
+            else if (acc == CatAccessory.PinkBow)
+            {
+                Color pink = Color.FromArgb(255, 244, 114, 160);
+                Color pinkDeep = Color.FromArgb(255, 224, 78, 132);
+                PointF[] leftWing = new PointF[]
+                {
+                    new PointF(cx, cy),
+                    new PointF(cx - r * 0.92f, cy - r * 0.58f),
+                    new PointF(cx - r * 0.92f, cy + r * 0.58f)
+                };
+                PointF[] rightWing = new PointF[]
+                {
+                    new PointF(cx, cy),
+                    new PointF(cx + r * 0.92f, cy - r * 0.58f),
+                    new PointF(cx + r * 0.92f, cy + r * 0.58f)
+                };
+                using (SolidBrush pb = new SolidBrush(pink))
+                using (SolidBrush kb = new SolidBrush(pinkDeep))
+                {
+                    g.FillPolygon(pb, leftWing);
+                    g.FillPolygon(pb, rightWing);
+                    float kr = r * 0.30f;
+                    g.FillEllipse(kb, cx - kr, cy - kr, kr * 2f, kr * 2f);
+                }
+            }
+            else if (acc == CatAccessory.Tangerine)
+            {
+                // Vibrant plump tangerine + brown stem + tilted green leaf
+                using (SolidBrush ob = new SolidBrush(Color.FromArgb(255, 255, 140, 26)))
+                    g.FillEllipse(ob, cx - r * 0.88f, cy - r * 0.52f, r * 1.76f, r * 1.40f);
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(145, 255, 226, 178)))
+                    g.FillEllipse(sh, cx - r * 0.52f, cy - r * 0.32f, r * 0.56f, r * 0.36f);
+                using (Pen sp = new Pen(Color.FromArgb(255, 92, 59, 30), Math.Max(1.6f, 1.7f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLine(sp, cx, cy - r * 0.48f, cx + r * 0.06f, cy - r * 0.88f);
+                PointF[] leaf = new PointF[]
+                {
+                    new PointF(cx + r * 0.05f, cy - r * 0.62f),
+                    new PointF(cx + r * 0.52f, cy - r * 1.00f),
+                    new PointF(cx + r * 0.86f, cy - r * 0.68f),
+                    new PointF(cx + r * 0.34f, cy - r * 0.46f)
+                };
+                using (SolidBrush lb = new SolidBrush(Color.FromArgb(255, 71, 184, 86)))
+                    g.FillClosedCurve(lb, leaf, FillMode.Alternate, 0.45f);
+            }
+            else if (acc == CatAccessory.Crown)
+            {
+                // Warm golden 5-point royal crown + front ruby gem
+                PointF[] crownPts = new PointF[]
+                {
+                    new PointF(cx - r * 0.86f, cy + r * 0.62f),
+                    new PointF(cx - r * 0.96f, cy - r * 0.34f),
+                    new PointF(cx - r * 0.46f, cy + r * 0.08f),
+                    new PointF(cx, cy - r * 0.72f),
+                    new PointF(cx + r * 0.46f, cy + r * 0.08f),
+                    new PointF(cx + r * 0.96f, cy - r * 0.34f),
+                    new PointF(cx + r * 0.86f, cy + r * 0.62f)
+                };
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(255, 246, 200, 76)))
+                using (Pen gp = new Pen(Color.FromArgb(255, 198, 146, 28), Math.Max(1.0f, 1.0f * dpi)) { LineJoin = LineJoin.Round })
+                {
+                    g.FillPolygon(gb, crownPts);
+                    g.DrawPolygon(gp, crownPts);
+                }
+                using (SolidBrush ruby = new SolidBrush(Color.FromArgb(255, 232, 59, 85)))
+                {
+                    float jr = r * 0.23f;
+                    g.FillEllipse(ruby, cx - jr, cy + r * 0.14f, jr * 2f, jr * 2f);
+                }
+                using (SolidBrush pearl = new SolidBrush(Color.FromArgb(255, 255, 232, 138)))
+                {
+                    float pr = r * 0.13f;
+                    g.FillEllipse(pearl, cx - pr, cy - r * 0.84f, pr * 2f, pr * 2f);
+                    g.FillEllipse(pearl, cx - r * 0.98f - pr * 0.5f, cy - r * 0.44f, pr * 1.8f, pr * 1.8f);
+                    g.FillEllipse(pearl, cx + r * 0.98f - pr * 1.3f, cy - r * 0.44f, pr * 1.8f, pr * 1.8f);
+                }
+            }
+            else if (acc == CatAccessory.Headphones)
+            {
+                // Matte charcoal headband + symmetric ear cups + warm orange rings
+                Color dark = onDark ? Color.FromArgb(255, 232, 236, 244) : Color.FromArgb(255, 43, 46, 53);
+                Color accent = Color.FromArgb(255, 255, 140, 26);
+                using (Pen hp = new Pen(dark, Math.Max(2.2f, 2.3f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(hp, cx - r * 0.80f, cy - r * 0.78f, r * 1.60f, r * 1.48f, 180f, 180f);
+                using (GraphicsPath cupL = CreateRoundedRect(cx - r * 1.00f, cy - r * 0.08f, r * 0.46f, r * 0.84f, 2.2f * dpi))
+                using (GraphicsPath cupR = CreateRoundedRect(cx + r * 0.54f, cy - r * 0.08f, r * 0.46f, r * 0.84f, 2.2f * dpi))
+                using (SolidBrush db = new SolidBrush(dark))
+                using (Pen ap = new Pen(accent, Math.Max(1.3f, 1.4f * dpi)))
+                {
+                    g.FillPath(db, cupL);
+                    g.FillPath(db, cupR);
+                    g.DrawLine(ap, cx - r * 0.86f, cy + r * 0.14f, cx - r * 0.86f, cy + r * 0.54f);
+                    g.DrawLine(ap, cx + r * 0.86f, cy + r * 0.14f, cx + r * 0.86f, cy + r * 0.54f);
+                }
+            }
+        }
+
         private static Bitmap DownsampleHighQuality(Bitmap src, int targetPx)
         {
             Bitmap cur = src;

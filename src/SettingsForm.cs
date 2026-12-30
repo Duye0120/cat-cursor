@@ -77,6 +77,18 @@ namespace CatCursorApp
         private SidebarStatusCard _statusCard;
         private Label _headerTitle;
         private Label _headerSub;
+        private Label _fishBalanceLabel;
+        private ModernButton _feedTreatBtn;
+        private ModernButton _laserToggleBtn;
+        private ModernButton _yarnBallBtn;
+        private ModernButton _fishTugBtn;
+        private ModernCard _discoveryCard;
+        private DiscoveryEggTile[] _discoveryTiles;
+        private ModernCard _bedCard;
+        private CatBedSkinChip[] _bedSkinChips;
+        private string _bedUnlockHint;
+        private string _accUnlockHint;
+        private string _partnerAccUnlockHint;
         private readonly List<NavItemButton> _navButtons = new List<NavItemButton>();
 
         // Process-wide cached 3D showcase portraits (instant reopen without re-rendering 320px SDF)
@@ -353,6 +365,81 @@ namespace CatCursorApp
             RefreshAll(rebuildContent, false);
         }
 
+        internal void RefreshFishState()
+        {
+            if (IsDisposed) return;
+            if (_fishBalanceLabel != null && !_fishBalanceLabel.IsDisposed)
+            {
+                _fishBalanceLabel.Text = T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _host.FishTreats;
+            }
+            if (_feedTreatBtn != null && !_feedTreatBtn.IsDisposed)
+            {
+                bool active = _host.IsTreatActive;
+                _feedTreatBtn.Text = active ? T("收起猫条", "Put Away Treat") : T("🍖 喂一根猫条 (2 🐟)", "🍖 Feed Treat Stick (2 🐟)");
+                _feedTreatBtn.Tone = active ? ButtonTone.Outline : ButtonTone.AccentSoft;
+                _feedTreatBtn.Enabled = active || (_host.FishTreats >= CatOverlayForm.TreatStickCost && !_host.IsPaused);
+                _feedTreatBtn.Invalidate();
+            }
+            if (_laserToggleBtn != null && !_laserToggleBtn.IsDisposed)
+            {
+                bool laserOn = _host.IsLaserActive;
+                _laserToggleBtn.Text = laserOn ? T("⏹ 关闭激光笔", "⏹ Stop Laser") : T("🔴 激光笔逗猫", "🔴 Laser Pointer");
+                _laserToggleBtn.Tone = laserOn ? ButtonTone.DangerSoft : ButtonTone.Outline;
+                _laserToggleBtn.Enabled = laserOn || !_host.IsPaused;
+                _laserToggleBtn.Invalidate();
+            }
+            if (_yarnBallBtn != null && !_yarnBallBtn.IsDisposed)
+            {
+                bool yarnOn = _host.IsYarnBallActive;
+                _yarnBallBtn.Text = yarnOn ? T("⏹ 收起毛线球", "⏹ Put Away Yarn") : T("🧶 扔个毛线球", "🧶 Toss Yarn Ball");
+                _yarnBallBtn.Tone = yarnOn ? ButtonTone.DangerSoft : ButtonTone.Outline;
+                _yarnBallBtn.Enabled = yarnOn || !_host.IsPaused;
+                _yarnBallBtn.Invalidate();
+            }
+            if (_fishTugBtn != null && !_fishTugBtn.IsDisposed)
+            {
+                bool fishOn = _host.IsFishTugActive;
+                _fishTugBtn.Text = fishOn ? T("⏹ 收起大鱼干", "⏹ Put Away Fish") : T("🐟 扔条大鱼干", "🐟 Toss Golden Fish");
+                _fishTugBtn.Tone = fishOn ? ButtonTone.DangerSoft : ButtonTone.Outline;
+                _fishTugBtn.Enabled = fishOn || !_host.IsPaused;
+                _fishTugBtn.Invalidate();
+            }
+            if (_discoveryCard != null && !_discoveryCard.IsDisposed)
+            {
+                _discoveryCard.RightHint = T("已发现 ", "Discovered ") + _host.DiscoveredEggCount + " / " + CatOverlayForm.AllEggs.Length;
+            }
+            if (_discoveryTiles != null)
+            {
+                for (int i = 0; i < _discoveryTiles.Length && i < CatOverlayForm.AllEggs.Length; i++)
+                {
+                    if (_discoveryTiles[i] != null && !_discoveryTiles[i].IsDisposed)
+                    {
+                        _discoveryTiles[i].SetUnlocked(_host.IsEggDiscovered(CatOverlayForm.AllEggs[i].Id));
+                    }
+                }
+            }
+            if (_bedCard != null && !_bedCard.IsDisposed)
+            {
+                _bedCard.RightHint = !string.IsNullOrEmpty(_bedUnlockHint)
+                    ? _bedUnlockHint
+                    : T("一次解锁，单/双人间通用", "Unlocked once for both layouts");
+            }
+            if (_bedSkinChips != null)
+            {
+                for (int i = 0; i < _bedSkinChips.Length && i < CatOverlayForm.AllBedSkins.Length; i++)
+                {
+                    CatBedSkinChip chip = _bedSkinChips[i];
+                    if (chip == null || chip.IsDisposed) continue;
+                    CatBedSkin sk = CatOverlayForm.AllBedSkins[i];
+                    bool unlocked = _host.IsBedSkinUnlocked(sk);
+                    bool selected = (_host.CurrentBedSkin == sk);
+                    int price = CatOverlayForm.GetBedSkinPrice(sk);
+                    string badge = unlocked ? (price == 0 ? T("免费", "Free") : (selected ? T("使用中", "Active") : T("已解锁", "Owned"))) : ("🔒 " + price + "🐟");
+                    chip.UpdateState(selected, !unlocked, badge);
+                }
+            }
+        }
+
         private void RefreshAll(bool rebuildContent, bool resetScroll)
         {
             if (IsDisposed) return;
@@ -553,6 +640,107 @@ namespace CatCursorApp
             int pad = S(16);
             int gap = S(12);
 
+            // Card 0: Fish Treat Balance, Feed Treat Stick, Laser Pointer, Yarn Ball & Golden Fish Tug
+            ModernCard fishCard = AddCard(x, y, w, S(164),
+                T("小鱼干与逗猫互动", "Fish Treats & Play"),
+                T("敲键盘 40 次 +1 · 摸头呼噜 +2 · 新彩蛋 +3", "40 keys +1 · Purr +2 · New egg +3"));
+            _fishBalanceLabel = new Label
+            {
+                Location = new Point(pad, S(42)),
+                Size = new Size(w - pad * 2, S(26)),
+                Font = FBrand,
+                ForeColor = InkPrimary,
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseCompatibleTextRendering = false,
+                Text = T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _host.FishTreats
+            };
+            fishCard.Controls.Add(_fishBalanceLabel);
+
+            int btnGap = S(10);
+            int btnW = (w - pad * 2 - btnGap) / 2;
+            int btnRightW = w - pad * 2 - btnW - btnGap;
+            int btnY1 = S(74);
+            int btnY2 = S(116);
+            int btnH = S(34);
+
+            bool treatActive = _host.IsTreatActive;
+            bool canFeed = treatActive || (_host.FishTreats >= CatOverlayForm.TreatStickCost && !_host.IsPaused);
+            _feedTreatBtn = new ModernButton(
+                _dpi,
+                treatActive ? T("收起猫条", "Put Away Treat") : T("🍖 喂一根猫条 (2 🐟)", "🍖 Feed Treat Stick (2 🐟)"),
+                treatActive ? ButtonTone.Outline : ButtonTone.AccentSoft)
+            {
+                Location = new Point(pad, btnY1),
+                Size = new Size(btnW, btnH),
+                Enabled = canFeed
+            };
+            _feedTreatBtn.Click += delegate
+            {
+                if (_host.ToggleTreatStick())
+                {
+                    _accUnlockHint = null;
+                    RefreshFishState();
+                }
+                else
+                {
+                    _fishBalanceLabel.Text = T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _host.FishTreats + T("（需至少 2 条）", " (need 2+)");
+                }
+            };
+            fishCard.Controls.Add(_feedTreatBtn);
+
+            bool laserActive = _host.IsLaserActive;
+            _laserToggleBtn = new ModernButton(
+                _dpi,
+                laserActive ? T("⏹ 关闭激光笔", "⏹ Stop Laser") : T("🔴 激光笔逗猫", "🔴 Laser Pointer"),
+                laserActive ? ButtonTone.DangerSoft : ButtonTone.Outline)
+            {
+                Location = new Point(pad + btnW + btnGap, btnY1),
+                Size = new Size(btnRightW, btnH),
+                Enabled = laserActive || !_host.IsPaused
+            };
+            _laserToggleBtn.Click += delegate
+            {
+                _host.ToggleLaserPointer();
+                RefreshFishState();
+            };
+            fishCard.Controls.Add(_laserToggleBtn);
+
+            bool yarnActive = _host.IsYarnBallActive;
+            _yarnBallBtn = new ModernButton(
+                _dpi,
+                yarnActive ? T("⏹ 收起毛线球", "⏹ Put Away Yarn") : T("🧶 扔个毛线球", "🧶 Toss Yarn Ball"),
+                yarnActive ? ButtonTone.DangerSoft : ButtonTone.Outline)
+            {
+                Location = new Point(pad, btnY2),
+                Size = new Size(btnW, btnH),
+                Enabled = yarnActive || !_host.IsPaused
+            };
+            _yarnBallBtn.Click += delegate
+            {
+                _host.ToggleYarnBall();
+                RefreshFishState();
+            };
+            fishCard.Controls.Add(_yarnBallBtn);
+
+            bool fishTugActive = _host.IsFishTugActive;
+            _fishTugBtn = new ModernButton(
+                _dpi,
+                fishTugActive ? T("⏹ 收起大鱼干", "⏹ Put Away Fish") : T("🐟 扔条大鱼干", "🐟 Toss Golden Fish"),
+                fishTugActive ? ButtonTone.DangerSoft : ButtonTone.Outline)
+            {
+                Location = new Point(pad + btnW + btnGap, btnY2),
+                Size = new Size(btnRightW, btnH),
+                Enabled = fishTugActive || !_host.IsPaused
+            };
+            _fishTugBtn.Click += delegate
+            {
+                _host.ToggleFishTug();
+                RefreshFishState();
+            };
+            fishCard.Controls.Add(_fishTugBtn);
+            y += fishCard.Height + S(14);
+
             // Card 1: Built-in 3D Cats (Large Studio Showcase Cards)
             ModernCard catCard = AddCard(x, y, w, S(220), T("内置双猫", "Built-in 3D Cats"), T("3D 实时雕塑 · 点击即刻切换", "Live 3D sculpt · Click to switch"));
             int innerW = (w - pad * 2 - gap) / 2;
@@ -593,34 +781,55 @@ namespace CatCursorApp
             catCard.Controls.Add(c2);
             y += catCard.Height + S(14);
 
-            // Card 2: 3D Accessories with crisp custom vector icons
-            string accHint = _host.IsUsingCustomSkin
+            // Card 2: 3D Accessories with crisp custom vector icons (all 8: None + 4 free + 3 unlockable)
+            string defaultAccHint = _host.IsUsingCustomSkin
                 ? T("当前为 2D 皮肤，3D 立体配饰仅对内置 3D 猫生效", "3D accessories apply to built-in 3D cats only")
-                : T("上方小猫实时预览佩戴效果", "Preview updates live above");
-            ModernCard accCard = AddCard(x, y, w, S(116), T("3D 配饰换装", "3D Accessories"), accHint);
-            CatAccessory[] accVals = new CatAccessory[]
-            {
-                CatAccessory.None, CatAccessory.BellCollar, CatAccessory.Scarf, CatAccessory.Sunglasses, CatAccessory.PinkBow
-            };
+                : T("上方小猫实时预览佩戴效果 · 新配饰一次解锁双猫共享", "Live preview above · Unlocked once, shared by both cats");
+            string accHint = !string.IsNullOrEmpty(_accUnlockHint) ? _accUnlockHint : defaultAccHint;
+            ModernCard accCard = AddCard(x, y, w, S(182), T("3D 配饰换装", "3D Accessories"), accHint);
+            CatAccessory[] accVals = CatOverlayForm.AllAccessories;
             string[] accLabels = new string[]
             {
                 T("裸猫", "None"),
                 T("红铃铛", "Bell"),
                 T("薄荷围巾", "Scarf"),
                 T("飞行墨镜", "Shades"),
-                T("樱花结", "Bow")
+                T("樱花结", "Bow"),
+                T("小橘子", "Tangerine"),
+                T("小皇冠", "Crown"),
+                T("小耳机", "Headphones")
             };
             int pGap = S(10);
-            int chipW = (w - pad * 2 - 4 * pGap) / 5;
+            int cols = 4;
+            int chipW = (w - pad * 2 - (cols - 1) * pGap) / cols;
             for (int i = 0; i < accVals.Length; i++)
             {
                 CatAccessory val = accVals[i];
-                AccessoryChip chip = new AccessoryChip(_dpi, val, accLabels[i], _host.CurrentAccessory == val)
+                bool unlocked = _host.IsAccessoryUnlocked(val);
+                int price = CatOverlayForm.GetAccessoryPrice(val);
+                string chipText = unlocked ? accLabels[i] : (accLabels[i] + " 🔒 " + price + "🐟");
+                int c = i % cols;
+                int r = i / cols;
+                AccessoryChip chip = new AccessoryChip(_dpi, val, chipText, _host.CurrentAccessory == val, !unlocked)
                 {
-                    Location = new Point(pad + i * (chipW + pGap), S(44)),
+                    Location = new Point(pad + c * (chipW + pGap), S(44 + r * 64)),
                     Size = new Size(chipW, S(56))
                 };
-                chip.Click += delegate { _host.SetAccessoryFromUi(val); RefreshAll(true, false); };
+                chip.Click += delegate
+                {
+                    if (_host.IsAccessoryUnlocked(val) || _host.TryUnlockAccessory(val))
+                    {
+                        _accUnlockHint = null;
+                        _host.SetAccessoryFromUi(val);
+                        RefreshAll(true, false);
+                    }
+                    else
+                    {
+                        int need = CatOverlayForm.GetAccessoryPrice(val) - _host.FishTreats;
+                        _accUnlockHint = T("还差 " + need + " 条小鱼干，敲键盘/摸头可静默积攒", "Need " + need + " more fish treats (type or pet to earn)");
+                        RefreshAll(true, false);
+                    }
+                };
                 accCard.Controls.Add(chip);
             }
             y += accCard.Height + S(14);
@@ -843,7 +1052,7 @@ namespace CatCursorApp
         {
             int pad = S(16);
 
-            ModernCard interCard = AddCard(x, y, w, S(258), T("互动体验", "Interactions"), null);
+            ModernCard interCard = AddCard(x, y, w, S(520), T("互动体验", "Interactions"), null);
             AddToggleRow(interCard, S(42), w, true,
                 T("打字联动拍爪 (Bongo Paws)", "Keyboard Bongo Paws"),
                 T("醒着时敲键盘跟着节奏拍爪，零字符记录、不干扰输入法", "Taps paws to typing rhythm (zero keylogging, raw input)"),
@@ -862,33 +1071,306 @@ namespace CatCursorApp
                 _host.AutoHideFullscreen,
                 delegate(bool v) { _host.SetAutoHideFullscreenFromUi(v); });
 
-            AddToggleRow(interCard, S(204), w, false,
+            AddToggleRow(interCard, S(204), w, true,
                 T("完全鼠标穿透（绝不挡鼠标）", "Full Click-Through (Never Block Mouse)"),
                 T("开启后彻底不拦截点击与拖拽；仍保留跟随、摸头、滚轮、打字等体验", "Never blocks clicks/drags; passive reactions stay active"),
                 _host.FullClickThrough,
                 delegate(bool v) { _host.SetFullClickThroughFromUi(v); });
+
+            AddToggleRow(interCard, S(258), w, true,
+                T("🎵 听歌律动陪伴", "🎵 Music Vibe Companion"),
+                T("仅读取系统输出音量峰值（零录音权限），播放音乐时轻轻点头飘音符", "Reads output peak only (zero mic access); nods & floats notes to music"),
+                _host.MusicVibeEnabled,
+                delegate(bool v) { _host.SetMusicVibeEnabledFromUi(v); });
+
+            AddToggleRow(interCard, S(312), w, true,
+                T("自动偶发大型彩蛋（贴贴屏幕 / 爬墙翻正 / 抢大鱼干）", "Auto Big Easter Eggs (Glass / Wall Climb / Fish Tug)"),
+                T("默认关闭防办公突袭；手动菜单和按钮随时可用", "Off by default; manual menus and buttons always work"),
+                _host.AutoBigEggsEnabled,
+                delegate(bool v) { _host.SetAutoBigEggsEnabledFromUi(v); });
+
+            Label nightLbl = new Label
+            {
+                Location = new Point(pad, S(374)),
+                Size = new Size(w - pad * 2, S(22)),
+                Font = FBodyBold,
+                ForeColor = InkPrimary,
+                BackColor = Color.Transparent,
+                UseCompatibleTextRendering = false,
+                Text = T("🌙 深夜暖光氛围（猫窝小夜灯 + 温柔台灯轮廓光）", "🌙 Cozy Night-Lamp Glow (Bed lamp + warm rim light)")
+            };
+            interCard.Controls.Add(nightLbl);
+
+            string[] ngModes = new string[] { "auto", "on", "off" };
+            string[] ngLabels = new string[]
+            {
+                T("自动深夜 (21:30-05:30)", "Auto (21:30-05:30)"),
+                T("始终暖光", "Always On"),
+                T("关闭", "Off")
+            };
+            int ngIdx = Array.IndexOf(ngModes, _host.NightGlowMode);
+            if (ngIdx < 0) ngIdx = 0;
+            SegmentedBar nightSeg = new SegmentedBar(_dpi, ngLabels, ngIdx)
+            {
+                Location = new Point(pad, S(402)),
+                Size = new Size(w - pad * 2, S(32))
+            };
+            nightSeg.SelectionChanged += delegate(int idx)
+            {
+                _host.SetNightGlowModeFromUi(ngModes[idx]);
+            };
+            interCard.Controls.Add(nightSeg);
+
+            interCard.AddDividerY(S(442));
+            Label weatherLbl = new Label
+            {
+                Location = new Point(pad, S(452)),
+                Size = new Size(w - pad * 2, S(22)),
+                Font = FBodyBold,
+                ForeColor = InkPrimary,
+                BackColor = Color.Transparent,
+                UseCompatibleTextRendering = false,
+                Text = T("☔ 桌面微气候（极轻量 30fps 脏矩形 · 默认关闭零打扰）", "☔ Desktop Weather (Ultra-light 30fps · Off by default)")
+            };
+            interCard.Controls.Add(weatherLbl);
+
+            string[] wModes = new string[] { "off", "rain", "snow", "firefly", "auto" };
+            string[] wLabels = new string[]
+            {
+                T("关", "Off"),
+                T("小雨打伞", "Rain"),
+                T("轻雪留印", "Snow"),
+                T("萤火虫", "Firefly"),
+                T("自动", "Auto")
+            };
+            int wIdx = Array.IndexOf(wModes, _host.WeatherMode);
+            if (wIdx < 0) wIdx = 0;
+            SegmentedBar weatherSeg = new SegmentedBar(_dpi, wLabels, wIdx)
+            {
+                Location = new Point(pad, S(478)),
+                Size = new Size(w - pad * 2, S(32))
+            };
+            weatherSeg.SelectionChanged += delegate(int idx)
+            {
+                _host.SetWeatherModeFromUi(wModes[idx]);
+            };
+            interCard.Controls.Add(weatherSeg);
             y += interCard.Height + S(14);
 
-            ModernCard dualCard = AddCard(x, y, w, S(142), T("双猫同屏陪伴", "Dual-Cat Companion"), T("跟班猫始终鼠标穿透，支持抚摸呼噜并跟着主猫行动", "Partner stays click-through, supports petting & follows main cat"));
+            // Standalone Cat Bed & Skins card
+            string bedHint = !string.IsNullOrEmpty(_bedUnlockHint)
+                ? _bedUnlockHint
+                : T("一次解锁，单/双人间通用", "Unlocked once for both layouts");
+            _bedCard = AddCard(x, y, w, S(248), T("🏡 猫窝与皮肤", "🏡 Cat Bed & Skins"), bedHint);
+
+            AddToggleRow(_bedCard, S(42), w, true,
+                T("显示角落猫窝", "Show Corner Cat Bed"),
+                T("拎猫放进窝安静打盹，拖动底座换位，右键弹出快捷玩具盒", "Drop cat inside to nap quietly, drag base to move, right-click for toys"),
+                _host.CatBoxEnabled,
+                delegate(bool v) { _host.SetCatBoxEnabledFromUi(v); });
+
+            Label bedLayoutLbl = new Label
+            {
+                Location = new Point(pad, S(100)),
+                Size = new Size(S(140), S(24)),
+                Font = FBodyBold,
+                ForeColor = InkPrimary,
+                BackColor = Color.Transparent,
+                UseCompatibleTextRendering = false,
+                Text = T("猫窝房型", "Bed Layout")
+            };
+            _bedCard.Controls.Add(bedLayoutLbl);
+
+            CatBedLayout[] bedLayouts = new CatBedLayout[] { CatBedLayout.Auto, CatBedLayout.Single, CatBedLayout.Double };
+            string[] bedLayoutLabels = new string[] { T("自动", "Auto"), T("单人间", "Single"), T("双人间", "Double") };
+            int blIdx = Array.IndexOf(bedLayouts, _host.CurrentBedLayout);
+            if (blIdx < 0) blIdx = 0;
+            SegmentedBar bedLayoutSeg = new SegmentedBar(_dpi, bedLayoutLabels, blIdx)
+            {
+                Location = new Point(w - pad - S(248), S(96)),
+                Size = new Size(S(248), S(30))
+            };
+            bedLayoutSeg.SelectionChanged += delegate(int idx)
+            {
+                _host.SetCatBedLayoutFromUi(bedLayouts[idx]);
+                if (_bedSkinChips != null)
+                {
+                    bool dbl = _host.ResolveBedIsDouble();
+                    for (int ci = 0; ci < _bedSkinChips.Length; ci++)
+                    {
+                        if (_bedSkinChips[ci] != null && !_bedSkinChips[ci].IsDisposed)
+                            _bedSkinChips[ci].SetPreviewDouble(dbl);
+                    }
+                }
+            };
+            _bedCard.Controls.Add(bedLayoutSeg);
+
+            CatBedSkin[] bedSkins = CatOverlayForm.AllBedSkins;
+            _bedSkinChips = new CatBedSkinChip[bedSkins.Length];
+            int bGap = S(10);
+            int bChipW = (w - pad * 2 - (bedSkins.Length - 1) * bGap) / bedSkins.Length;
+            int bChipH = S(96);
+            bool previewDbl = _host.ResolveBedIsDouble();
+            for (int i = 0; i < bedSkins.Length; i++)
+            {
+                CatBedSkin sk = bedSkins[i];
+                bool unlocked = _host.IsBedSkinUnlocked(sk);
+                bool selected = (_host.CurrentBedSkin == sk);
+                int price = CatOverlayForm.GetBedSkinPrice(sk);
+                string badge = unlocked
+                    ? (price == 0 ? T("免费", "Free") : (selected ? T("使用中", "Active") : T("已解锁", "Owned")))
+                    : ("🔒 " + price + "🐟");
+                string shortName = CatOverlayForm.GetBedSkinShortName(sk, _host.IsChinese);
+                CatBedSkinChip chip = new CatBedSkinChip(_dpi, sk, shortName, badge, selected, !unlocked, previewDbl)
+                {
+                    Location = new Point(pad + i * (bChipW + bGap), S(136)),
+                    Size = new Size(bChipW, bChipH)
+                };
+                chip.Click += delegate
+                {
+                    if (_host.IsBedSkinUnlocked(sk) || _host.TryUnlockBedSkin(sk))
+                    {
+                        _bedUnlockHint = null;
+                        _host.SetCatBedSkinFromUi(sk);
+                        RefreshFishState();
+                    }
+                    else
+                    {
+                        int need = CatOverlayForm.GetBedSkinPrice(sk) - _host.FishTreats;
+                        _bedUnlockHint = T("还差 " + need + " 条小鱼干，敲键盘/摸头可轻松积攒", "Need " + need + " more fish treats to unlock");
+                        RefreshFishState();
+                    }
+                };
+                _bedSkinChips[i] = chip;
+                _bedCard.Controls.Add(chip);
+            }
+            y += _bedCard.Height + S(14);
+
+            int dualCardH = _host.DualCatEnabled ? S(374) : S(98);
+            ModernCard dualCard = AddCard(x, y, w, dualCardH,
+                T("双猫同屏陪伴", "Dual-Cat Companion"),
+                T("两只独立活猫，支持各自拎起放窗、独立性格与配饰", "Two independent cats with separate dragging, personality & accessories"));
             AddToggleRow(dualCard, S(42), w, false,
-                T("开启第二只跟班小猫", "Enable Second Companion Cat"),
-                T("一只追你、另一只慢半拍追前一只的尾巴，停下后并排睡觉", "A second cat trails the first and curls up beside it"),
+                T("开启第二只独立小猫", "Enable Second Independent Cat"),
+                T("两只猫各自独立互动、拎上窗沿或并排贴贴", "Independent drag, perch, personality & cozy side-by-side play"),
                 _host.DualCatEnabled,
                 delegate(bool v) { _host.SetDualCatEnabledFromUi(v); RebuildTabContent(false); });
 
-            int[] pIds = new int[] { -1, (int)CatSkin.Siamese, (int)CatSkin.DarkTabby };
-            string[] pLabels = new string[] { T("自动配对", "Auto-Pair"), T("副猫：暹罗", "Siamese"), T("副猫：黑烟狸花", "Dark Tabby") };
-            int pIdx = Array.IndexOf(pIds, _host.PartnerSkinOverride);
-            SegmentedBar partnerSeg = new SegmentedBar(_dpi, pLabels, pIdx < 0 ? 0 : pIdx)
+            if (_host.DualCatEnabled)
             {
-                Location = new Point(pad, S(96)),
-                Size = new Size(w - pad * 2, S(32))
-            };
-            partnerSeg.SelectionChanged += delegate(int idx)
-            {
-                _host.SetPartnerSkinFromUi(pIds[idx]);
-            };
-            dualCard.Controls.Add(partnerSeg);
+                int[] pIds = new int[] { -1, (int)CatSkin.Siamese, (int)CatSkin.DarkTabby };
+                string[] pLabels = new string[] { T("自动配对", "Auto-Pair"), T("搭子：暹罗", "Siamese"), T("搭子：黑烟狸花", "Dark Tabby") };
+                int pIdx = Array.IndexOf(pIds, _host.PartnerSkinOverride);
+                SegmentedBar partnerSeg = new SegmentedBar(_dpi, pLabels, pIdx < 0 ? 0 : pIdx)
+                {
+                    Location = new Point(pad, S(102)),
+                    Size = new Size(w - pad * 2, S(32))
+                };
+                partnerSeg.SelectionChanged += delegate(int idx)
+                {
+                    _host.SetPartnerSkinFromUi(pIds[idx]);
+                };
+                dualCard.Controls.Add(partnerSeg);
+
+                Label pPersLbl = new Label
+                {
+                    Location = new Point(pad, S(144)),
+                    Size = new Size(w - pad * 2, S(20)),
+                    Font = FCaption,
+                    ForeColor = InkMuted,
+                    BackColor = Color.Transparent,
+                    UseCompatibleTextRendering = false,
+                    Text = T("搭子性格（默认自动反差配对）", "Partner Personality (Auto contrast pairing by default)")
+                };
+                dualCard.Controls.Add(pPersLbl);
+
+                string[] ppVals = new string[] { "Auto", "Aloof", "Curious", "Clingy", "Lazy", "Chaotic" };
+                string[] ppLabels = new string[]
+                {
+                    T("自动反差", "Auto"),
+                    T("高冷", "Aloof"),
+                    T("好奇", "Curious"),
+                    T("粘人", "Clingy"),
+                    T("懒猫", "Lazy"),
+                    T("跑酷", "Chaotic")
+                };
+                int ppIdx = 0;
+                string curPP = _host.PartnerPersonalitySetting;
+                for (int i = 0; i < ppVals.Length; i++)
+                {
+                    if (string.Equals(ppVals[i], curPP, StringComparison.OrdinalIgnoreCase)) { ppIdx = i; break; }
+                }
+                SegmentedBar pPersSeg = new SegmentedBar(_dpi, ppLabels, ppIdx)
+                {
+                    Location = new Point(pad, S(168)),
+                    Size = new Size(w - pad * 2, S(32))
+                };
+                pPersSeg.SelectionChanged += delegate(int idx)
+                {
+                    _host.SetPartnerPersonalityFromUi(ppVals[idx]);
+                };
+                dualCard.Controls.Add(pPersSeg);
+
+                Label pAccLbl = new Label
+                {
+                    Location = new Point(pad, S(210)),
+                    Size = new Size(w - pad * 2, S(20)),
+                    Font = FCaption,
+                    ForeColor = !string.IsNullOrEmpty(_partnerAccUnlockHint) ? Color.FromArgb(255, 198, 92, 18) : InkMuted,
+                    BackColor = Color.Transparent,
+                    UseCompatibleTextRendering = false,
+                    Text = !string.IsNullOrEmpty(_partnerAccUnlockHint)
+                        ? _partnerAccUnlockHint
+                        : T("搭子配饰（独立换装 · 与主猫共享解锁池）", "Partner Accessory (Independent · Shared unlocks)")
+                };
+                dualCard.Controls.Add(pAccLbl);
+
+                CatAccessory[] paVals = CatOverlayForm.AllAccessories;
+                string[] paLabels = new string[]
+                {
+                    T("无", "None"),
+                    T("铃铛", "Bell"),
+                    T("围巾", "Scarf"),
+                    T("墨镜", "Shades"),
+                    T("蝴蝶结", "Bow"),
+                    T("小橘子", "Tangerine"),
+                    T("小皇冠", "Crown"),
+                    T("小耳机", "Headphones")
+                };
+                int paCols = 4;
+                int paGap = S(10);
+                int paW = (w - pad * 2 - (paCols - 1) * paGap) / paCols;
+                for (int i = 0; i < paVals.Length; i++)
+                {
+                    CatAccessory val = paVals[i];
+                    bool unlocked = _host.IsAccessoryUnlocked(val);
+                    int price = CatOverlayForm.GetAccessoryPrice(val);
+                    string chipText = unlocked ? paLabels[i] : (paLabels[i] + " 🔒 " + price + "🐟");
+                    int c = i % paCols;
+                    int r = i / paCols;
+                    AccessoryChip chip = new AccessoryChip(_dpi, val, chipText, _host.PartnerAccessory == val, !unlocked)
+                    {
+                        Location = new Point(pad + c * (paW + paGap), S(236 + r * 62)),
+                        Size = new Size(paW, S(54))
+                    };
+                    chip.Click += delegate
+                    {
+                        if (_host.IsAccessoryUnlocked(val) || _host.TryUnlockAccessory(val))
+                        {
+                            _partnerAccUnlockHint = null;
+                            _host.SetPartnerAccessoryFromUi(val);
+                            RefreshAll(true, false);
+                        }
+                        else
+                        {
+                            int need = CatOverlayForm.GetAccessoryPrice(val) - _host.FishTreats;
+                            _partnerAccUnlockHint = T("搭子换装提示：还差 " + need + " 条小鱼干，敲键盘/摸头可轻松积攒", "Need " + need + " more fish treats to unlock");
+                            RefreshAll(true, false);
+                        }
+                    };
+                    dualCard.Controls.Add(chip);
+                }
+            }
             y += dualCard.Height + S(14);
 
             ModernCard sysCard = AddCard(x, y, w, S(196), T("系统与语言", "System & Language"), null);
@@ -938,6 +1420,39 @@ namespace CatCursorApp
         {
             int pad = S(16);
             int pGap = S(10);
+
+            // Discovery Log card (2x8 rounded egg tiles, quiet +3 fish rewards)
+            CatOverlayForm.EggDef[] eggs = CatOverlayForm.AllEggs;
+            int eggCols = 2;
+            int eggGap = S(10);
+            int eggTileW = (w - pad * 2 - eggGap) / eggCols;
+            int eggTileH = S(58);
+            int eggRows = (eggs.Length + eggCols - 1) / eggCols;
+            int discH = S(44) + eggRows * eggTileH + (eggRows - 1) * S(8) + S(14);
+            _discoveryCard = AddCard(x, y, w, discH,
+                T("📖 桌面彩蛋图鉴", "📖 Discovery Log"),
+                T("已发现 ", "Discovered ") + _host.DiscoveredEggCount + " / " + eggs.Length);
+            _discoveryTiles = new DiscoveryEggTile[eggs.Length];
+            for (int i = 0; i < eggs.Length; i++)
+            {
+                CatOverlayForm.EggDef ed = eggs[i];
+                int ec = i % eggCols;
+                int er = i / eggCols;
+                DiscoveryEggTile tile = new DiscoveryEggTile(
+                    _dpi,
+                    ed.Id,
+                    T(ed.TitleZh, ed.TitleEn),
+                    T(ed.CommentZh, ed.CommentEn),
+                    T(ed.HintZh, ed.HintEn),
+                    _host.IsEggDiscovered(ed.Id))
+                {
+                    Location = new Point(pad + ec * (eggTileW + eggGap), S(44) + er * (eggTileH + S(8))),
+                    Size = new Size(eggTileW, eggTileH)
+                };
+                _discoveryTiles[i] = tile;
+                _discoveryCard.Controls.Add(tile);
+            }
+            y += _discoveryCard.Height + S(14);
 
             ModernCard poseCard = AddCard(x, y, w, S(286), T("玩法指南与一键试玩", "Play Guide & Live Demos"), T("点击立即在桌面演示（隐藏时会自动唤出）", "Click to demo live (auto-shows if hidden)"));
             string[] names = new string[]
@@ -2102,8 +2617,14 @@ namespace CatCursorApp
         {
             private readonly float _dpi;
             private readonly string _title;
-            private readonly string _rightHint;
+            private string _rightHint;
             private readonly List<int> _dividerYs = new List<int>();
+
+            public string RightHint
+            {
+                get { return _rightHint; }
+                set { if (!string.Equals(_rightHint, value, StringComparison.Ordinal)) { _rightHint = value; Invalidate(); } }
+            }
 
             public ModernCard(float dpi, string title, string rightHint)
             {
@@ -2361,14 +2882,16 @@ namespace CatCursorApp
             private readonly float _dpi;
             private readonly CatAccessory _acc;
             private readonly bool _selected;
+            private readonly bool _locked;
             private bool _hover;
 
-            public AccessoryChip(float dpi, CatAccessory acc, string label, bool selected)
+            public AccessoryChip(float dpi, CatAccessory acc, string label, bool selected, bool locked = false)
             {
                 _dpi = dpi;
                 _acc = acc;
                 Text = label;
                 _selected = selected;
+                _locked = locked;
                 DoubleBuffered = true;
                 Cursor = Native.SystemHandCursor;
             }
@@ -2382,9 +2905,9 @@ namespace CatCursorApp
                 g.SmoothingMode = SmoothingMode.HighQuality;
                 g.Clear(CardBg);
 
-                Color fill = _selected ? AccentInk : (_hover ? SurfaceHover : SurfaceSubtle);
-                Color border = _selected ? AccentInk : (_hover ? Color.FromArgb(255, 206, 211, 222) : Color.FromArgb(255, 234, 237, 243));
-                Color fg = _selected ? Color.White : InkPrimary;
+                Color fill = _selected ? AccentInk : (_hover ? SurfaceHover : (_locked ? Color.FromArgb(255, 248, 246, 242) : SurfaceSubtle));
+                Color border = _selected ? AccentInk : (_hover ? Color.FromArgb(255, 206, 211, 222) : (_locked ? Color.FromArgb(255, 236, 226, 212) : Color.FromArgb(255, 234, 237, 243)));
+                Color fg = _selected ? Color.White : (_locked ? Color.FromArgb(255, 134, 108, 78) : InkPrimary);
 
                 using (GraphicsPath p = CatIconGenerator.CreateRoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 10f * _dpi))
                 using (SolidBrush b = new SolidBrush(fill))
@@ -2394,91 +2917,159 @@ namespace CatCursorApp
                     g.DrawPath(pen, p);
                 }
 
-                // Crisp custom vector icon in upper half
-                DrawAccessoryIcon(g, Width * 0.5f, 19f * _dpi, 16f * _dpi, _acc, _selected);
+                // Crisp custom vector icon in upper half (shared from CatIconGenerator)
+                CatIconGenerator.DrawAccessoryVectorIcon(g, Width * 0.5f, 19f * _dpi, 16f * _dpi, _acc, _selected, _dpi);
 
                 DrawCrispText(
                     g, Text, _selected ? FCaptionBold : FCaption,
-                    new Rectangle(4, (int)Math.Round(32f * _dpi), Math.Max(4, Width - 8), (int)Math.Round(20f * _dpi)),
-                    fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    new Rectangle(3, (int)Math.Round(32f * _dpi), Math.Max(4, Width - 6), (int)Math.Round(20f * _dpi)),
+                    fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        private sealed class CatBedSkinChip : Control
+        {
+            private readonly float _dpi;
+            private readonly CatBedSkin _skin;
+            private readonly string _title;
+            private string _badge;
+            private bool _selected;
+            private bool _locked;
+            private bool _isDoublePreview;
+            private bool _hover;
+            private Bitmap _previewBmp;
+            private int _previewW;
+            private int _previewH;
+            private bool _previewDouble;
+
+            public CatBedSkinChip(float dpi, CatBedSkin skin, string title, string badge, bool selected, bool locked, bool isDoublePreview)
+            {
+                _dpi = dpi;
+                _skin = skin;
+                _title = title;
+                _badge = badge;
+                _selected = selected;
+                _locked = locked;
+                _isDoublePreview = isDoublePreview;
+                DoubleBuffered = true;
+                BackColor = CardBg;
+                Cursor = Native.SystemHandCursor;
             }
 
-            private void DrawAccessoryIcon(Graphics g, float cx, float cy, float sz, CatAccessory acc, bool onDark)
+            private void ReleasePreviewBmp()
             {
-                float r = sz * 0.5f;
-                if (acc == CatAccessory.None)
+                if (_previewBmp != null)
                 {
-                    Color c = onDark ? Color.FromArgb(220, 255, 255, 255) : InkMuted;
-                    using (Pen p = new Pen(c, Math.Max(1.4f, 1.5f * _dpi)))
+                    _previewBmp.Dispose();
+                    _previewBmp = null;
+                    _previewW = 0;
+                    _previewH = 0;
+                }
+            }
+
+            private Bitmap EnsurePreviewBmp(int w, int h)
+            {
+                if (_previewBmp != null && _previewW == w && _previewH == h && _previewDouble == _isDoublePreview)
+                    return _previewBmp;
+                ReleasePreviewBmp();
+                _previewBmp = CatBedSdfBaker.BakePreview(_skin, _isDoublePreview, w, h, 0f);
+                _previewW = w;
+                _previewH = h;
+                _previewDouble = _isDoublePreview;
+                return _previewBmp;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) ReleasePreviewBmp();
+                base.Dispose(disposing);
+            }
+
+            public void UpdateState(bool selected, bool locked, string badge)
+            {
+                if (_selected != selected || _locked != locked || !string.Equals(_badge, badge, StringComparison.Ordinal))
+                {
+                    _selected = selected;
+                    _locked = locked;
+                    _badge = badge;
+                    Invalidate();
+                }
+            }
+
+            public void SetPreviewDouble(bool isDouble)
+            {
+                if (_isDoublePreview != isDouble)
+                {
+                    _isDoublePreview = isDouble;
+                    ReleasePreviewBmp();
+                    Invalidate();
+                }
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.Clear(CardBg);
+
+                Color fill = _selected
+                    ? Color.FromArgb(255, 255, 248, 232)
+                    : (_hover ? SurfaceHover : (_locked ? Color.FromArgb(255, 248, 246, 242) : SurfaceSubtle));
+                Color border = _selected
+                    ? Color.FromArgb(255, 234, 179, 64)
+                    : (_hover ? Color.FromArgb(255, 206, 211, 222) : (_locked ? Color.FromArgb(255, 234, 224, 210) : Color.FromArgb(255, 230, 234, 241)));
+                float borderW = _selected ? 1.8f : 1.0f;
+
+                using (GraphicsPath p = CatIconGenerator.CreateRoundedRect(0.8f, 0.8f, Width - 1.8f, Height - 1.8f, 11f * _dpi))
+                using (SolidBrush bg = new SolidBrush(fill))
+                using (Pen pen = new Pen(border, borderW))
+                {
+                    g.FillPath(bg, p);
+                    g.DrawPath(pen, p);
+                }
+
+                // Cached 3D SDF blind-box thumbnail preview
+                RectangleF previewRect = new RectangleF(8f * _dpi, 5f * _dpi, Width - 16f * _dpi, Height - 42f * _dpi);
+                if (previewRect.Width >= 12f && previewRect.Height >= 12f)
+                {
+                    int pw = Math.Max(32, (int)Math.Ceiling(previewRect.Width));
+                    int ph = Math.Max(28, (int)Math.Ceiling(previewRect.Height));
+                    Bitmap thumb = EnsurePreviewBmp(pw, ph);
+                    if (thumb != null)
                     {
-                        g.DrawEllipse(p, cx - r * 0.78f, cy - r * 0.78f, r * 1.56f, r * 1.56f);
-                        g.DrawLine(p, cx - r * 0.52f, cy + r * 0.52f, cx + r * 0.52f, cy - r * 0.52f);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(thumb, previewRect);
                     }
                 }
-                else if (acc == CatAccessory.BellCollar)
+
+                // Skin name
+                Color titleCol = _selected ? Color.FromArgb(255, 146, 84, 14) : InkPrimary;
+                DrawCrispText(
+                    g, _title, _selected ? FCaptionBold : FCaption,
+                    new Rectangle(4, (int)Math.Round(Height - 38f * _dpi), Math.Max(4, Width - 8), (int)Math.Round(18f * _dpi)),
+                    titleCol, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                // Compact status pill (Free / Owned / Active / Locked price)
+                int pillH = (int)Math.Round(16f * _dpi);
+                int badgeTextW = MeasureCrispText(g, _badge, FCaption).Width;
+                int pillW = Math.Min(Width - 10, Math.Max((int)Math.Round(54f * _dpi), badgeTextW + (int)Math.Round(14f * _dpi)));
+                int px = (Width - pillW) / 2;
+                int py = Height - pillH - (int)Math.Round(5f * _dpi);
+                Color pillBg = _selected
+                    ? Color.FromArgb(255, 250, 224, 152)
+                    : (_locked ? Color.FromArgb(255, 238, 228, 214) : Color.FromArgb(255, 228, 238, 232));
+                Color pillFg = _selected
+                    ? Color.FromArgb(255, 146, 84, 14)
+                    : (_locked ? Color.FromArgb(255, 134, 96, 56) : Color.FromArgb(255, 42, 118, 76));
+                using (GraphicsPath pp = CatIconGenerator.CreateRoundedRect(px, py, pillW, pillH, pillH * 0.5f))
+                using (SolidBrush pb = new SolidBrush(pillBg))
                 {
-                    // Crimson collar arc + golden jingle bell
-                    using (Pen cp = new Pen(Color.FromArgb(255, 224, 68, 62), Math.Max(2.2f, 2.4f * _dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                        g.DrawArc(cp, cx - r * 0.95f, cy - r * 0.75f, r * 1.90f, r * 1.10f, 18f, 144f);
-                    float br = r * 0.44f;
-                    using (SolidBrush bb = new SolidBrush(Color.FromArgb(255, 248, 198, 56)))
-                        g.FillEllipse(bb, cx - br, cy + r * 0.06f, br * 2f, br * 2f);
-                    using (SolidBrush sh = new SolidBrush(Color.FromArgb(230, 255, 255, 235)))
-                        g.FillEllipse(sh, cx - br * 0.45f, cy + r * 0.20f, br * 0.50f, br * 0.40f);
+                    g.FillPath(pb, pp);
                 }
-                else if (acc == CatAccessory.Scarf)
-                {
-                    // Mint knit scarf wrap + tail
-                    Color mint = Color.FromArgb(255, 76, 196, 166);
-                    Color mintDeep = Color.FromArgb(255, 50, 164, 138);
-                    using (GraphicsPath tail = CatIconGenerator.CreateRoundedRect(cx + r * 0.14f, cy - r * 0.10f, r * 0.54f, r * 0.98f, 2.2f * _dpi))
-                    using (SolidBrush tb = new SolidBrush(mintDeep))
-                        g.FillPath(tb, tail);
-                    using (GraphicsPath band = CatIconGenerator.CreateRoundedRect(cx - r * 0.92f, cy - r * 0.45f, r * 1.84f, r * 0.68f, 3.2f * _dpi))
-                    using (SolidBrush bb = new SolidBrush(mint))
-                        g.FillPath(bb, band);
-                }
-                else if (acc == CatAccessory.Sunglasses)
-                {
-                    // Aviator sunglasses
-                    Color frame = onDark ? Color.FromArgb(255, 238, 196, 98) : Color.FromArgb(255, 52, 56, 66);
-                    Color lens = onDark ? Color.FromArgb(255, 78, 92, 118) : Color.FromArgb(255, 28, 34, 44);
-                    using (Pen fp = new Pen(frame, Math.Max(1.4f, 1.5f * _dpi)))
-                    using (SolidBrush lb = new SolidBrush(lens))
-                    {
-                        g.DrawLine(fp, cx - r * 0.20f, cy - r * 0.15f, cx + r * 0.20f, cy - r * 0.15f);
-                        g.FillEllipse(lb, cx - r * 0.98f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
-                        g.FillEllipse(lb, cx + r * 0.14f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
-                        g.DrawEllipse(fp, cx - r * 0.98f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
-                        g.DrawEllipse(fp, cx + r * 0.14f, cy - r * 0.40f, r * 0.84f, r * 0.78f);
-                    }
-                }
-                else if (acc == CatAccessory.PinkBow)
-                {
-                    // Sakura pink bow
-                    Color pink = Color.FromArgb(255, 244, 114, 160);
-                    Color pinkDeep = Color.FromArgb(255, 224, 78, 132);
-                    PointF[] leftWing = new PointF[]
-                    {
-                        new PointF(cx, cy),
-                        new PointF(cx - r * 0.92f, cy - r * 0.58f),
-                        new PointF(cx - r * 0.92f, cy + r * 0.58f)
-                    };
-                    PointF[] rightWing = new PointF[]
-                    {
-                        new PointF(cx, cy),
-                        new PointF(cx + r * 0.92f, cy - r * 0.58f),
-                        new PointF(cx + r * 0.92f, cy + r * 0.58f)
-                    };
-                    using (SolidBrush pb = new SolidBrush(pink))
-                    using (SolidBrush kb = new SolidBrush(pinkDeep))
-                    {
-                        g.FillPolygon(pb, leftWing);
-                        g.FillPolygon(pb, rightWing);
-                        float kr = r * 0.30f;
-                        g.FillEllipse(kb, cx - kr, cy - kr, kr * 2f, kr * 2f);
-                    }
-                }
+                DrawCrispText(g, _badge, FCaption, new Rectangle(px, py - 1, pillW, pillH + 1), pillFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }
 
@@ -2629,7 +3220,328 @@ namespace CatCursorApp
             }
         }
 
-        private enum ButtonTone { Primary, Subtle, Outline, AccentSoft }
+        private enum ButtonTone { Primary, Subtle, Outline, AccentSoft, DangerSoft }
+
+        private sealed class DiscoveryEggTile : Control
+        {
+            private readonly float _dpi;
+            private readonly string _eggId;
+            private readonly string _title;
+            private readonly string _comment;
+            private readonly string _hint;
+            private bool _unlocked;
+
+            public DiscoveryEggTile(float dpi, string eggId, string title, string comment, string hint, bool unlocked)
+            {
+                _dpi = dpi;
+                _eggId = eggId;
+                _title = title;
+                _comment = comment;
+                _hint = hint;
+                _unlocked = unlocked;
+                DoubleBuffered = true;
+                BackColor = CardBg;
+            }
+
+            public void SetUnlocked(bool unlocked)
+            {
+                if (_unlocked != unlocked)
+                {
+                    _unlocked = unlocked;
+                    Invalidate();
+                }
+            }
+
+            private Color GetBadgeBg()
+            {
+                switch (_eggId)
+                {
+                    case "WindowMagnet": return Color.FromArgb(255, 224, 242, 254);
+                    case "WindowPopUp": return Color.FromArgb(255, 220, 252, 231);
+                    case "LiquidPancake": return Color.FromArgb(255, 254, 243, 199);
+                    case "PaperGameOver": return Color.FromArgb(255, 243, 232, 255);
+                    case "FlingBite": return Color.FromArgb(255, 254, 226, 226);
+                    case "PortalHop": return Color.FromArgb(255, 224, 231, 255);
+                    case "TreatLick": return Color.FromArgb(255, 255, 237, 213);
+                    case "LaserHunt": return Color.FromArgb(255, 255, 228, 230);
+                    case "CatBoxPlay": return Color.FromArgb(255, 248, 234, 210);
+                    case "EdgePeekaboo": return Color.FromArgb(255, 219, 234, 254);
+                    case "YarnBallSoccer": return Color.FromArgb(255, 255, 228, 232);
+                    case "MidnightCompanion": return Color.FromArgb(255, 232, 228, 252);
+                    case "ClipboardCourier": return Color.FromArgb(255, 255, 243, 214);
+                    case "GlassBoop": return Color.FromArgb(255, 255, 230, 238);
+                    case "FishTugOfWar": return Color.FromArgb(255, 254, 241, 206);
+                    case "SpiderRighting": return Color.FromArgb(255, 233, 236, 255);
+                    default: return Color.FromArgb(255, 254, 243, 199);
+                }
+            }
+
+            private Color GetBadgeFg()
+            {
+                switch (_eggId)
+                {
+                    case "WindowMagnet": return Color.FromArgb(255, 2, 132, 199);
+                    case "WindowPopUp": return Color.FromArgb(255, 22, 163, 74);
+                    case "LiquidPancake": return Color.FromArgb(255, 217, 119, 6);
+                    case "PaperGameOver": return Color.FromArgb(255, 147, 51, 234);
+                    case "FlingBite": return Color.FromArgb(255, 220, 38, 38);
+                    case "PortalHop": return Color.FromArgb(255, 79, 70, 229);
+                    case "TreatLick": return Color.FromArgb(255, 234, 88, 12);
+                    case "LaserHunt": return Color.FromArgb(255, 225, 29, 72);
+                    case "CatBoxPlay": return Color.FromArgb(255, 160, 102, 48);
+                    case "EdgePeekaboo": return Color.FromArgb(255, 37, 99, 235);
+                    case "YarnBallSoccer": return Color.FromArgb(255, 220, 74, 92);
+                    case "MidnightCompanion": return Color.FromArgb(255, 180, 122, 34);
+                    case "ClipboardCourier": return Color.FromArgb(255, 224, 134, 18);
+                    case "GlassBoop": return Color.FromArgb(255, 232, 92, 138);
+                    case "FishTugOfWar": return Color.FromArgb(255, 217, 136, 18);
+                    case "SpiderRighting": return Color.FromArgb(255, 92, 98, 216);
+                    default: return Color.FromArgb(255, 217, 119, 6);
+                }
+            }
+
+            private void DrawEggGlyph(Graphics g, float cx, float cy, float r)
+            {
+                Color fg = GetBadgeFg();
+                using (Pen pen = new Pen(fg, 1.7f * _dpi) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                using (SolidBrush br = new SolidBrush(fg))
+                {
+                    if (_eggId == "WindowMagnet")
+                    {
+                        g.DrawRectangle(pen, cx - r * 0.52f, cy - r * 0.42f, r * 1.04f, r * 0.84f);
+                        g.DrawLine(pen, cx - r * 0.52f, cy - r * 0.14f, cx + r * 0.52f, cy - r * 0.14f);
+                    }
+                    else if (_eggId == "WindowPopUp")
+                    {
+                        g.DrawLine(pen, cx, cy + r * 0.48f, cx, cy - r * 0.40f);
+                        g.DrawLine(pen, cx - r * 0.36f, cy - r * 0.08f, cx, cy - r * 0.44f);
+                        g.DrawLine(pen, cx + r * 0.36f, cy - r * 0.08f, cx, cy - r * 0.44f);
+                    }
+                    else if (_eggId == "LiquidPancake")
+                    {
+                        g.FillEllipse(br, cx - r * 0.58f, cy - r * 0.10f, r * 1.16f, r * 0.46f);
+                        g.FillEllipse(br, cx - r * 0.32f, cy - r * 0.34f, r * 0.64f, r * 0.42f);
+                    }
+                    else if (_eggId == "PaperGameOver")
+                    {
+                        PointF[] tri = new PointF[]
+                        {
+                            new PointF(cx - r * 0.42f, cy - r * 0.36f),
+                            new PointF(cx + r * 0.46f, cy - r * 0.10f),
+                            new PointF(cx - r * 0.10f, cy + r * 0.44f)
+                        };
+                        g.DrawPolygon(pen, tri);
+                    }
+                    else if (_eggId == "FlingBite")
+                    {
+                        PointF[] bolt = new PointF[]
+                        {
+                            new PointF(cx + r * 0.12f, cy - r * 0.50f),
+                            new PointF(cx - r * 0.28f, cy + r * 0.02f),
+                            new PointF(cx + r * 0.06f, cy + r * 0.02f),
+                            new PointF(cx - r * 0.14f, cy + r * 0.50f)
+                        };
+                        g.DrawLines(pen, bolt);
+                    }
+                    else if (_eggId == "PortalHop")
+                    {
+                        g.DrawEllipse(pen, cx - r * 0.46f, cy - r * 0.34f, r * 0.92f, r * 0.68f);
+                        g.FillEllipse(br, cx - r * 0.18f, cy - r * 0.14f, r * 0.36f, r * 0.28f);
+                    }
+                    else if (_eggId == "TreatLick")
+                    {
+                        g.DrawLine(pen, cx - r * 0.42f, cy + r * 0.34f, cx + r * 0.36f, cy - r * 0.36f);
+                        g.FillEllipse(br, cx + r * 0.18f, cy - r * 0.46f, r * 0.30f, r * 0.30f);
+                    }
+                    else if (_eggId == "CatBoxPlay")
+                    {
+                        // Cozy cat-bed cottage roof with soft arched doorway
+                        PointF[] roof = new PointF[]
+                        {
+                            new PointF(cx - r * 0.62f, cy - r * 0.04f),
+                            new PointF(cx, cy - r * 0.54f),
+                            new PointF(cx + r * 0.62f, cy - r * 0.04f)
+                        };
+                        g.DrawLines(pen, roof);
+                        g.DrawLine(pen, cx - r * 0.44f, cy - r * 0.14f, cx - r * 0.44f, cy + r * 0.42f);
+                        g.DrawLine(pen, cx + r * 0.44f, cy - r * 0.14f, cx + r * 0.44f, cy + r * 0.42f);
+                        g.DrawLine(pen, cx - r * 0.46f, cy + r * 0.42f, cx + r * 0.46f, cy + r * 0.42f);
+                        g.DrawArc(pen, cx - r * 0.22f, cy + r * 0.04f, r * 0.44f, r * 0.72f, 180f, 180f);
+                    }
+                    else if (_eggId == "EdgePeekaboo")
+                    {
+                        // Door/screen vertical rim + peeking cat ear & eye
+                        g.DrawLine(pen, cx - r * 0.32f, cy - r * 0.52f, cx - r * 0.32f, cy + r * 0.52f);
+                        PointF[] ear = new PointF[]
+                        {
+                            new PointF(cx - r * 0.24f, cy - r * 0.14f),
+                            new PointF(cx + r * 0.14f, cy - r * 0.42f),
+                            new PointF(cx + r * 0.14f, cy - r * 0.04f)
+                        };
+                        g.DrawPolygon(pen, ear);
+                        g.DrawArc(pen, cx - r * 0.34f, cy - r * 0.20f, r * 0.78f, r * 0.68f, -85f, 170f);
+                        g.FillEllipse(br, cx + r * 0.02f, cy + r * 0.02f, r * 0.22f, r * 0.22f);
+                    }
+                    else if (_eggId == "YarnBallSoccer")
+                    {
+                        // Yarn ball with crossed strands + tiny curling tail
+                        float ballR = r * 0.44f;
+                        g.DrawEllipse(pen, cx - ballR, cy - ballR, ballR * 2f, ballR * 2f);
+                        g.DrawArc(pen, cx - ballR * 0.9f, cy - ballR * 0.6f, ballR * 1.8f, ballR * 1.2f, 200f, 140f);
+                        g.DrawArc(pen, cx - ballR * 0.7f, cy - ballR * 0.85f, ballR * 1.4f, ballR * 1.7f, -60f, 130f);
+                        g.DrawArc(pen, cx + ballR * 0.4f, cy + ballR * 0.25f, r * 0.46f, r * 0.42f, 80f, 155f);
+                    }
+                    else if (_eggId == "MidnightCompanion")
+                    {
+                        // Cozy crescent moon + tiny warm lamp star
+                        g.FillEllipse(br, cx - r * 0.44f, cy - r * 0.44f, r * 0.88f, r * 0.88f);
+                        using (SolidBrush cut = new SolidBrush(GetBadgeBg()))
+                        {
+                            g.FillEllipse(cut, cx - r * 0.14f, cy - r * 0.56f, r * 0.78f, r * 0.78f);
+                        }
+                        g.FillEllipse(br, cx + r * 0.20f, cy - r * 0.34f, r * 0.22f, r * 0.22f);
+                    }
+                    else if (_eggId == "ClipboardCourier")
+                    {
+                        // Mini warm-golden dried fish carried horizontally in mouth
+                        g.FillEllipse(br, cx - r * 0.54f, cy - r * 0.24f, r * 0.80f, r * 0.48f);
+                        PointF[] fin = new PointF[]
+                        {
+                            new PointF(cx - r * 0.18f, cy - r * 0.20f),
+                            new PointF(cx - r * 0.04f, cy - r * 0.40f),
+                            new PointF(cx + r * 0.10f, cy - r * 0.18f)
+                        };
+                        g.FillPolygon(br, fin);
+                        PointF[] tail = new PointF[]
+                        {
+                            new PointF(cx + r * 0.20f, cy),
+                            new PointF(cx + r * 0.54f, cy - r * 0.28f),
+                            new PointF(cx + r * 0.42f, cy),
+                            new PointF(cx + r * 0.54f, cy + r * 0.28f)
+                        };
+                        g.FillPolygon(br, tail);
+                        using (SolidBrush eye = new SolidBrush(GetBadgeBg()))
+                        {
+                            g.FillEllipse(eye, cx - r * 0.36f, cy - r * 0.10f, r * 0.15f, r * 0.15f);
+                        }
+                    }
+                    else if (_eggId == "GlassBoop")
+                    {
+                        // Rosy plum-blossom toe-bean paw print
+                        g.FillEllipse(br, cx - r * 0.32f, cy - r * 0.02f, r * 0.64f, r * 0.42f);
+                        g.FillEllipse(br, cx - r * 0.48f, cy - r * 0.24f, r * 0.22f, r * 0.26f);
+                        g.FillEllipse(br, cx - r * 0.22f, cy - r * 0.44f, r * 0.22f, r * 0.26f);
+                        g.FillEllipse(br, cx + r * 0.02f, cy - r * 0.44f, r * 0.22f, r * 0.26f);
+                        g.FillEllipse(br, cx + r * 0.26f, cy - r * 0.24f, r * 0.22f, r * 0.26f);
+                    }
+                    else if (_eggId == "FishTugOfWar")
+                    {
+                        // Cute golden fish silhouette with forked tail
+                        g.FillEllipse(br, cx - r * 0.50f, cy - r * 0.30f, r * 0.78f, r * 0.60f);
+                        PointF[] tail = new PointF[]
+                        {
+                            new PointF(cx + r * 0.20f, cy),
+                            new PointF(cx + r * 0.56f, cy - r * 0.34f),
+                            new PointF(cx + r * 0.56f, cy + r * 0.34f)
+                        };
+                        g.FillPolygon(br, tail);
+                        using (SolidBrush eye = new SolidBrush(GetBadgeBg()))
+                        {
+                            g.FillEllipse(eye, cx - r * 0.32f, cy - r * 0.12f, r * 0.18f, r * 0.18f);
+                        }
+                    }
+                    else if (_eggId == "SpiderRighting")
+                    {
+                        // Air-righting 180° flip arc + arrowheads
+                        g.DrawArc(pen, cx - r * 0.48f, cy - r * 0.48f, r * 0.96f, r * 0.96f, 200f, 165f);
+                        g.DrawLine(pen, cx + r * 0.48f, cy + r * 0.04f, cx + r * 0.24f, cy + r * 0.02f);
+                        g.DrawLine(pen, cx + r * 0.48f, cy + r * 0.04f, cx + r * 0.42f, cy - r * 0.20f);
+                        g.FillEllipse(br, cx - r * 0.14f, cy + r * 0.18f, r * 0.28f, r * 0.28f);
+                    }
+                    else // LaserHunt
+                    {
+                        using (SolidBrush halo = new SolidBrush(Color.FromArgb(90, 255, 31, 61)))
+                            g.FillEllipse(halo, cx - r * 0.54f, cy - r * 0.54f, r * 1.08f, r * 1.08f);
+                        g.FillEllipse(br, cx - r * 0.28f, cy - r * 0.28f, r * 0.56f, r * 0.56f);
+                        using (SolidBrush spec = new SolidBrush(Color.FromArgb(245, 255, 245, 246)))
+                            g.FillEllipse(spec, cx - r * 0.12f, cy - r * 0.12f, r * 0.24f, r * 0.24f);
+                    }
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.Clear(CardBg);
+
+                Color fill = _unlocked ? Color.FromArgb(255, 255, 249, 235) : Color.FromArgb(255, 243, 245, 249);
+                Color border = _unlocked ? Color.FromArgb(255, 240, 206, 134) : Color.FromArgb(255, 226, 230, 238);
+                using (GraphicsPath p = CatIconGenerator.CreateRoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 10f * _dpi))
+                using (SolidBrush sb = new SolidBrush(fill))
+                using (Pen pen = new Pen(border, 1f))
+                {
+                    g.FillPath(sb, p);
+                    g.DrawPath(pen, p);
+                }
+
+                int badgeSz = (int)Math.Round(34f * _dpi);
+                int bx = (int)Math.Round(10f * _dpi);
+                int by = (Height - badgeSz) / 2;
+                Color bBg = _unlocked ? GetBadgeBg() : Color.FromArgb(255, 230, 233, 240);
+                using (SolidBrush bb = new SolidBrush(bBg))
+                    g.FillEllipse(bb, bx, by, badgeSz, badgeSz);
+
+                if (_unlocked)
+                {
+                    DrawEggGlyph(g, bx + badgeSz * 0.5f, by + badgeSz * 0.5f, badgeSz * 0.42f);
+                }
+                else
+                {
+                    DrawCrispText(g, "？", FSectionTitle,
+                        new Rectangle(bx, by, badgeSz, badgeSz),
+                        InkMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+
+                int textX = bx + badgeSz + (int)Math.Round(9f * _dpi);
+                int rightTagW = (int)Math.Round((_unlocked ? 22f : 42f) * _dpi);
+                int textW = Math.Max(20, Width - textX - rightTagW - (int)Math.Round(10f * _dpi));
+
+                if (_unlocked)
+                {
+                    DrawCrispText(g, _title, FBodyBold,
+                        new Rectangle(textX, (int)Math.Round(9f * _dpi), textW, (int)Math.Round(20f * _dpi)),
+                        InkPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                    DrawCrispText(g, _comment, FCaption,
+                        new Rectangle(textX, (int)Math.Round(30f * _dpi), Width - textX - (int)Math.Round(10f * _dpi), (int)Math.Round(18f * _dpi)),
+                        InkSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                    DrawCrispText(g, "✓", FBodyBold,
+                        new Rectangle(Width - rightTagW - (int)Math.Round(8f * _dpi), (int)Math.Round(9f * _dpi), rightTagW, (int)Math.Round(20f * _dpi)),
+                        Color.FromArgb(255, 21, 128, 61), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                }
+                else
+                {
+                    DrawCrispText(g, "？？？", FBodyBold,
+                        new Rectangle(textX, (int)Math.Round(9f * _dpi), textW, (int)Math.Round(20f * _dpi)),
+                        Color.FromArgb(255, 130, 138, 154), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                    DrawCrispText(g, _hint, FCaption,
+                        new Rectangle(textX, (int)Math.Round(30f * _dpi), Width - textX - (int)Math.Round(10f * _dpi), (int)Math.Round(18f * _dpi)),
+                        InkMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                    int pillW = (int)Math.Round(38f * _dpi);
+                    int pillH = (int)Math.Round(17f * _dpi);
+                    int px = Width - pillW - (int)Math.Round(8f * _dpi);
+                    int py = (int)Math.Round(10f * _dpi);
+                    using (GraphicsPath pp = CatIconGenerator.CreateRoundedRect(px, py, pillW, pillH, pillH * 0.5f))
+                    using (SolidBrush pb = new SolidBrush(Color.FromArgb(255, 232, 235, 242)))
+                        g.FillPath(pb, pp);
+                    DrawCrispText(g, "+3🐟", FBadge,
+                        new Rectangle(px, py, pillW, pillH),
+                        Color.FromArgb(255, 118, 126, 142), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            }
+        }
 
         private sealed class DemoActionButton : Control
         {
@@ -2685,9 +3597,23 @@ namespace CatCursorApp
         private sealed class ModernButton : Control
         {
             private readonly float _dpi;
-            private readonly ButtonTone _tone;
+            private ButtonTone _tone;
             private bool _hover;
             private bool _pressed;
+
+            public ButtonTone Tone
+            {
+                get { return _tone; }
+                set
+                {
+                    if (_tone != value)
+                    {
+                        _tone = value;
+                        Font = (value == ButtonTone.Primary || value == ButtonTone.AccentSoft || value == ButtonTone.DangerSoft) ? FBodyBold : FBody;
+                        Invalidate();
+                    }
+                }
+            }
 
             public ModernButton(float dpi, string text, ButtonTone tone)
             {
@@ -2696,13 +3622,15 @@ namespace CatCursorApp
                 _tone = tone;
                 DoubleBuffered = true;
                 Cursor = Native.SystemHandCursor;
-                Font = (tone == ButtonTone.Primary || tone == ButtonTone.AccentSoft) ? FBodyBold : FBody;
+                Font = (tone == ButtonTone.Primary || tone == ButtonTone.AccentSoft || tone == ButtonTone.DangerSoft) ? FBodyBold : FBody;
             }
 
             protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
             protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-            protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+            protected override void OnMouseDown(MouseEventArgs e) { if (Enabled && e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
             protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+            protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+            protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Native.SystemHandCursor : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
 
             protected override void OnPaint(PaintEventArgs e)
             {
@@ -2711,7 +3639,13 @@ namespace CatCursorApp
                 g.Clear(CardBg);
 
                 Color fill, border, fg;
-                if (_tone == ButtonTone.Primary)
+                if (!Enabled)
+                {
+                    fill = Color.FromArgb(255, 245, 246, 249);
+                    border = Color.FromArgb(255, 232, 235, 242);
+                    fg = Color.FromArgb(255, 168, 174, 186);
+                }
+                else if (_tone == ButtonTone.Primary)
                 {
                     fill = _pressed ? Color.FromArgb(255, 14, 16, 22) : (_hover ? Color.FromArgb(255, 38, 42, 52) : AccentInk);
                     border = fill;
@@ -2722,6 +3656,12 @@ namespace CatCursorApp
                     fill = _hover ? Color.FromArgb(255, 253, 238, 212) : AccentAmberSoft;
                     border = Color.FromArgb(255, 245, 206, 142);
                     fg = Color.FromArgb(255, 166, 86, 6);
+                }
+                else if (_tone == ButtonTone.DangerSoft)
+                {
+                    fill = _hover ? Color.FromArgb(255, 254, 226, 226) : Color.FromArgb(255, 254, 242, 242);
+                    border = Color.FromArgb(255, 252, 165, 165);
+                    fg = Color.FromArgb(255, 220, 38, 38);
                 }
                 else if (_tone == ButtonTone.Outline)
                 {

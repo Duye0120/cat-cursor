@@ -52,6 +52,177 @@ struct AnchorUpdateResult {
     )
 }
 
+final class SharedWindowSnapshotCache {
+    static let defaultTTL: CFTimeInterval = 0.060
+
+    private let refreshQueue = DispatchQueue(label: "com.duye0120.catcursor.windowSnapshot", qos: .utility)
+    private let lock = NSLock()
+    private var cachedWindows: [VisibleWindowInfo] = []
+    private var _lastRefreshTime: CFTimeInterval = -1
+    private var hasCachedSnapshot: Bool = false
+    private var lastFrontPid: pid_t = 0
+    private var cachedIgnorePid: pid_t = 0
+    private var lastPrimaryHeight: CGFloat = 0
+    private var isRefreshing: Bool = false
+    private var generation: UInt64 = 0
+    private var _completedVersion: UInt64 = 0
+    private var pendingRefresh: (ownPid: pid_t, primaryHeight: CGFloat, frontPid: pid_t)? = nil
+
+    var windows: [VisibleWindowInfo] {
+        lock.lock()
+        let copy = cachedWindows
+        lock.unlock()
+        return copy
+    }
+
+    var lastRefreshTime: CFTimeInterval {
+        lock.lock()
+        let ts = _lastRefreshTime
+        lock.unlock()
+        return ts
+    }
+
+    var completedVersion: UInt64 {
+        lock.lock()
+        let ver = _completedVersion
+        lock.unlock()
+        return ver
+    }
+
+    var isRefreshInFlight: Bool {
+        lock.lock()
+        let busy = isRefreshing
+        lock.unlock()
+        return busy
+    }
+
+    init() {
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        let primaryH: CGFloat
+        if Thread.isMainThread {
+            let scr = NSScreen.screens.first(where: { $0.frame.origin == .zero })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            primaryH = scr?.frame.height ?? 900
+        } else {
+            primaryH = 900
+        }
+        let frontPid: pid_t = Thread.isMainThread
+            ? (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+            : 0
+        lock.lock()
+        isRefreshing = true
+        let gen = generation
+        lock.unlock()
+        dispatchAsyncRefresh(ownPid: ownPid, primaryHeight: primaryH, frontPid: frontPid, gen: gen)
+    }
+
+    /// Always returns the current immutable snapshot in O(1) on the caller thread.
+    /// Never invokes full-desktop CGWindowListCopyWindowInfo synchronously.
+    func getWindows(now: CFTimeInterval, ownPid: pid_t, primaryHeight: CGFloat, force: Bool = false) -> [VisibleWindowInfo] {
+        let frontPid: pid_t = Thread.isMainThread
+            ? (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+            : lastFrontPidSnapshot()
+
+        var snapshot: [VisibleWindowInfo] = []
+        var shouldRefresh = false
+        var gen: UInt64 = 0
+
+        lock.lock()
+        snapshot = cachedWindows
+        let expired = !hasCachedSnapshot || _lastRefreshTime < 0 || (now - _lastRefreshTime) >= Self.defaultTTL
+        let keyChanged = (frontPid != lastFrontPid)
+            || (ownPid != cachedIgnorePid)
+            || (abs(primaryHeight - lastPrimaryHeight) >= 0.5)
+        if force || expired || keyChanged {
+            if !isRefreshing {
+                isRefreshing = true
+                shouldRefresh = true
+                gen = generation
+            } else {
+                pendingRefresh = (ownPid: ownPid, primaryHeight: primaryHeight, frontPid: frontPid)
+            }
+        }
+        lock.unlock()
+
+        if shouldRefresh {
+            dispatchAsyncRefresh(ownPid: ownPid, primaryHeight: primaryHeight, frontPid: frontPid, gen: gen)
+        }
+        return snapshot
+    }
+
+    private func lastFrontPidSnapshot() -> pid_t {
+        lock.lock()
+        let pid = lastFrontPid
+        lock.unlock()
+        return pid
+    }
+
+    private func dispatchAsyncRefresh(ownPid: pid_t, primaryHeight: CGFloat, frontPid: pid_t, gen: UInt64) {
+        refreshQueue.async { [weak self] in
+            let fresh = WindowAnchorTracker.queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
+            let completedAt = CACurrentMediaTime()
+            guard let self = self else { return }
+
+            var followUp: (ownPid: pid_t, primaryHeight: CGFloat, frontPid: pid_t, gen: UInt64)? = nil
+            self.lock.lock()
+            if self.generation == gen {
+                self.cachedWindows = fresh
+                self.hasCachedSnapshot = true
+                self._lastRefreshTime = completedAt
+                self.lastFrontPid = frontPid
+                self.cachedIgnorePid = ownPid
+                self.lastPrimaryHeight = primaryHeight
+                self._completedVersion &+= 1
+            }
+            if let next = self.pendingRefresh {
+                self.pendingRefresh = nil
+                self.isRefreshing = true
+                followUp = (ownPid: next.ownPid, primaryHeight: next.primaryHeight, frontPid: next.frontPid, gen: self.generation)
+            } else {
+                self.isRefreshing = false
+            }
+            self.lock.unlock()
+
+            if let next = followUp {
+                self.dispatchAsyncRefresh(ownPid: next.ownPid, primaryHeight: next.primaryHeight, frontPid: next.frontPid, gen: next.gen)
+            }
+        }
+    }
+
+    func refreshSingleWindowBounds(windowID: CGWindowID, primaryHeight: CGFloat) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let info = list.first else {
+            return nil
+        }
+        guard (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true else {
+            return nil
+        }
+        if let layerNum = info[kCGWindowLayer as String] as? NSNumber, layerNum.intValue != 0 {
+            return nil
+        }
+        let alphaVal = CGFloat((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0)
+        guard alphaVal > 0.15 else { return nil }
+        guard let rawBounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: rawBounds) else {
+            return nil
+        }
+        let bw = bounds.width
+        let bh = bounds.height
+        guard bw >= 80 && bh >= 60 else { return nil }
+        let cocoaBottom = primaryHeight - (bounds.origin.y + bh)
+        return CGRect(x: bounds.origin.x, y: cocoaBottom, width: bw, height: bh)
+    }
+
+    func invalidate() {
+        lock.lock()
+        _lastRefreshTime = -1
+        hasCachedSnapshot = false
+        generation &+= 1
+        lock.unlock()
+    }
+}
+
 final class WindowAnchorTracker {
     // 拖动脱钩速度阈值 (pt/s) — 中速拖走踩空
     static let detachSpeedThreshold: CGFloat = 900
@@ -81,6 +252,7 @@ final class WindowAnchorTracker {
     private(set) var framesTracked: Int = 0
     private var recentDeltas: [(dx: CGFloat, dy: CGFloat, dt: CGFloat)] = []
     private var highSpeedHoldTime: CGFloat = 0
+    private var pendingOcclusionVersion: UInt64? = nil
 
     static func queryVisibleWindows(ownPid: pid_t, primaryHeight: CGFloat) -> [VisibleWindowInfo] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -183,14 +355,15 @@ final class WindowAnchorTracker {
         scale: CGFloat,
         ownPid: pid_t,
         primaryHeight: CGFloat,
-        excludeWindowID: CGWindowID?
+        excludeWindowID: CGWindowID?,
+        cachedWindows: [VisibleWindowInfo]? = nil
     ) -> (CGFloat, CGWindowID?, CGRect?) {
         let floorY = work.minY + 34 * scale
         var bestY = floorY
         var bestWinID: CGWindowID? = nil
         var bestRect: CGRect? = nil
         let catTopClearance: CGFloat = 58 * scale
-        let visibleWindows = queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
+        let visibleWindows = cachedWindows ?? queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
 
         for (idx, w) in visibleWindows.enumerated() {
             if let exclude = excludeWindowID, w.id == exclude {
@@ -235,10 +408,11 @@ final class WindowAnchorTracker {
         scale: CGFloat,
         ownPid: pid_t,
         primaryHeight: CGFloat,
+        cachedWindows: [VisibleWindowInfo]? = nil,
         screenWorkAreaForPoint: (NSPoint) -> NSRect
     ) -> (windowID: CGWindowID, rect: CGRect, snapX: CGFloat, ledgeY: CGFloat, workArea: NSRect)? {
         let catTopClearance: CGFloat = 58 * scale
-        let visibleWindows = queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
+        let visibleWindows = cachedWindows ?? queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
 
         var best: (windowID: CGWindowID, rect: CGRect, snapX: CGFloat, ledgeY: CGFloat, workArea: NSRect)? = nil
         var bestDy: CGFloat = .greatestFiniteMagnitude
@@ -295,6 +469,7 @@ final class WindowAnchorTracker {
         framesTracked = 0
         recentDeltas.removeAll(keepingCapacity: true)
         highSpeedHoldTime = 0
+        pendingOcclusionVersion = nil
     }
 
     func detach() {
@@ -309,6 +484,7 @@ final class WindowAnchorTracker {
         framesTracked = 0
         recentDeltas.removeAll(keepingCapacity: true)
         highSpeedHoldTime = 0
+        pendingOcclusionVersion = nil
     }
 
     func syncOffsetFromCatX(_ catX: CGFloat) {
@@ -322,25 +498,16 @@ final class WindowAnchorTracker {
         scale: CGFloat,
         ownPid: pid_t,
         primaryHeight: CGFloat,
+        cachedWindows: [VisibleWindowInfo]? = nil,
+        snapshotCache: SharedWindowSnapshotCache? = nil,
         screenWorkAreaForPoint: (NSPoint) -> NSRect
     ) -> AnchorUpdateResult {
         guard hasAnchor, let trackedID = windowID else {
             return .none
         }
 
-        let visibleWindows = Self.queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
-        var occluders: [VisibleWindowInfo] = []
-        var found: VisibleWindowInfo? = nil
-
-        for w in visibleWindows {
-            if w.id == trackedID {
-                found = w
-                break
-            }
-            occluders.append(w)
-        }
-
-        guard let win = found else {
+        let liveRect: CGRect? = snapshotCache?.refreshSingleWindowBounds(windowID: trackedID, primaryHeight: primaryHeight)
+        if snapshotCache != nil && liveRect == nil {
             return AnchorUpdateResult(
                 status: .lostInvalid,
                 windowRect: currentRect,
@@ -359,7 +526,59 @@ final class WindowAnchorTracker {
             )
         }
 
-        let rect = win.cocoaRect
+        let now = CACurrentMediaTime()
+        var visibleWindows = cachedWindows
+            ?? snapshotCache?.getWindows(now: now, ownPid: ownPid, primaryHeight: primaryHeight)
+            ?? Self.queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryHeight)
+        var occluders: [VisibleWindowInfo] = []
+        var found: VisibleWindowInfo? = nil
+
+        for w in visibleWindows {
+            if w.id == trackedID {
+                found = w
+                break
+            }
+            occluders.append(w)
+        }
+
+        if found == nil, let cache = snapshotCache {
+            visibleWindows = cache.getWindows(now: now, ownPid: ownPid, primaryHeight: primaryHeight, force: true)
+            occluders.removeAll(keepingCapacity: true)
+            for w in visibleWindows {
+                if w.id == trackedID {
+                    found = w
+                    break
+                }
+                occluders.append(w)
+            }
+        }
+
+        // Single-window liveRect is authoritative: if the async full-desktop snapshot hasn't
+        // caught up yet (e.g. during rapid drag/throw), keep tracking smoothly without false drops.
+        let rect: CGRect
+        if let win = found {
+            rect = liveRect ?? win.cocoaRect
+        } else if let lr = liveRect {
+            rect = lr
+            occluders.removeAll(keepingCapacity: true)
+        } else {
+            return AnchorUpdateResult(
+                status: .lostInvalid,
+                windowRect: currentRect,
+                workArea: workArea,
+                targetX: currentCatX,
+                targetY: currentRect.maxY + 16 * scale,
+                minX: 0,
+                maxX: 0,
+                deltaX: 0,
+                deltaY: 0,
+                winVx: winVx,
+                winVy: winVy,
+                flingVx: 0,
+                flingVy: 0,
+                squeezeRatio: 0
+            )
+        }
         guard rect.width >= 220 && rect.height >= 120 else {
             return AnchorUpdateResult(
                 status: .lostInvalid,
@@ -451,11 +670,34 @@ final class WindowAnchorTracker {
         let targetX = max(minX, min(maxX, rect.minX + anchorOffsetX))
         anchorOffsetX = targetX - rect.minX
 
+        func confirmOccluded() -> Bool {
+            guard Self.isTopEdgeStripOccluded(catX: targetX, cocoaTop: rect.maxY, footHalfW: 24 * scale, occluders: occluders) else {
+                pendingOcclusionVersion = nil
+                return false
+            }
+            if let cache = snapshotCache {
+                let currentVer = cache.completedVersion
+                if let waitVer = pendingOcclusionVersion {
+                    if currentVer == waitVer {
+                        // Background refresh has not completed yet; avoid re-dispatching force refresh.
+                        return false
+                    }
+                    // Fresh snapshot landed and top edge strip is still occluded.
+                    pendingOcclusionVersion = nil
+                    return true
+                }
+                pendingOcclusionVersion = currentVer
+                _ = cache.getWindows(now: now, ownPid: ownPid, primaryHeight: primaryHeight, force: true)
+                return false
+            }
+            return true
+        }
+
         // Three-tier top headroom classification in AppKit y-up (active only for attached updates)
         let gap = winWorkArea.maxY - rect.maxY
         if gap < Self.headroomCrushLine * scale {
             highSpeedHoldTime = 0
-            if Self.isTopEdgeStripOccluded(catX: targetX, cocoaTop: rect.maxY, footHalfW: 24 * scale, occluders: occluders) {
+            if confirmOccluded() {
                 return AnchorUpdateResult(
                     status: .lostOccluded,
                     windowRect: rect,
@@ -621,7 +863,7 @@ final class WindowAnchorTracker {
             highSpeedHoldTime = 0
         }
 
-        if Self.isTopEdgeStripOccluded(catX: targetX, cocoaTop: rect.maxY, footHalfW: 24 * scale, occluders: occluders) {
+        if confirmOccluded() {
             return AnchorUpdateResult(
                 status: .lostOccluded,
                 windowRect: rect,

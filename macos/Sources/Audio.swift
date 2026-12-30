@@ -195,3 +195,82 @@ final class VolumeWatcher {
         return nil
     }
 }
+
+// MARK: - Zero-Permission CoreAudio Output Playing Watcher (Music Vibe)
+// Strictly uses kAudioHardwarePropertyDefaultOutputDevice +
+// kAudioDevicePropertyDeviceIsRunningSomewhere (0 screen recording / 0 mic access)
+
+final class MusicOutputWatcher {
+    private let queue = DispatchQueue(label: "catcursor.music.watcher", qos: .utility)
+    private let lock = NSLock()
+    private var cachedRunning: Bool = false
+    private var lastPollTime: TimeInterval = -1
+    private var probeInFlight: Bool = false
+
+    var isOutputRunning: Bool {
+        lock.lock()
+        let val = cachedRunning
+        lock.unlock()
+        return val
+    }
+
+    func poll(now: TimeInterval) {
+        lock.lock()
+        let shouldProbe = !probeInFlight && (lastPollTime < 0 || (now - lastPollTime) >= 0.15)
+        if shouldProbe {
+            probeInFlight = true
+            lastPollTime = now
+        }
+        lock.unlock()
+
+        guard shouldProbe else { return }
+        queue.async { [weak self] in
+            let running = Self.queryDefaultOutputRunning()
+            guard let self = self else { return }
+            self.lock.lock()
+            self.cachedRunning = running
+            self.probeInFlight = false
+            self.lock.unlock()
+        }
+    }
+
+    private static func queryDefaultOutputRunning() -> Bool {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: AudioObjectPropertyElement(0)
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        if status != noErr || deviceID == kAudioObjectUnknown {
+            return false
+        }
+
+        var isRunning: UInt32 = 0
+        var runSize = UInt32(MemoryLayout<UInt32>.size)
+        var runAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: AudioObjectPropertyElement(0)
+        )
+        if !AudioObjectHasProperty(deviceID, &runAddr) {
+            runAddr.mScope = kAudioObjectPropertyScopeOutput
+            guard AudioObjectHasProperty(deviceID, &runAddr) else {
+                return false
+            }
+        }
+        let runStatus = AudioObjectGetPropertyData(deviceID, &runAddr, 0, nil, &runSize, &isRunning)
+        if runStatus != noErr {
+            return false
+        }
+        return isRunning != 0
+    }
+}

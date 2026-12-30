@@ -19,15 +19,23 @@ final class SettingsStateModel: ObservableObject {
     @Published var personality: CatPersonality = .curious
     @Published var followMode: FollowMode = .yarnChase
     @Published var perchEnabled: Bool = true
+    @Published var catBedEnabled: Bool = true
+    @Published var catBedSkin: CatBedSkin = .cloudCushion
+    @Published var catBedLayout: CatBedLayout = .auto
+    @Published var unlockedBedSkins: Set<String> = [CatBedSkin.cloudCushion.rawValue]
     @Published var shooEnabled: Bool = true
     @Published var fatigueEnabled: Bool = true
     @Published var keyboardEnabled: Bool = true
+    @Published var musicVibeEnabled: Bool = true
     @Published var soundEnabled: Bool = false
     @Published var autoHideFullscreen: Bool = true
     @Published var fullClickThrough: Bool = false
+    @Published var autoBigEggsEnabled: Bool = false
     @Published var showBones: Bool = false
     @Published var dualCatEnabled: Bool = false
     @Published var partnerSkinOverride: String? = nil
+    @Published var partnerPersonalityOverride: String? = nil
+    @Published var partnerAccessory: CatAccessory = .none
     @Published var paused: Bool = false
     @Published var isInSelfPlay: Bool = false
     @Published var isInCornerShoo: Bool = false
@@ -35,25 +43,49 @@ final class SettingsStateModel: ObservableObject {
     @Published var hasInputMonitoring: Bool = false
     @Published var updateTag: String? = nil
     @Published var selectedTab: Int = 0
+    @Published var fishTreats: Int = 12
+    @Published var unlockedAccessories: Set<String> = []
+    @Published var treatActive: Bool = false
+    @Published var laserActive: Bool = false
+    @Published var yarnActive: Bool = false
+    @Published var fishTugActive: Bool = false
+    @Published var nightGlowMode: String = "auto"
+    @Published var weatherMode: String = "off"
+    @Published var discoveredEggs: Set<String> = []
+    @Published var treatHint: String? = nil
 }
 
 struct SettingsActions {
     var selectBuiltInSkin: (CatSkin) -> Void
     var selectCustomSkin: (CustomSkinEntry) -> Void
     var setAccessory: (CatAccessory) -> Void
+    var unlockOrSelectAccessory: (CatAccessory, Bool) -> Void
+    var feedCatTreat: () -> Void
+    var toggleLaser: () -> Void
+    var toggleYarnBall: () -> Void
+    var toggleFishTug: () -> Void
+    var setNightGlowMode: (String) -> Void
+    var setWeatherMode: (String) -> Void
     var setScale: (Double, Bool) -> Void
     var setPersonality: (CatPersonality) -> Void
     var setFollowMode: (FollowMode) -> Void
     var setPerchEnabled: (Bool) -> Void
+    var setCatBedEnabled: (Bool) -> Void
+    var setCatBedLayout: (CatBedLayout) -> Void
+    var selectOrUnlockBedSkin: (CatBedSkin) -> Void
     var setShooEnabled: (Bool) -> Void
     var setFatigueEnabled: (Bool) -> Void
     var setKeyboardEnabled: (Bool) -> Void
+    var setMusicVibeEnabled: (Bool) -> Void
     var setSoundEnabled: (Bool) -> Void
     var setAutoHideFullscreen: (Bool) -> Void
     var setFullClickThrough: (Bool) -> Void
+    var setAutoBigEggsEnabled: (Bool) -> Void
     var setShowBones: (Bool) -> Void
     var setDualCatEnabled: (Bool) -> Void
     var setPartnerSkin: (String?) -> Void
+    var setPartnerPersonality: (String?) -> Void
+    var setPartnerAccessory: (CatAccessory) -> Void
     var setPaused: (Bool) -> Void
     var setLanguage: (Bool) -> Void
     var toggleStandbyOrShoo: () -> Void
@@ -239,13 +271,88 @@ struct CatSettingsRootView: View {
 
             // Right Detail Area
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(headerTitle)
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(uiInkPrimary)
-                    Text(headerSubtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(uiInkMuted)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(headerTitle)
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(uiInkPrimary)
+                            Text(headerSubtitle)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(uiInkMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Text("🐟")
+                                    .font(.system(size: 11.5))
+                                Text("\(model.fishTreats)")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(uiInkPrimary)
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(height: 30)
+                            .background(Capsule().fill(Color.white))
+                            .overlay(Capsule().stroke(uiBorderHairline, lineWidth: 1))
+
+                            Button(action: { actions.toggleYarnBall() }) {
+                                Text(model.yarnActive ? T("⏹ 收球", "⏹ Stop Yarn") : T("🧶 毛线球", "🧶 Yarn"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(model.yarnActive ? Color(red: 0.78, green: 0.25, blue: 0.24) : uiInkPrimary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 8.5).fill(model.yarnActive ? Color(red: 1.0, green: 0.94, blue: 0.92) : Color.white))
+                                    .overlay(RoundedRectangle(cornerRadius: 8.5).stroke(model.yarnActive ? Color(red: 0.92, green: 0.42, blue: 0.36).opacity(0.6) : uiBorderHairline, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+
+                            Button(action: { actions.toggleFishTug() }) {
+                                Text(model.fishTugActive ? T("⏹ 收鱼干", "⏹ Stop Fish") : T("🐟 鱼干", "🐟 Fish"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(model.fishTugActive ? uiAccentAmber : uiInkPrimary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 8.5).fill(model.fishTugActive ? uiAccentAmberSoft : Color.white))
+                                    .overlay(RoundedRectangle(cornerRadius: 8.5).stroke(model.fishTugActive ? uiAccentAmber.opacity(0.55) : uiBorderHairline, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+
+                            Button(action: { actions.toggleLaser() }) {
+                                Text(model.laserActive ? T("⏹ 关激光", "⏹ Stop Laser") : T("🔴 激光笔", "🔴 Laser"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(model.laserActive ? Color(red: 0.88, green: 0.14, blue: 0.24) : uiInkPrimary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 8.5).fill(model.laserActive ? Color(red: 1.0, green: 0.93, blue: 0.94) : Color.white))
+                                    .overlay(RoundedRectangle(cornerRadius: 8.5).stroke(model.laserActive ? Color(red: 0.92, green: 0.30, blue: 0.38).opacity(0.6) : uiBorderHairline, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+
+                            Button(action: { actions.feedCatTreat() }) {
+                                Text(model.treatActive ? T("收起猫条", "Put Away") : T("🍖 喂猫条 (2🐟)", "🍖 Treat (2🐟)"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(model.treatActive ? uiAccentAmber : .white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 8.5).fill(model.treatActive ? uiAccentAmberSoft : uiAccentInk))
+                                    .overlay(RoundedRectangle(cornerRadius: 8.5).stroke(model.treatActive ? uiAccentAmber.opacity(0.45) : uiAccentInk, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+                    }
+                    if let hint = model.treatHint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(uiAccentAmber)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(uiAccentAmberSoft))
+                    }
                 }
                 .padding(.horizontal, 26)
                 .padding(.top, 16)
@@ -362,14 +469,7 @@ struct CatSettingsRootView: View {
                 }
             }
 
-            modernCard(T("3D 配饰换装", "3D Accessories"), hint: model.isUsingCustomSkin ? T("3D 立体配饰仅对内置 3D 猫生效", "3D accessories apply to built-in 3D cats only") : T("上方小猫实时预览佩戴效果", "Preview updates live above")) {
-                let items: [(CatAccessory, String, String)] = [
-                    (.none, "nosign", T("裸猫", "None")),
-                    (.bellCollar, "bell.fill", T("红铃铛", "Bell")),
-                    (.scarf, "wind", T("薄荷围巾", "Scarf")),
-                    (.sunglasses, "eyeglasses", T("飞行墨镜", "Shades")),
-                    (.pinkBow, "gift.fill", T("樱花结", "Bow"))
-                ]
+            modernCard(T("3D 配饰换装", "3D Accessories"), hint: model.isUsingCustomSkin ? T("3D 立体配饰仅对内置 3D 猫生效", "3D accessories apply to built-in 3D cats only") : T("与搭子猫共享解锁 · 小鱼干无感攒", "Shared unlock pool · Earn fish naturally")) {
                 VStack(alignment: .leading, spacing: 8) {
                     if model.isUsingCustomSkin {
                         Text(T("当前启用的是自定义 2D 动图皮肤，3D 立体配饰仅对内置 3D 猫生效。", "Custom 2D skin is active — 3D accessories only apply to built-in 3D cats."))
@@ -380,28 +480,7 @@ struct CatSettingsRootView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 8).fill(uiAccentAmberSoft))
                     }
-                    HStack(spacing: 10) {
-                        ForEach(0..<items.count, id: \.self) { i in
-                            let item = items[i]
-                            let sel = model.accessory == item.0
-                            Button(action: { actions.setAccessory(item.0) }) {
-                                VStack(spacing: 6) {
-                                    Image(systemName: item.1)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(sel ? .white : uiInkSecondary)
-                                    Text(item.2)
-                                        .font(.system(size: 11.5, weight: sel ? .semibold : .regular))
-                                        .foregroundColor(sel ? .white : uiInkPrimary)
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 54)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(sel ? uiAccentInk : uiSurfaceSubtle))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(sel ? uiAccentInk : uiBorderHairline.opacity(0.8), lineWidth: 1))
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        }
-                    }
+                    accessoryGrid(selected: model.accessory, isPartner: false)
                 }
             }
 
@@ -617,27 +696,153 @@ struct CatSettingsRootView: View {
                     .padding(.top, 8)
 
                     Divider().background(uiRowDivider).padding(.vertical, 8)
+                    toggleRow(T("🎵 听歌律动陪伴", "🎵 Music Vibe Companion"), T("零权限感知系统播放状态，持续播放 2.5 秒后随节拍轻晃并飘小音符", "Zero-permission playback status detection; bobs gently with floating notes after 2.5s"), Binding(get: { model.musicVibeEnabled }, set: { actions.setMusicVibeEnabled($0) }))
+                    Divider().background(uiRowDivider).padding(.vertical, 8)
                     toggleRow(T("喵叫与呼噜音效", "Meow & Purr Sound"), T("调节音量时喵叫，撸猫时温柔呼噜", "Meows on volume change and purrs when petted"), Binding(get: { model.soundEnabled }, set: { actions.setSoundEnabled($0) }))
                     Divider().background(uiRowDivider).padding(.vertical, 8)
                     toggleRow(T("完全鼠标穿透（绝不挡鼠标）", "Full Click-Through"), T("开启后全程不拦截点击与拖拽，保留跟随、摸头、打字、滚轮与喵叫", "Never blocks clicks or drags; keeps follow, petting, typing, scroll & meow"), Binding(get: { model.fullClickThrough }, set: { actions.setFullClickThrough($0) }))
+                    Divider().background(uiRowDivider).padding(.vertical, 8)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(T("🌙 深夜暖光氛围", "🌙 Cozy Night-Lamp Glow"))
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(uiInkPrimary)
+                            Text(T("21:30–05:30 自动点亮暖台灯补光与猫窝角落小夜灯", "Soft rim glow & mini bed lamp during 21:30–05:30"))
+                                .font(.system(size: 11))
+                                .foregroundColor(uiInkMuted)
+                        }
+                        Spacer()
+                        let nightOpts: [(String, String)] = [
+                            ("auto", T("自动深夜", "Auto")),
+                            ("on", T("始终暖光", "Always On")),
+                            ("off", T("关闭", "Off"))
+                        ]
+                        segmentedBar(
+                            items: nightOpts.map { $0.1 },
+                            selectedIndex: nightOpts.firstIndex { $0.0 == model.nightGlowMode } ?? 0
+                        ) { idx in
+                            actions.setNightGlowMode(nightOpts[idx].0)
+                        }
+                        .frame(width: 216)
+                    }
+                    Divider().background(uiRowDivider).padding(.vertical, 8)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(T("☔ 桌面微气候", "☔ Desktop Micro-Weather"))
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(uiInkPrimary)
+                            Text(T("极简小雨打伞、轻雪留爪印、角落萤火虫（自动仅深夜偶发 2 只）", "Rain umbrella, snow paw prints, or fireflies (auto = 2 fireflies at night)"))
+                                .font(.system(size: 11))
+                                .foregroundColor(uiInkMuted)
+                        }
+                        Spacer()
+                        let weatherOpts: [(String, String)] = [
+                            ("off", T("关闭", "Off")),
+                            ("rain", T("小雨", "Rain")),
+                            ("snow", T("轻雪", "Snow")),
+                            ("firefly", T("萤火虫", "Firefly")),
+                            ("auto", T("自动", "Auto"))
+                        ]
+                        segmentedBar(
+                            items: weatherOpts.map { $0.1 },
+                            selectedIndex: weatherOpts.firstIndex { $0.0 == model.weatherMode } ?? 0
+                        ) { idx in
+                            actions.setWeatherMode(weatherOpts[idx].0)
+                        }
+                        .frame(width: 266)
+                    }
+                    Divider().background(uiRowDivider).padding(.vertical, 8)
+                    toggleRow(T("自动偶发大型彩蛋（贴贴屏幕 / 爬墙翻正 / 抢大鱼干）", "Auto Big Easter Eggs (Screen Press / Spider / Fish Tug)"), T("默认关闭避免办公突袭；关闭时仍可通过菜单或设置随时手动触发", "Off by default to avoid surprises; manual triggers stay available"), Binding(get: { model.autoBigEggsEnabled }, set: { actions.setAutoBigEggsEnabled($0) }))
                     Divider().background(uiRowDivider).padding(.vertical, 8)
                     toggleRow(T("全屏游戏 / 视频自动隐身", "Auto-Hide in Fullscreen"), T("全屏播放视频或游戏时自动藏起", "Automatically hides during fullscreen videos/games"), Binding(get: { model.autoHideFullscreen }, set: { actions.setAutoHideFullscreen($0) }))
                 }
             }
 
+            modernCard(T("🏡 猫窝与皮肤", "🏡 Cat Bed & Skins"), hint: T("拎猫靠近磁吸安静收纳 · 露头直接拎出", "Drop cat in for quiet nap · Drag head to pick up")) {
+                VStack(alignment: .leading, spacing: 11) {
+                    toggleRow(
+                        T("启用角落猫窝", "Enable Corner Cat Bed"),
+                        T("支持拖动换位、双击叫猫出窝、右键打开桌面玩具盒菜单", "Drag to move, double-click to wake, right-click for toy-box menu"),
+                        Binding(get: { model.catBedEnabled }, set: { actions.setCatBedEnabled($0) })
+                    )
+
+                    Divider().background(uiRowDivider)
+
+                    HStack(spacing: 12) {
+                        Text(T("猫窝房型", "Bed Layout"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(uiInkSecondary)
+                        Spacer()
+                        let layoutOpts: [(CatBedLayout, String)] = [
+                            (.auto, T("自动", "Auto")),
+                            (.single, T("单人间", "Single")),
+                            (.double, T("双人间", "Double"))
+                        ]
+                        segmentedBar(
+                            items: layoutOpts.map { $0.1 },
+                            selectedIndex: layoutOpts.firstIndex { $0.0 == model.catBedLayout } ?? 0
+                        ) { idx in
+                            actions.setCatBedLayout(layoutOpts[idx].0)
+                        }
+                        .frame(width: 216)
+                    }
+
+                    catBedSkinGrid
+                }
+            }
+
             modernCard(T("双猫同屏陪伴", "Dual-Cat Companion")) {
-                VStack(spacing: 12) {
-                    toggleRow(T("开启第二只跟班小猫", "Enable Second Companion Cat"), T("跟班猫全程鼠标穿透并跟随主猫，不抢点击与拖拽", "Follower cat stays click-through and trails the main cat"), Binding(get: { model.dualCatEnabled }, set: { actions.setDualCatEnabled($0) }))
-                    let opts: [(String?, String)] = [
-                        (nil, T("自动配对", "Auto-Pair")),
-                        (CatSkin.siamese.rawValue, T("副猫：暹罗", "Siamese")),
-                        (CatSkin.darkTabby.rawValue, T("副猫：黑烟狸花", "Dark Tabby"))
-                    ]
-                    segmentedBar(
-                        items: opts.map { $0.1 },
-                        selectedIndex: opts.firstIndex { $0.0 == model.partnerSkinOverride } ?? 0
-                    ) { idx in
-                        actions.setPartnerSkin(opts[idx].0)
+                VStack(alignment: .leading, spacing: 11) {
+                    toggleRow(
+                        T("开启双猫同屏陪伴", "Enable Dual-Cat Companion"),
+                        T("两只独立活猫，支持各自拎起放窗、独立性格与配饰", "Two independent cats with separate dragging, personality & accessories"),
+                        Binding(get: { model.dualCatEnabled }, set: { actions.setDualCatEnabled($0) })
+                    )
+                    if model.dualCatEnabled {
+                        Divider().background(uiRowDivider)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(T("搭子毛色", "Partner Fur"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(uiInkSecondary)
+                            let skinOpts: [(String?, String)] = [
+                                (nil, T("自动配对", "Auto-Pair")),
+                                (CatSkin.siamese.rawValue, T("暹罗", "Siamese")),
+                                (CatSkin.darkTabby.rawValue, T("黑烟狸花", "Dark Tabby"))
+                            ]
+                            segmentedBar(
+                                items: skinOpts.map { $0.1 },
+                                selectedIndex: skinOpts.firstIndex { $0.0 == model.partnerSkinOverride } ?? 0
+                            ) { idx in
+                                actions.setPartnerSkin(skinOpts[idx].0)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(T("搭子性格", "Partner Personality"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(uiInkSecondary)
+                            let persOpts: [(String?, String)] = [
+                                (nil, T("自动反差", "Auto")),
+                                (CatPersonality.aloof.rawValue, T("高冷", "Aloof")),
+                                (CatPersonality.curious.rawValue, T("好奇", "Curious")),
+                                (CatPersonality.clingy.rawValue, T("粘人", "Clingy")),
+                                (CatPersonality.lazy.rawValue, T("懒猫", "Lazy")),
+                                (CatPersonality.chaotic.rawValue, T("跑酷", "Chaotic"))
+                            ]
+                            segmentedBar(
+                                items: persOpts.map { $0.1 },
+                                selectedIndex: persOpts.firstIndex { $0.0 == model.partnerPersonalityOverride } ?? 0
+                            ) { idx in
+                                actions.setPartnerPersonality(persOpts[idx].0)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(T("搭子配饰（共享解锁池）", "Partner Accessory (Shared Unlocks)"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(uiInkSecondary)
+                            accessoryGrid(selected: model.partnerAccessory, isPartner: true)
+                        }
                     }
                 }
             }
@@ -664,7 +869,96 @@ struct CatSettingsRootView: View {
 
     // MARK: - Tab 3: Play & About
     private var playAboutTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let eggs: [(id: String, icon: String, title: String, hint: String, comment: String)] = [
+            ("WindowMagnet", "🧲", T("窗沿磁吸", "Window Magnet"), T("拎起小猫靠近窗口顶边轻轻放下", "Hold cat gently near a window top edge"), T("啪嗒稳稳落窗，像一块小猫磁铁", "Snapped onto the ledge like a magnet")),
+            ("WindowPopUp", "🚀", T("颠猫弹簧", "Window Bounce"), T("把停着小猫的窗口快速往上推", "Shove a window upward with a cat on top"), T("连猫带窗一起起飞，落地还弹一下", "Launched sky-high with a springy landing")),
+            ("LiquidPancake", "🥞", T("流体猫饼", "Liquid Pancake"), T("慢慢把窗口顶到屏幕最上沿挤压", "Press a perched cat toward the top edge"), T("猫是液体做的，压扁还能 duang 回弹", "Cats are liquid — squished & bounced back")),
+            ("PaperGameOver", "📄", T("纸片复活", "Paper Revive"), T("窗口把猫彻底压扁时会发生什么？", "What happens if a window squishes it flat?"), T("拍成 2D 纸片也挡不住本喵原地复活", "Flattened to paper, yet respawned cleanly")),
+            ("FlingBite", "😤", T("甩飞反咬", "Fling & Bite"), T("高速横向猛甩停着小猫的窗口", "Fling a window sideways with a cat perched"), T("敢甩本喵？记仇冲回来啃一口鼠标", "Dared to fling it? Ran back to chomp")),
+            ("PortalHop", "🌀", T("空间猫洞", "Portal Hop"), T("静置小猫一会儿，看它去远方休息", "Let it wander far away to take a nap"), T("钻进金色猫洞瞬移，比走路快多了", "Dove right through a golden cat portal")),
+            ("TreatLick", "🍖", T("喵条炫光", "Treat Feast"), T("用顶部按钮掏出猫条耐心喂到底", "Offer a treat stick till it's finished"), T("吧唧吧唧舔光光，开心到原地呼噜", "Licked spotless and purred in pure bliss")),
+            ("LaserHunt", "🔴", T("迷失红点", "Laser Hunt"), T("打开激光笔陪它追一会儿再关灯", "Play with the laser dot, then turn it off"), T("灯一关原地歪头：小红点飞哪去啦？", "Lights off! Tilted head searching for it")),
+            ("CatBoxPlay", "🏡", T("温暖猫窝", "Cozy Cat Bed"), T("拎起小猫放进角落猫窝，或点击猫窝与它互动", "Carry your cat into the corner bed, or click the bed to interact"), T("拎回猫窝安心打盹，才是桌面的正确打开方式", "Tucked into a cozy bed — the proper way to nap on desktop")),
+            ("EdgePeekaboo", "👀", T("门框躲猫猫", "Edge Peekaboo"), T("静待一会儿，留意屏幕左右边缘的小动静", "Wait quietly and watch the left/right edges"), T("探头偷瞄被抓包啦，咻地缩回去再偷看一眼", "Caught peeking! Zipped back for one more glance")),
+            ("YarnBallSoccer", "🧶", T("桌面足球队", "Yarn Soccer"), T("用顶部按钮扔出毛线球让小猫自己踢着玩", "Toss a yarn ball for autonomous batting"), T("一巴掌拍飞又追回来，双猫还能踢友谊赛", "Batted across windows and chased right back!")),
+            ("MidnightCompanion", "🌙", T("深夜守夜人", "Night Watch"), T("在深夜 21:30–05:30 或开启始终暖光陪伴", "Keep company 21:30–05:30 or turn on Warm Lamp"), T("柔柔小夜灯亮起，有猫陪你熬夜超安心", "A soft desk-lamp glow makes late nights cozy")),
+            ("ClipboardCourier", "🐟", T("代码搬运工", "Code Courier"), T("按下 Cmd+C 再 Cmd+V 让小猫叼着小鱼干替你搬运", "Press Cmd+C then Cmd+V to let your cat carry a mini fish"), T("复制时小猫嘴里横叼一条小鱼干替你搬运，粘贴时潇洒甩给你", "Carries a mini fish crosswise on copy and flicks it on paste")),
+            ("GlassBoop", "🐾", T("打破次元壁", "Fourth Wall Boop"), T("等待小猫贴近屏幕玻璃，或从菜单点贴贴屏幕", "Wait for a close-up, or trigger Press on Screen"), T("哈一口白雾，再按上一枚粉嫩梅花印", "Fogged the glass and left a pink plum paw print")),
+            ("FishTugOfWar", "🐟", T("鱼干拔河赛", "Fish Tug-of-War"), T("从状态栏或猫窝右键扔出一条金色大鱼干", "Toss a golden dried fish from the menu"), T("只要鱼干够大，两只猫能原地拔河扯两半", "One giant golden fish, two tug-of-war champions!")),
+            ("SpiderRighting", "🕷️", T("牛顿已下线", "Gravity Offline"), T("从状态栏或猫窝右键触发蜘蛛猫爬墙翻正", "Trigger Spider Cat climb from the menu"), T("爬墙倒挂天花板，松爪空中 180° 优雅翻正", "Wall climb, ceiling walk & mid-air 180° righting!"))
+        ]
+        let foundCount = eggs.filter { model.discoveredEggs.contains($0.id) }.count
+
+        return VStack(alignment: .leading, spacing: 14) {
+            modernCard(
+                T("📖 桌面彩蛋图鉴", "📖 Discovery Log"),
+                hint: T("静默收集 · 每解锁 +3🐟", "Silent unlocks · +3🐟 each"),
+                trailingBadge: T("已发现 \(foundCount) / 16", "\(foundCount) / 16")
+            ) {
+                VStack(spacing: 8) {
+                    ForEach(0..<8, id: \.self) { row in
+                        HStack(spacing: 10) {
+                            ForEach(0..<2, id: \.self) { col in
+                                let egg = eggs[row * 2 + col]
+                                let unlocked = model.discoveredEggs.contains(egg.id)
+                                HStack(alignment: .center, spacing: 10) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .fill(unlocked ? Color(red: 1.0, green: 0.945, blue: 0.800) : Color.white.opacity(0.75))
+                                            .frame(width: 34, height: 34)
+                                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(unlocked ? uiAccentAmber.opacity(0.32) : uiBorderHairline, lineWidth: 0.9))
+                                        Text(unlocked ? egg.icon : "？")
+                                            .font(.system(size: unlocked ? 16 : 15, weight: .bold))
+                                            .foregroundColor(unlocked ? uiInkPrimary : uiInkMuted)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2.5) {
+                                        HStack(spacing: 4) {
+                                            Text(unlocked ? egg.title : T("未发现彩蛋", "Undiscovered"))
+                                                .font(.system(size: 11.5, weight: .bold))
+                                                .foregroundColor(unlocked ? uiInkPrimary : uiInkSecondary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 2)
+                                            if unlocked {
+                                                Text("✓")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundColor(Color(red: 0.086, green: 0.639, blue: 0.290))
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Capsule().fill(Color(red: 0.886, green: 0.969, blue: 0.914)))
+                                            } else {
+                                                Text("+3🐟")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundColor(uiInkMuted)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Capsule().fill(Color.white.opacity(0.85)))
+                                                    .overlay(Capsule().stroke(uiBorderHairline, lineWidth: 0.7))
+                                            }
+                                        }
+                                        Text(unlocked ? egg.comment : egg.hint)
+                                            .font(.system(size: 10))
+                                            .foregroundColor(unlocked ? uiInkSecondary : uiInkMuted)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minHeight: 58)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10.5)
+                                        .fill(unlocked ? Color(red: 1.0, green: 0.976, blue: 0.922) : uiSurfaceSubtle)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10.5)
+                                        .stroke(unlocked ? uiAccentAmber.opacity(0.42) : uiBorderHairline.opacity(0.9), lineWidth: unlocked ? 1.15 : 1)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             modernCard(T("玩法试玩与真实触发手势", "Actions & Real Triggers"), hint: T("点击即刻演示（隐藏时自动唤出）", "Click to demo (auto-shows if hidden)")) {
                 let actionsList: [(Int, String, String)] = [
                     (0, T("扭屁股扑跳", "Pounce"), T("中距来回晃鼠标", "Wiggle cursor mid-range")),
@@ -856,6 +1150,140 @@ struct CatSettingsRootView: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? uiAccentInk : uiBorderHairline, lineWidth: selected ? 1.8 : 1))
         }
         .buttonStyle(PlainButtonStyle())
+    }
+
+    private var catBedSkinGrid: some View {
+        let skins = CatBedSkin.allCases
+        return VStack(spacing: 8) {
+            ForEach(0..<2, id: \.self) { row in
+                HStack(spacing: 9) {
+                    ForEach(0..<2, id: \.self) { col in
+                        let idx = row * 2 + col
+                        if idx < skins.count {
+                            let bed = skins[idx]
+                            let sel = (model.catBedSkin == bed)
+                            let price = bed.fishPrice
+                            let unlocked = bed.isFreeByDefault || model.unlockedBedSkins.contains(bed.rawValue)
+                            let canAfford = model.fishTreats >= price
+                            let badgeText: String = {
+                                if sel { return T("使用中", "Active") }
+                                if bed.isFreeByDefault { return T("免费", "Free") }
+                                if unlocked { return T("已解锁", "Owned") }
+                                return "🔒 \(price)🐟"
+                            }()
+                            let badgeBg: Color = sel
+                                ? Color.white.opacity(0.20)
+                                : (unlocked ? Color(red: 0.886, green: 0.969, blue: 0.914) : (canAfford ? uiAccentAmberSoft : Color.white.opacity(0.9)))
+                            let badgeFg: Color = sel
+                                ? .white
+                                : (unlocked ? Color(red: 0.086, green: 0.639, blue: 0.290) : (canAfford ? uiAccentAmber : uiInkMuted))
+                            let badgeStroke: Color = sel
+                                ? Color.white.opacity(0.35)
+                                : (unlocked ? Color(red: 0.086, green: 0.639, blue: 0.290).opacity(0.28) : (canAfford ? uiAccentAmber.opacity(0.35) : uiBorderHairline))
+                            Button(action: { actions.selectOrUnlockBedSkin(bed) }) {
+                                HStack(spacing: 9) {
+                                    Group {
+                                        if let preview = CatBedSdfBaker.bakePreview(skin: bed, width: 96, height: 80) {
+                                            Image(nsImage: preview)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .aspectRatio(contentMode: .fit)
+                                                .padding(2)
+                                        } else {
+                                            Text(bed.iconEmoji)
+                                                .font(.system(size: 18))
+                                        }
+                                    }
+                                    .frame(width: 44, height: 38)
+                                    .background(RoundedRectangle(cornerRadius: 8).fill(sel ? Color.white.opacity(0.18) : Color.white))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? Color.white.opacity(0.28) : uiBorderHairline, lineWidth: 0.9))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bed.localizedShortTitle(isChinese: model.isChinese))
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundColor(sel ? .white : uiInkPrimary)
+                                            .lineLimit(1)
+                                        Text(bed.localizedDisplayName(isChinese: model.isChinese))
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(sel ? Color.white.opacity(0.82) : uiInkMuted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(badgeText)
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundColor(badgeFg)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(badgeBg))
+                                        .overlay(Capsule().stroke(badgeStroke, lineWidth: 0.8))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: 58)
+                                .background(RoundedRectangle(cornerRadius: 10.5).fill(sel ? uiAccentInk : uiSurfaceSubtle))
+                                .overlay(RoundedRectangle(cornerRadius: 10.5).stroke(sel ? uiAccentInk : uiBorderHairline.opacity(0.9), lineWidth: sel ? 1.4 : 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func accessoryGrid(selected: CatAccessory, isPartner: Bool) -> some View {
+        let items: [(CatAccessory, String, String)] = [
+            (.none, "nosign", T("裸猫", "None")),
+            (.bellCollar, "bell.fill", T("红铃铛", "Bell")),
+            (.scarf, "wind", T("薄荷围巾", "Scarf")),
+            (.sunglasses, "eyeglasses", T("飞行墨镜", "Shades")),
+            (.pinkBow, "gift.fill", T("樱花结", "Bow")),
+            (.tangerine, "sun.max.fill", T("小橘子", "Citrus")),
+            (.crown, "crown.fill", T("小皇冠", "Crown")),
+            (.headphones, "headphones", T("小耳机", "Phones"))
+        ]
+        return VStack(spacing: 8) {
+            ForEach(0..<2, id: \.self) { row in
+                HStack(spacing: 9) {
+                    ForEach(0..<4, id: \.self) { col in
+                        let item = items[row * 4 + col]
+                        let sel = (selected == item.0)
+                        let price = item.0.fishPrice
+                        let unlocked = (price == 0) || model.unlockedAccessories.contains(item.0.rawValue)
+                        let canAfford = model.fishTreats >= price
+                        Button(action: { actions.unlockOrSelectAccessory(item.0, isPartner) }) {
+                            ZStack(alignment: .topTrailing) {
+                                VStack(spacing: 5) {
+                                    Image(systemName: item.1)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(sel ? .white : (unlocked ? uiInkSecondary : uiInkMuted))
+                                    Text(item.2)
+                                        .font(.system(size: 11, weight: sel ? .semibold : .regular))
+                                        .foregroundColor(sel ? .white : (unlocked ? uiInkPrimary : uiInkSecondary))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 54)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(sel ? uiAccentInk : uiSurfaceSubtle))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(sel ? uiAccentInk : uiBorderHairline.opacity(0.85), lineWidth: 1))
+
+                                if !unlocked {
+                                    Text("🔒\(price)🐟")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(canAfford ? uiAccentAmber : uiInkMuted)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(canAfford ? uiAccentAmberSoft : Color.white.opacity(0.9)))
+                                        .overlay(Capsule().stroke(canAfford ? uiAccentAmber.opacity(0.35) : uiBorderHairline, lineWidth: 0.8))
+                                        .padding(4)
+                                }
+                            }
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+            }
+        }
     }
 
     private func segmentedBar(items: [String], selectedIndex: Int, onSelect: @escaping (Int) -> Void) -> some View {

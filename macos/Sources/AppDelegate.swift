@@ -3,43 +3,9 @@ import ApplicationServices
 import UniformTypeIdentifiers
 import Carbon
 
-// MARK: - Overlay View
-
-final class CatCanvasView: NSView {
-    var drawHandler: ((CGContext, CGRect) -> Void)?
-    var onMouseDown: ((NSPoint) -> Void)?
-    var onMouseUp: (() -> Void)?
-
-    override var isOpaque: Bool { false }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?(NSEvent.mouseLocation)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        // Keep drag strictly consumed by the cat panel so it never leaks to underlying apps (e.g. Figma)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        onMouseUp?()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.clear(bounds)
-        drawHandler?(ctx, bounds)
-    }
-}
-
-// MARK: - Main App Delegate
+// MARK: - Main App Delegate (Shared Global Host for Dual Independent CatActors)
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let canvasPx: CGFloat = 220
-
-    private var panel: NSPanel!
-    private var canvasView: CatCanvasView!
     private var statusItem: NSStatusItem!
     private var tickTimer: Timer?
     private var globalMonitor: Any?
@@ -47,9 +13,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
     private let volumeWatcher = VolumeWatcher()
-    private let sdfRenderer = CatSdfRenderer()
+    private let musicWatcher = MusicOutputWatcher()
+    private let caretTracker = AXCaretTracker()
+    private let windowSnapshotCache = SharedWindowSnapshotCache()
+    private let treatStick = TreatStickController()
+    private let laserDot = LaserDotController()
+    private let yarnBall = YarnBallController()
+    private let clipParcel = ClipParcelController()
+    private let screenGlass = ScreenGlassController()
+    private let fishTug = FishTugController()
+    private let weatherOverlay = WeatherOverlayController()
+    private let catBox = CatBoxController()
 
-    // State & Settings
+    // Two completely equal, independent living CatActor instances
+    private var primaryCat: CatActor!
+    private var partnerCat: CatActor!
+    // Centralized Z-order arbitration: only orderFrontRegardless() when topCat changes or restoring from hidden!
+    private weak var topCat: CatActor?
+
+    // Shared Settings
     private var isChinese: Bool = true
     private var skin: CatSkin = .siamese
     private var accessory: CatAccessory = .none
@@ -58,244 +40,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var savedCustomSkinName: String?
     private var followMode: FollowMode = .yarnChase
     private var personality: CatPersonality = .curious
-    private var moodIgnoreTimer: CGFloat = 0
-    private var aloofRejectPet: Bool = false
-    private var wasCursorOnCat: Bool = false
-    private var aloofDodgeCooldown: CGFloat = 0
-    private var zoomiesCooldown: CGFloat = 8.0
-    private var zoomiesActiveTimer: CGFloat = 0
-    private var zoomiesVx: CGFloat = 0
-    private var zoomiesVy: CGFloat = 0
     private var scale: CGFloat = 0.78
     private var soundEnabled: Bool = false
     private var keyboardEnabled: Bool = true
+    private var musicVibeEnabled: Bool = true
     private var fatigueEnabled: Bool = true
     private var dualCatEnabled: Bool = false
     private var partnerSkinOverride: String? = nil // nil = Smart Auto-Pair (Siamese <-> DarkTabby)
+    private var partnerPersonalityOverride: String? = nil // nil / "auto" = contrast pair
+    private var partnerAccessory: CatAccessory = .none
     private var perchEnabled: Bool = true
+    private var catBoxEnabled: Bool = true
+    private var catBoxXRatio: CGFloat = 0.80
+    private var catBedSkin: CatBedSkin = .cloudCushion
+    private var catBedLayout: CatBedLayout = .auto
+    private var unlockedBedSkins: Set<String> = [CatBedSkin.cloudCushion.rawValue]
+    private var bedMagnetPrimary: Bool = false
+    private var bedMagnetPartner: Bool = false
+    private var nightGlowMode: String = "auto" // "auto" | "on" | "off"
+    private var weatherMode: String = "off" // "off" | "rain" | "snow" | "firefly" | "auto"
+    private var nightWarmth: Float = 0
+    private var nightEggAccumSec: CGFloat = 0
     private var shooEnabled: Bool = true
     private var autoHideFullscreen: Bool = true
     private var fullClickThrough: Bool = false
-    private var pressOwnedByCat: Bool = false
-    private var partnerReactionGen: Int = 0
+    private var autoBigEggsEnabled: Bool = false
+    private var showBones: Bool = false
+    private var paused: Bool = false
+    private var hiddenForFullscreen: Bool = false
+    private var lastFullscreenCheck: TimeInterval = 0
     private var lastAccessibilityTrusted: Bool = false
     private var lastInputMonitoringTrusted: Bool = false
     private var permPollTick: Int = 0
     private var resettingPermissions: Bool = false
-    private var lockedWorkArea: CGRect? = nil
-    private var hiddenForFullscreen: Bool = false
-    private var lastFullscreenCheck: TimeInterval = 0
-    private var showBones: Bool = false
-    private var paused: Bool = false
-    private var stamina: CGFloat = 1.0
-    private var isExhausted: Bool = false
-    private var partnerCat: PartnerCatController?
-    private var perchPhase: Int = 0 // 0 = None, 1 = WalkingToPerch, 2 = Perched, 3 = Pre-leave telegraph
-    private var perchX: CGFloat = 0
-    private var perchY: CGFloat = 0
-    private var perchYawDeg: CGFloat = 38
-    private var perchSitTimer: CGFloat = 0
-    private var perchRestBudget: CGFloat = 28
-    private var awakePlayBudget: CGFloat = 32
-    private var perchIdleBudget: CGFloat = 12
-    private var perchNapBudget: CGFloat = 18
-    private var floorNapBudget: CGFloat = 11
-    private var perchWalkSpeed: CGFloat = 150
-    private var perchPrepTimer: CGFloat = 0
-    private var lastCursorNearTime: CGFloat = -999
-    private var perchTeaseWake: CGFloat = 0
-    private var awakeSessionTimer: CGFloat = 0
-    private var lastUserActivityTime: CGFloat = 0
-    private var perchDropStickyTimer: CGFloat = 0
-    private var perchTravelMode: Int = 0 // 0=None, 1=Hop, 2=PortalDiveIn, 3=PortalPopOut
-    private var perchTravelToSelfPlay: Bool = false
-    private var perchTravelTargetWindow: Bool = false
-    private var perchTravelTimer: CGFloat = 0
-    private var perchTravelDuration: CGFloat = 0.36
-    private var perchStartX: CGFloat = 0
-    private var perchStartY: CGFloat = 0
-    private var perchPortalOpen: CGFloat = 0
-    private var perchPortalCatSink: CGFloat = 0
-    private var perchPortalCatVisible: Bool = true
-    private var carrySnapActive: Bool = false
-    private var carrySnapWindowID: CGWindowID? = nil
-    private var carrySnapRect: CGRect = .zero
-    private var carrySnapX: CGFloat = 0
-    private var carrySnapY: CGFloat = 0
-    private var carrySnapWorkArea: NSRect = .zero
-    private var carrySnapSettling: Bool = false
-    private var carrySnapSettleTimer: CGFloat = 0
-    private var carrySnapStartX: CGFloat = 0
-    private var carrySnapStartY: CGFloat = 0
-    private let windowAnchor = WindowAnchorTracker()
-    private var selfPlayMode: Bool = false
-    private var selfPlayHomeX: CGFloat = 0
-    private var selfPlayHomeY: CGFloat = 0
-    private var selfPlayMinX: CGFloat = 0
-    private var selfPlayMaxX: CGFloat = 0
-    private var selfPlayWalkX: CGFloat = 0
-    private var selfPlayAct: Int = 0
-    private var selfPlayActTimer: CGFloat = 0
-    private var selfPlayActElapsed: CGFloat = 0
-    private var selfPlayYawDeg: CGFloat = 38
-    private var selfPlayWakeAccum: CGFloat = 0
-    private var scruffPending: Bool = false
-    private var scruffPressX: CGFloat = 0
-    private var scruffPressY: CGFloat = 0
-    private var scruffHoldTime: CGFloat = 0
-    private var carryPhase: Int = 0 // 0 = None, 1 = Carried by scruff, 2 = Falling
-    private var carrySwing: CGFloat = 0
-    private var carrySwingVel: CGFloat = 0
-    private var fallLandY: CGFloat = 0
-    private var fallLandWindowID: CGWindowID? = nil
-    private var fallLandWindowRect: CGRect? = nil
-    private var fallReturnToPerch: Bool = false
-    private var fallExcludeWindowID: CGWindowID? = nil
-    private var fallBounceCount: Int = 0
-    private var fallPeakY: CGFloat = 0
-    private var fallSurfaceY: CGFloat = 0
-    private var fallMaxDropHeight: CGFloat = 0
-    private var fallSkipHighDropAnger: Bool = false
-    private var squeezeTarget: CGFloat = 0
-    private var squeezeVisual: CGFloat = 0
-    private var squeezeVel: CGFloat = 0
-    private var crushPhase: Int = 0 // 0=None, 1=Flat2D, 2=FlutterFall, 3=CreamBoom, 4=PauseAndRevive
-    private var crushTimer: CGFloat = 0
-    private var crushCooldown: CGFloat = 0
-    private var haloTimer: CGFloat = 0
-    private var crushWorkArea: NSRect = .zero
-    private var crushBoomX: CGFloat = 0
-    private var crushBoomY: CGFloat = 0
-    private var paperCatImage: CGImage? = nil
-    private var paperCatDirty: Bool = true
-    private var anchorHopY: CGFloat = 0
-    private var anchorHopVy: CGFloat = 0
-    private var prevAnchorWinUpSpeed: CGFloat = 0
-    private var flingPhase: Int = 0 // 0=None, 1=Airborne, 2=LandCrouch, 3=AngryDash, 4=Bite, 5=Retreat, 6=GiveUpHuff
-    private var flingTimer: CGFloat = 0
-    private var flingCooldown: CGFloat = 0
-    private var flingWorkArea: NSRect = .zero
-    private var flingRetreatX: CGFloat = 0
-    private var flingRetreatY: CGFloat = 0
-    private var flingRetreatRetries: Int = 0
-    private var flingPostPassThrough: Bool = false
-    private var flingBiteYawDeg: CGFloat = 0
-    private var landSquash: CGFloat = 0
-    private var brakeAmount: Float = 0
-    private var chaseRunDist: CGFloat = 0
-    private var chaseRunTime: CGFloat = 0
-    private var chasePeakSpeed: CGFloat = 0
-    private var skidPhase: Int = 0
-    private var skidTimer: CGFloat = 0
-    private var skidDirX: CGFloat = 1
-    private var skidDirY: CGFloat = 0
-    private var skidSpeed: CGFloat = 0
-    private var skidFriction: CGFloat = 6.0
-    private var skidIntensity: Float = 0
-    private var skidAnchorMouseX: CGFloat = 0
-    private var skidAnchorMouseY: CGFloat = 0
-    private var petHoverTime: CGFloat = 0
-    private var landPauseTimer: CGFloat = 0
-    private var headSquash: CGFloat = 0
-    private var scrollPassTimer: CGFloat = 0
-    private var shooPhase: Int = 0 // 0 = Normal, 1 = Scampering to corner, 2 = Corner nap
-    private var shooX: CGFloat = 0
-    private var shooY: CGFloat = 0
-    private var shooSitTimer: CGFloat = 0
-    private var shooCooldown: CGFloat = 0
-    private var pouncePhase: Int = 0 // 0 = None, 1 = Crouch + Butt-Wiggle, 2 = Parabolic Leap
-    private var pounceTimer: CGFloat = 0
-    private var pounceDuration: CGFloat = 0.85
-    private var pounceCooldown: CGFloat = 0
-    private var pounceTeaseAccum: CGFloat = 0
-    private var pounceStartX: CGFloat = 0
-    private var pounceStartY: CGFloat = 0
-    private var pounceEndX: CGFloat = 0
-    private var pounceEndY: CGFloat = 0
-    private var pounceArcHeight: CGFloat = 0
-    private var pounceArcLift: CGFloat = 0
-    private var pounceForcedDemo: Bool = false
-    private var lastTeaseDx: CGFloat = 0
-    private var lastTeaseDy: CGFloat = 0
-    private var availableRelease: ReleaseInfo?
-    private var updateCheckRunning: Bool = false
-    private var updateInstalling: Bool = false
-    private var updateStatusLabel: String? = nil
-    private var periodicUpdateTimer: Timer? = nil
-    private var settingsWC: SettingsWindowController?
 
-    // Physics & Animation
+    // Shared Input & Frame Sampling State
     private var lastTime: TimeInterval = CACurrentMediaTime()
-    private var catX: CGFloat = 0
-    private var catY: CGFloat = 0
-    private var catVx: CGFloat = 0
-    private var catVy: CGFloat = 0
-    private var approachDirX: CGFloat = 0.56
-    private var approachDirY: CGFloat = -0.83
-    private var isChasing: Bool = false
-    private var chasePendingTime: CGFloat = 0
-    private var fastFlickCooldown: CGFloat = 0
-    private var mouseCalmTime: CGFloat = 0
-    private var settlingCircle: Bool = false
-    private var didSettleCircle: Bool = false
-    private var settleTime: CGFloat = 0
-    private var settleStartAng: CGFloat = 0
-    private var settleSweepAng: CGFloat = 0
-    private var settleRadius: CGFloat = 52
-    private var teaseTimer: CGFloat = 0
-    private var petRubAccum: CGFloat = 0
-    private var petSoundCooldown: CGFloat = 0
-    private var lungeAmount: CGFloat = 0
-    private var lungeDirX: CGFloat = 0
-    private var lungeDirY: CGFloat = 0
-    private var lookTargetX: Float = 0
-    private var lookTargetY: Float = 0
-    private var catSpeedSmooth: CGFloat = 0
-    private var targetX: CGFloat = 0
-    private var targetY: CGFloat = 0
-    private var facingX: CGFloat = 1
-    private var facingAccumX: CGFloat = 0
-    private var yawDeg: CGFloat = 22
-    private var targetYawDeg: CGFloat = 22
-    private var runHeadingHoldTimer: CGFloat = 0
-    private var anchorOnLeft: Bool = false
-    private var anchorAbove: Bool = false
-    private var anchorOffsetX: CGFloat = 28
-    private var anchorOffsetY: CGFloat = -45
-    private var mouseSpeedSmooth: CGFloat = 0
-    private var walkPhase: Float = 0
-    private var rollAngle: CGFloat = 0
-    private var rollVel: CGFloat = 0
-    private var state: CatState = .idle
-    private var stateTime: CGFloat = 0
-    private var globalTime: CGFloat = 0
-    private var idleSeconds: CGFloat = 0
-    private var overrideDuration: CGFloat = 0
-    private var meowBubbleTimer: CGFloat = 0
     private var lastVolumeScalar: Float = 0.5
     private var tickCount: Int = 0
-    private var blendedPose: Pose3D = Pose3D.rest()
-
-    // Interaction counters
     private var leftDown: Bool = false
     private var dragAccumDist: CGFloat = 0
+    private var lastTargetX: CGFloat = 0
+    private var lastTargetY: CGFloat = 0
+    private var mouseSpeedSmooth: CGFloat = 0
+    private var mouseCalmTime: CGFloat = 0
+    private var socialSkitCooldown: CGFloat = CGFloat.random(in: 28.0...48.0)
+    private var socialSkitActive: Int = 0
+    private var socialSkitTimer: CGFloat = 0
+    private var peekabooCooldown: CGFloat = CGFloat.random(in: 45.0...85.0)
+    private var screenGlassCooldown: CGFloat = CGFloat.random(in: 190.0...260.0)
+    private var fishTugCooldown: CGFloat = CGFloat.random(in: 195.0...285.0)
+    private var spiderCooldown: CGFloat = CGFloat.random(in: 245.0...360.0)
+    private var fishTugPhase: Int = 0 // 0=idle, 1=dash, 2=dualTug, 3=dualRecoil, 4=dualChew, 5=singleShow, 6=singleChew
+    private var fishTugPhaseTimer: CGFloat = 0
+    private var fishTugIsDual: Bool = false
+    private var fishTugLeftSlot: Int = 0
+    private var fishTugEggFired: Bool = false
+    private var musicPlayAccum: CGFloat = 0
+    private var musicStopAccum: CGFloat = 0
+    private var musicVibeActive: Bool = false
+    private var musicBeatPhase: Float = 0
+    private var musicEnergy: Float = 0
+    private var globalIdleSeconds: TimeInterval = 0
+    private var awayPendingWelcome: Bool = false
+    private var lastWelcomeTime: TimeInterval = -999
     private var typingHand: Int = 0
-    private var typingCombo: Int = 0
-    private var typingStrokeCount: Int = 0
-    private var typingComboDecay: CGFloat = 0
-    private let caretTracker = AXCaretTracker()
-    private var typingGazeTimer: CGFloat = 0
-    private var imeAvoidActive: Bool = false
-    private var imeAvoidTargetX: CGFloat = 0
-    private var imeAvoidTargetY: CGFloat = 0
-    private var imeAvoidLineY: CGFloat = 0
-    private var imeAvoidHoldTimer: CGFloat = 0
-    private var imeAvoidIsFallback: Bool = false
-    private let sustainedTypingPerchThreshold: CGFloat = 5.5
-    private var sustainedTypingTimer: CGFloat = 0
-    private var timeSinceLastKey: CGFloat = 99
+    private var fishTreats: Int = 12
+    private var unlockedAccessories: Set<String> = []
+    private var discoveredEggs: Set<String> = []
+    private static let allEggIds: [String] = [
+        "WindowMagnet",
+        "WindowPopUp",
+        "LiquidPancake",
+        "PaperGameOver",
+        "FlingBite",
+        "PortalHop",
+        "TreatLick",
+        "LaserHunt",
+        "CatBoxPlay",
+        "EdgePeekaboo",
+        "YarnBallSoccer",
+        "MidnightCompanion",
+        "ClipboardCourier",
+        "GlassBoop",
+        "FishTugOfWar",
+        "SpiderRighting"
+    ]
+    private var lastDailyFishDate: String = ""
+    private var keystrokeFishAccum: Int = 0
+    private var lastPetFishTime: TimeInterval = -999
+    private var lastEggFishTime: TimeInterval = -999
+    private var treatPurrSoundTimer: CGFloat = 0
+    private var treatHintWorkItem: DispatchWorkItem? = nil
 
-    // Shake detection
+    // Shared Shake & Rapid-Circle Dizzy Detection
     private struct ShakeFlip {
         let time: TimeInterval
         let dist: CGFloat
@@ -310,6 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastSpinDirY: CGFloat = 0
     private var lastShakeTime: TimeInterval = 0
 
+    // Shared Updater & Preferences
+    private var availableRelease: ReleaseInfo?
+    private var updateCheckRunning: Bool = false
+    private var updateInstalling: Bool = false
+    private var updateStatusLabel: String? = nil
+    private var periodicUpdateTimer: Timer? = nil
+    private var settingsWC: SettingsWindowController?
+
     private func T(_ zh: String, _ en: String) -> String {
         isChinese ? zh : en
     }
@@ -320,23 +166,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.setActivationPolicy(.accessory)
         ensureSkinsFolderWithReadme()
         loadSettings()
-        rollAllBehaviorBudgets()
         discoveredSkins = CustomSkinPack.discover(in: skinsDirURL())
         lastAccessibilityTrusted = AXIsProcessTrusted()
         lastInputMonitoringTrusted = CGPreflightListenEventAccess()
 
-        let mouse = NSEvent.mouseLocation
-        anchorOffsetX = 36 * scale
-        anchorOffsetY = -58 * scale
-        targetX = mouse.x
-        targetY = mouse.y
-        lastMouseX = mouse.x
-        catX = mouse.x + anchorOffsetX
-        catY = mouse.y + anchorOffsetY
+        primaryCat = CatActor(slotIndex: 0, windowSnapshotCache: windowSnapshotCache)
+        partnerCat = CatActor(slotIndex: 1, windowSnapshotCache: windowSnapshotCache)
+        wireActorCallbacks(primaryCat)
+        wireActorCallbacks(partnerCat)
+        wireCatBoxCallbacks()
+        screenGlass.onCatRestored = { [weak self] slot in
+            guard let self = self else { return }
+            if slot == 0, let p = self.primaryCat {
+                p.setScreenGlassHidden(false)
+                if !self.paused && !self.hiddenForFullscreen {
+                    self.bringCatToFront(p, force: true)
+                }
+            } else if slot == 1, let s = self.partnerCat {
+                s.setScreenGlassHidden(false)
+                if !self.paused && !self.hiddenForFullscreen && self.dualCatEnabled {
+                    self.bringCatToFront(s, force: true)
+                }
+            }
+        }
+        screenGlass.onPawSlapped = { [weak self] in
+            self?.discoverEgg("GlassBoop")
+        }
+        screenGlass.onEnded = { [weak self] in
+            self?.rebuildMenu()
+        }
 
-        setupOverlayPanel()
-        syncPartnerVisibility()
+        let mouse = NSEvent.mouseLocation
+        lastTargetX = mouse.x
+        lastTargetY = mouse.y
+        lastMouseX = mouse.x
+        lastMouseY = mouse.y
+
+        primaryCat.resetPosition(
+            x: mouse.x + 36 * scale,
+            y: mouse.y - 58 * scale,
+            mouseX: mouse.x,
+            mouseY: mouse.y
+        )
+        syncAllCatSettings()
+
         setupStatusBar()
+
+        // Restore previously chosen custom skin (after statusItem exists!)
+        if let savedName = savedCustomSkinName,
+           let match = discoveredSkins.first(where: { $0.name.caseInsensitiveCompare(savedName) == .orderedSame }) {
+            selectCustomSkin(match, silent: true)
+        }
+
+        applyHostVisibility()
         setupInputMonitors()
         registerGlobalMenuHotKey()
         NotificationCenter.default.addObserver(
@@ -345,25 +227,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onScreenParametersChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
 
         volumeWatcher.onVolumeChanged = { [weak self] vol in
             DispatchQueue.main.async {
-                guard let self = self, !self.paused, !self.hiddenForFullscreen, self.shooPhase == 0, self.flingPhase == 0, self.crushPhase == 0, self.perchTravelMode == 0, !self.carrySnapSettling else { return }
+                guard let self = self, !self.paused, !self.hiddenForFullscreen else { return }
                 self.lastVolumeScalar = vol
-                self.idleSeconds = 0
-                self.triggerState(.meow, duration: 1.15)
-                self.meowBubbleTimer = 1.25
-                self.schedulePartnerReaction(.meow, duration: 1.05)
-                if self.soundEnabled {
-                    CatSound.shared.playMeow(volumeScalar: vol, customWavURL: self.customSkin?.customMeowWavURL)
+                self.syncAllCatSettings()
+                self.primaryCat.notifyVolumeMeow(volumeScalar: vol, delay: 0, playSound: true)
+                if self.dualCatEnabled && self.partnerCat.isVisible {
+                    self.partnerCat.notifyVolumeMeow(volumeScalar: vol, delay: 0.10, playSound: false)
                 }
             }
-        }
-
-        // Restore previously chosen custom skin
-        if let savedName = savedCustomSkinName,
-           let match = discoveredSkins.first(where: { $0.name.caseInsensitiveCompare(savedName) == .orderedSame }) {
-            selectCustomSkin(match, silent: true)
         }
 
         lastTime = CACurrentMediaTime()
@@ -378,12 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
 
-        // Silent update check 6 seconds after launch
         DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
 
-        // Periodic silent update check every 6 hours
         let updateTimer = Timer(timeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdates(silent: true)
         }
@@ -393,12 +271,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Notch-proof fallback: clicking CatCursor.app again opens the sleek Settings Panel!
         openSettingsWindow()
         return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        treatHintWorkItem?.cancel()
+        if treatStick.isActive {
+            putAwayCatTreat(popOut: false, skipMenuRebuild: true)
+        }
+        if laserDot.isActive {
+            stopLaserMode(confused: false, skipMenuRebuild: true)
+        }
+        if yarnBall.isActive {
+            stopYarnBall(immediate: true, skipMenuRebuild: true)
+        }
+        clipParcel.hideImmediate()
+        screenGlass.onCatRestored = nil
+        screenGlass.onPawSlapped = nil
+        screenGlass.onEnded = nil
+        screenGlass.cancelImmediate()
+        stopFishTug(skipMenuRebuild: true)
+        weatherOverlay.hideImmediate()
+        catBox.hideImmediate()
         NotificationCenter.default.removeObserver(self)
         tickTimer?.invalidate()
         periodicUpdateTimer?.invalidate()
@@ -411,6 +306,715 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func onAppDidBecomeActive(_ notification: Notification) {
         refreshPermissions()
+    }
+
+    @objc private func onScreenParametersChanged(_ notification: Notification) {
+        if yarnBall.isActive {
+            stopYarnBall(immediate: true)
+        }
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        stopFishTug(skipMenuRebuild: true)
+        weatherOverlay.refreshScreenGeometry()
+        if let p = primaryCat { p.cancelPeekaboo(snapInside: true); p.cancelSpiderRighting(snapInside: true) }
+        if let s = partnerCat { s.cancelPeekaboo(snapInside: true); s.cancelSpiderRighting(snapInside: true) }
+        catBox.refreshPlacement()
+        syncInBedCatPositions()
+        syncCatBoxZOrder()
+    }
+
+    private func syncInBedCatPositions() {
+        if let p = primaryCat, p.isInBox {
+            let seat = catBox.slotSeat(slotIndex: p.boxSlotIndex)
+            p.syncBoxPosition(seatX: seat.x, seatY: seat.y, centerX: catBox.centerWorldX, rimY: catBox.rimWorldY)
+        }
+        if let s = partnerCat, dualCatEnabled && s.isInBox {
+            let seat = catBox.slotSeat(slotIndex: s.boxSlotIndex)
+            s.syncBoxPosition(seatX: seat.x, seatY: seat.y, centerX: catBox.centerWorldX, rimY: catBox.rimWorldY)
+        }
+    }
+
+    private func occupiedBedSlots(excluding excludedCat: CatActor? = nil) -> Set<Int> {
+        var occupied = Set<Int>()
+        if let p = primaryCat, p !== excludedCat, p.isVisible, (p.boxPhase == 1 || p.boxPhase == 2 || p.boxPhase == 3) {
+            occupied.insert(p.boxSlotIndex)
+        }
+        if dualCatEnabled, let s = partnerCat, s !== excludedCat, s.isVisible, (s.boxPhase == 1 || s.boxPhase == 2 || s.boxPhase == 3) {
+            occupied.insert(s.boxSlotIndex)
+        }
+        return occupied
+    }
+
+    private func wakeAllCatsFromBed() {
+        if let p = primaryCat, p.isInBox || p.boxPhase == 1 {
+            p.exitBox(hop: true)
+        }
+        if dualCatEnabled, let s = partnerCat, s.isInBox || s.boxPhase == 1 {
+            s.exitBox(hop: true)
+        }
+    }
+
+    private func isBedSkinUnlocked(_ s: CatBedSkin) -> Bool {
+        return s.isFreeByDefault || unlockedBedSkins.contains(s.rawValue)
+    }
+
+    @discardableResult
+    private func selectOrUnlockBedSkin(_ s: CatBedSkin) -> Bool {
+        if !isBedSkinUnlocked(s) {
+            let price = s.fishPrice
+            guard fishTreats >= price else {
+                showTransientTreatHint(T("小鱼干不足（需要 \(price) 🐟），摸摸头或打字就能攒啦", "Need \(price) 🐟 — pet or type to earn more"))
+                return false
+            }
+            fishTreats -= price
+            unlockedBedSkins.insert(s.rawValue)
+        }
+        catBedSkin = s
+        syncCatBoxConfiguration()
+        syncInBedCatPositions()
+        saveSettings()
+        rebuildMenu()
+        return true
+    }
+
+    private func enforceBedCapacity() {
+        let limit = catBox.maxSlots
+        var occupants: [CatActor] = []
+        if let p = primaryCat, p.isVisible && (p.boxPhase == 1 || p.boxPhase == 2 || p.boxPhase == 3) {
+            occupants.append(p)
+        }
+        if dualCatEnabled, let s = partnerCat, s.isVisible && (s.boxPhase == 1 || s.boxPhase == 2 || s.boxPhase == 3) {
+            occupants.append(s)
+        }
+        if limit <= 1 {
+            if occupants.count == 1 {
+                let only = occupants[0]
+                if only.boxSlotIndex != 0 {
+                    let seat0 = catBox.slotSeat(slotIndex: 0)
+                    only.moveToBedSlot(0, seat: seat0, centerX: catBox.centerWorldX, rimY: catBox.rimWorldY)
+                }
+            } else if occupants.count >= 2 {
+                let keeper: CatActor
+                if let pinned = occupants.first(where: { $0.bedPinnedQuiet }) {
+                    keeper = pinned
+                } else if let slotZero = occupants.first(where: { $0.boxSlotIndex == 0 }) {
+                    keeper = slotZero
+                } else {
+                    keeper = occupants[0]
+                }
+                if keeper.boxSlotIndex != 0 {
+                    let seat0 = catBox.slotSeat(slotIndex: 0)
+                    keeper.moveToBedSlot(0, seat: seat0, centerX: catBox.centerWorldX, rimY: catBox.rimWorldY)
+                }
+                for other in occupants where other !== keeper {
+                    other.exitBox(hop: true)
+                }
+            }
+        } else {
+            for c in occupants where c.boxSlotIndex >= limit {
+                c.exitBox(hop: true)
+            }
+        }
+        syncInBedCatPositions()
+    }
+
+    private func setCatBedLayout(_ next: CatBedLayout) {
+        catBedLayout = next
+        syncCatBoxConfiguration()
+        enforceBedCapacity()
+        saveSettings()
+        rebuildMenu()
+    }
+
+    private func buildCatBedMenu() -> NSMenu {
+        let menu = NSMenu()
+        let treatActiveNow = treatStick.isActive && !treatStick.isPopping
+        let treatTitle = treatActiveNow
+            ? T("收起猫条", "Put Away Cat Treat")
+            : T("🍖 喂一根猫条 (2 🐟)", "🍖 Feed Cat Treat (2 🐟)")
+        let treatItem = makeItem(treatTitle) { [weak self] in self?.toggleCatTreat() }
+        if !treatActiveNow && fishTreats < TreatStickController.treatCost {
+            treatItem.isEnabled = false
+        }
+        menu.addItem(treatItem)
+
+        let yarnActiveNow = yarnBall.isActive && !yarnBall.isFadingOut
+        let yarnTitle = yarnActiveNow
+            ? T("⏹ 收起毛线球", "⏹ Put Away Yarn Ball")
+            : T("🧶 扔个毛线球", "🧶 Toss Yarn Ball")
+        menu.addItem(makeItem(yarnTitle) { [weak self] in self?.toggleYarnBall() })
+
+        let laserTitle = laserDot.isActive
+            ? T("⏹ 关闭激光笔", "⏹ Stop Laser Pointer")
+            : T("🔴 激光笔逗猫", "🔴 Laser Pointer")
+        menu.addItem(makeItem(laserTitle) { [weak self] in self?.toggleLaserMode() })
+
+        let glassTitle = screenGlass.isActive
+            ? T("🐾 关闭贴贴屏幕", "🐾 Close Screen Press")
+            : T("🐾 贴贴屏幕", "🐾 Press on Screen")
+        menu.addItem(makeItem(glassTitle, checked: screenGlass.isActive) { [weak self] in self?.toggleScreenGlassShow() })
+        let fishTitle = fishTug.isActive
+            ? T("⏹ 收起大鱼干", "⏹ Put Away Golden Fish")
+            : T("🐟 扔条大鱼干", "🐟 Toss Golden Fish")
+        menu.addItem(makeItem(fishTitle) { [weak self] in self?.toggleFishTug() })
+        menu.addItem(makeItem(T("🕷️ 爬墙翻正", "🕷️ Spider Cat Climb")) { [weak self] in self?.triggerSpiderCat() })
+
+        let weatherRoot = NSMenuItem(title: T("☔ 桌面微气候", "☔ Desktop Micro-Weather"), action: nil, keyEquivalent: "")
+        let weatherSub = NSMenu()
+        for (val, label) in weatherMenuOptions() {
+            weatherSub.addItem(makeItem(label, checked: weatherMode == val) { [weak self] in
+                self?.setWeatherMode(val)
+            })
+        }
+        weatherRoot.submenu = weatherSub
+        menu.addItem(weatherRoot)
+
+        menu.addItem(.separator())
+
+        let skinRoot = NSMenuItem(title: T("🎨 切换猫窝皮肤", "🎨 Cat Bed Skin"), action: nil, keyEquivalent: "")
+        let skinSub = NSMenu()
+        for opt in CatBedSkin.allCases {
+            let unlocked = isBedSkinUnlocked(opt)
+            let base = "\(opt.iconEmoji) \(opt.localizedDisplayName(isChinese: isChinese))"
+            let title = unlocked ? base : "\(base) (🔒 \(opt.fishPrice)🐟)"
+            let item = makeItem(title, checked: catBedSkin == opt) { [weak self] in
+                _ = self?.selectOrUnlockBedSkin(opt)
+            }
+            if !unlocked && fishTreats < opt.fishPrice {
+                item.isEnabled = false
+            }
+            skinSub.addItem(item)
+        }
+        skinRoot.submenu = skinSub
+        menu.addItem(skinRoot)
+
+        let layoutRoot = NSMenuItem(title: T("🏠 猫窝房型", "🏠 Bed Layout"), action: nil, keyEquivalent: "")
+        let layoutSub = NSMenu()
+        let layoutOpts: [(CatBedLayout, String)] = [
+            (.auto, T("自动（跟随单双猫）", "Auto (Follow Single/Dual)")),
+            (.single, T("单人间", "Single Bed")),
+            (.double, T("双人间", "Double Bed"))
+        ]
+        for (val, label) in layoutOpts {
+            layoutSub.addItem(makeItem(label, checked: catBedLayout == val) { [weak self] in
+                self?.setCatBedLayout(val)
+            })
+        }
+        layoutRoot.submenu = layoutSub
+        menu.addItem(layoutRoot)
+
+        menu.addItem(.separator())
+
+        var hasAnyCatInBed = false
+        if let p = primaryCat, p.isVisible && (p.isInBox || p.boxPhase == 1) {
+            hasAnyCatInBed = true
+        }
+        if dualCatEnabled, let s = partnerCat, s.isVisible && (s.isInBox || s.boxPhase == 1) {
+            hasAnyCatInBed = true
+        }
+        if hasAnyCatInBed {
+            menu.addItem(makeItem(T("🐾 叫猫出窝", "🐾 Wake Cat Out of Bed")) { [weak self] in
+                self?.wakeAllCatsFromBed()
+            })
+        }
+
+        menu.addItem(makeItem(T("🙈 隐藏猫窝", "🙈 Hide Cat Bed")) { [weak self] in
+            guard let self = self else { return }
+            self.catBoxEnabled = false
+            self.syncAllCatSettings()
+            self.saveSettings()
+            self.rebuildMenu()
+        })
+
+        return menu
+    }
+
+    private func popupCatBedMenu(at screenPt: NSPoint) {
+        let menu = buildCatBedMenu()
+        menu.popUp(positioning: nil, at: screenPt, in: nil)
+    }
+
+    private func wireCatBoxCallbacks() {
+        catBox.onBoxMoved = { [weak self] in
+            self?.syncInBedCatPositions()
+        }
+        catBox.onBoxDragEnded = { [weak self] ratio in
+            guard let self = self else { return }
+            self.catBoxXRatio = max(0.04, min(0.96, ratio))
+            self.saveSettings()
+        }
+        catBox.onBoxClicked = { [weak self] clickPt in
+            self?.handleCatBoxClicked(at: clickPt)
+        }
+        catBox.onDoubleClickWakeAll = { [weak self] in
+            self?.wakeAllCatsFromBed()
+        }
+        catBox.onRightClickMenu = { [weak self] screenPt in
+            self?.popupCatBedMenu(at: screenPt)
+        }
+        catBox.onBuildContextMenu = { [weak self] in
+            return self?.buildCatBedMenu()
+        }
+    }
+
+    private func handleCatBoxClicked(at clickPt: NSPoint) {
+        guard !paused, !hiddenForFullscreen, catBoxEnabled else { return }
+        guard let pCat = primaryCat, let sCat = partnerCat else { return }
+        let pIn = pCat.isVisible && pCat.isInBox
+        let sIn = dualCatEnabled && sCat.isVisible && sCat.isInBox
+        if pIn || sIn {
+            let activeActor: CatActor
+            let upperPerch: Bool
+            if pIn && sIn {
+                if catBox.skin == .catTree {
+                    let slot0Y = catBox.slotSeat(slotIndex: 0).y
+                    let slot1Y = catBox.slotSeat(slotIndex: 1).y
+                    let clickUpper = clickPt.y >= (slot0Y + slot1Y) * 0.5
+                    let targetSlot = clickUpper ? 0 : 1
+                    activeActor = (pCat.boxSlotIndex == targetSlot) ? pCat : sCat
+                    upperPerch = (activeActor.boxSlotIndex == 0)
+                } else {
+                    activeActor = (abs(clickPt.x - pCat.catX) <= abs(clickPt.x - sCat.catX)) ? pCat : sCat
+                    upperPerch = false
+                }
+            } else {
+                activeActor = pIn ? pCat : sCat
+                upperPerch = (catBox.skin == .catTree) && (!catBox.isDouble || activeActor.boxSlotIndex == 0)
+            }
+            catBox.triggerPokePaw(toward: clickPt, skin: activeActor.skin, upperPerch: upperPerch)
+            if pIn { pCat.reactToBoxPoke(from: clickPt) }
+            if sIn { sCat.reactToBoxPoke(from: clickPt) }
+            discoverEgg("CatBoxPlay")
+        } else {
+            catBox.triggerEmptyWobble()
+            let occupied = occupiedBedSlots()
+            guard let freeSlot = catBox.pickDropSlot(dropPoint: clickPt, occupiedSlots: occupied) else { return }
+            let dP = pCat.isVisible ? hypot(catBox.centerWorldX - pCat.catX, catBox.rimWorldY - pCat.catY) : .greatestFiniteMagnitude
+            let dS = (dualCatEnabled && sCat.isVisible) ? hypot(catBox.centerWorldX - sCat.catX, catBox.rimWorldY - sCat.catY) : .greatestFiniteMagnitude
+            let targetCat: CatActor?
+            if dP <= dS && dP < 460 * scale && pCat.isGroundFree {
+                targetCat = pCat
+            } else if dS < 460 * scale && dualCatEnabled && sCat.isGroundFree {
+                targetCat = sCat
+            } else if dP < 460 * scale && pCat.isGroundFree {
+                targetCat = pCat
+            } else {
+                targetCat = nil
+            }
+            let seat = catBox.slotSeat(slotIndex: freeSlot)
+            targetCat?.attractToEmptyBox(slotIndex: freeSlot, seatX: seat.x, seatY: seat.y, centerX: catBox.centerWorldX, rimY: catBox.rimWorldY)
+        }
+    }
+
+    private func syncCatBoxZOrder() {
+        guard let pCat = primaryCat, let sCat = partnerCat else { return }
+        if catBox.isVisible {
+            var cats: [CatActor] = [pCat]
+            if dualCatEnabled { cats.append(sCat) }
+            let overlayActive = treatStick.isActive || laserDot.isActive || yarnBall.isActive
+            catBox.ensureZOrder(cats: cats, topCat: topCat, treatOrLaserActive: overlayActive)
+        }
+        if yarnBall.isActive {
+            yarnBall.orderFront()
+        }
+        if clipParcel.isActive {
+            clipParcel.orderFront()
+        }
+        if screenGlass.isActive {
+            screenGlass.orderFront()
+        }
+        if fishTug.isActive {
+            fishTug.orderFront()
+        }
+    }
+
+    private func syncCatBoxConfiguration() {
+        let hostHidden = paused || hiddenForFullscreen
+        let blocked = treatStick.isActive || laserDot.isActive || yarnBall.isActive || fishTug.isActive || fullClickThrough
+        let pawSkin: CatSkin = primaryCat?.skin ?? skin
+        catBox.configure(
+            enabled: catBoxEnabled,
+            xRatio: catBoxXRatio,
+            scale: scale,
+            skin: catBedSkin,
+            layout: catBedLayout,
+            dualCatEnabled: dualCatEnabled,
+            pawSkin: pawSkin,
+            hostHidden: hostHidden,
+            interactiveBlocked: blocked
+        )
+        syncInBedCatPositions()
+        syncCatBoxZOrder()
+    }
+
+    private func wireActorCallbacks(_ cat: CatActor) {
+        cat.onRequestFront = { [weak self] target in
+            self?.bringCatToFront(target)
+        }
+        cat.onMouseDownOwned = { [weak self] owner, _ in
+            guard let self = self else { return }
+            self.cancelSocialSkit()
+            self.leftDown = true
+            self.dragAccumDist = 0
+            self.bringCatToFront(owner)
+            let sib: CatActor? = (owner === self.primaryCat) ? self.partnerCat : self.primaryCat
+            sib?.applyIgnoresMouseEvents(true)
+        }
+        cat.onMouseUpReleased = { [weak self] _ in
+            guard let self = self else { return }
+            self.leftDown = false
+            self.dragAccumDist = 0
+        }
+        cat.onStateSummaryChanged = { [weak self] in
+            self?.rebuildMenu()
+        }
+        cat.onPetPurrReward = { [weak self] in
+            self?.handlePetPurrReward()
+        }
+        cat.onEasterEggReward = { [weak self] in
+            self?.handleEasterEggReward()
+        }
+        cat.onEggDiscovered = { [weak self] eggId in
+            self?.discoverEgg(eggId)
+        }
+        cat.onYarnBallBatted = { [weak self] cx, cy, slot in
+            self?.yarnBall.batByCat(fromCatX: cx, fromCatY: cy, catSlot: slot)
+        }
+        cat.onSnowPawPrint = { [weak self] pt, sc in
+            self?.weatherOverlay.addPawPrint(at: pt, scale: sc)
+        }
+        cat.onBoxPhaseChanged = { [weak self] changed in
+            guard let self = self else { return }
+            if changed.boxPhase != 2 && changed.boxPhase != 3 {
+                if let pCat = self.primaryCat, let sCat = self.partnerCat {
+                    let sib: CatActor = (changed === pCat) ? sCat : pCat
+                    if !self.catBox.isDouble && sib.isVisible && sib.boxPhase == 2 && sib.hasBoxMate {
+                        sib.setBoxMateOffsetX(0)
+                    }
+                }
+            }
+            self.syncCatBoxZOrder()
+        }
+        cat.onBoxSqueezeTriggered = { [weak self] in
+            guard let self = self else { return }
+            self.catBox.triggerSqueezeBulge()
+            self.discoverEgg("CatBoxPlay")
+        }
+        cat.onBedDropRequested = { [weak self] actor, dropPt in
+            guard let self = self else { return nil }
+            let occupied = self.occupiedBedSlots(excluding: actor)
+            guard let slot = self.catBox.pickDropSlot(dropPoint: dropPt, occupiedSlots: occupied) else { return nil }
+            self.catBox.triggerSqueezeBulge()
+            self.discoverEgg("CatBoxPlay")
+            return slot
+        }
+        cat.onBedMagnetStateChanged = { [weak self] actor, active in
+            guard let self = self else { return }
+            if actor === self.primaryCat {
+                self.bedMagnetPrimary = active
+            } else {
+                self.bedMagnetPartner = active
+            }
+            self.catBox.setMagnetHighlight(self.bedMagnetPrimary || self.bedMagnetPartner)
+        }
+        cat.onBedHeadClicked = { [weak self] actor, clickPt in
+            guard let self = self else { return }
+            let upperPerch = (self.catBox.skin == .catTree) && (!self.catBox.isDouble || actor.boxSlotIndex == 0)
+            self.catBox.triggerPokePaw(toward: clickPt, skin: actor.skin, upperPerch: upperPerch)
+            actor.reactToBoxPoke(from: clickPt)
+            self.discoverEgg("CatBoxPlay")
+        }
+        cat.onBedDoubleClicked = { [weak self] in
+            self?.wakeAllCatsFromBed()
+        }
+        cat.onBedRightClicked = { [weak self] screenPt in
+            self?.popupCatBedMenu(at: screenPt)
+        }
+    }
+
+    // MARK: - Centralized Z-Order Arbitration (0 Flicker)
+
+    func bringCatToFront(_ cat: CatActor, force: Bool = false) {
+        guard !paused && !hiddenForFullscreen else { return }
+        if force || !cat.isVisible {
+            cat.panel.orderFrontRegardless()
+            cat.markForceRedraw()
+            topCat = cat
+            syncCatBoxZOrder()
+            return
+        }
+        if topCat !== cat {
+            cat.panel.orderFrontRegardless()
+            topCat = cat
+            syncCatBoxZOrder()
+        }
+    }
+
+    private func applyHostVisibility() {
+        primaryCat.setHostVisibility(paused: paused, hiddenForFullscreen: hiddenForFullscreen)
+        partnerCat.setHostVisibility(paused: paused, hiddenForFullscreen: hiddenForFullscreen)
+        let showMain = !paused && !hiddenForFullscreen
+        let showPartner = showMain && dualCatEnabled
+
+        if !showMain {
+            if treatStick.isActive {
+                treatStick.hideImmediate()
+            }
+            if laserDot.isActive {
+                stopLaserMode(confused: false, skipMenuRebuild: true)
+            }
+            if yarnBall.isActive {
+                stopYarnBall(immediate: true, skipMenuRebuild: true)
+            }
+            clipParcel.hideImmediate()
+            screenGlass.cancelImmediate()
+            stopFishTug(skipMenuRebuild: true)
+            weatherOverlay.hideImmediate()
+            primaryCat.cancelSpiderRighting(snapInside: true)
+            partnerCat.cancelSpiderRighting(snapInside: true)
+            musicPlayAccum = 0
+            musicStopAccum = 0
+            musicVibeActive = false
+            musicEnergy = 0
+            primaryCat.clearClipCarry()
+            partnerCat.clearClipCarry()
+            primaryCat.hide()
+            if topCat === primaryCat { topCat = nil }
+        }
+        if !showPartner {
+            if screenGlass.isActive && screenGlass.activeCatSlot == 1 {
+                screenGlass.cancelImmediate()
+            }
+            if partnerCat.isVisible {
+                if partnerCat.boxPhase != 0 { partnerCat.exitBox(hop: false) }
+                partnerCat.clearPendingInteractionState()
+                partnerCat.hide()
+            }
+            if topCat === partnerCat { topCat = nil }
+            if primaryCat.boxPhase == 2 && primaryCat.hasBoxMate {
+                primaryCat.setBoxMateOffsetX(0)
+            }
+            bedMagnetPartner = false
+            catBox.setMagnetHighlight(bedMagnetPrimary)
+        }
+
+        if showPartner {
+            let cur = NSEvent.mouseLocation
+            let work = primaryCat.screenContainingOrNearest(cur)?.visibleFrame
+                ?? NSScreen.main?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            partnerCat.ensureInitializedNear(mainX: primaryCat.catX, mainY: primaryCat.catY, mouseX: cur.x, mouseY: cur.y, work: work)
+        }
+
+        // Preserve existing topCat ordering when restoring from hidden without needless reordering
+        // Skip any cat currently hidden for the screen-glass close-up show to prevent frozen double-cats.
+        if showMain && showPartner {
+            if topCat === partnerCat {
+                if !primaryCat.isVisible && !primaryCat.screenGlassHidden { bringCatToFront(primaryCat, force: true) }
+                if !partnerCat.isVisible && !partnerCat.screenGlassHidden { bringCatToFront(partnerCat, force: true) }
+            } else {
+                if !partnerCat.isVisible && !partnerCat.screenGlassHidden { bringCatToFront(partnerCat, force: true) }
+                if !primaryCat.isVisible && !primaryCat.screenGlassHidden { bringCatToFront(primaryCat, force: true) }
+            }
+        } else if showMain {
+            if !primaryCat.isVisible && !primaryCat.screenGlassHidden { bringCatToFront(primaryCat, force: true) }
+        }
+        syncCatBoxConfiguration()
+        enforceBedCapacity()
+    }
+
+    private func syncPartnerVisibility() {
+        applyHostVisibility()
+    }
+
+    private func syncAllCatSettings() {
+        let primarySnap = CatSettingsSnapshot(
+            skin: skin,
+            customSkin: customSkin,
+            accessory: accessory,
+            scale: scale,
+            personality: personality,
+            followMode: followMode,
+            soundEnabled: soundEnabled,
+            keyboardEnabled: keyboardEnabled,
+            musicVibeEnabled: musicVibeEnabled,
+            fatigueEnabled: fatigueEnabled,
+            perchEnabled: perchEnabled,
+            catBoxEnabled: catBoxEnabled,
+            shooEnabled: shooEnabled,
+            fullClickThrough: fullClickThrough,
+            showBones: showBones,
+            lastVolumeScalar: lastVolumeScalar
+        )
+        primaryCat.applySettings(primarySnap)
+
+        // Partner keeps independent 3D cat fur, independent personality & independent accessory!
+        let partnerSkin = CatActor.resolvePartnerSkin(mainSkin: skin, overrideRaw: partnerSkinOverride)
+        let partnerPersonality = CatActor.resolvePartnerPersonality(mainPersonality: personality, overrideRaw: partnerPersonalityOverride)
+        var partnerSnap = primarySnap
+        partnerSnap.skin = partnerSkin
+        partnerSnap.customSkin = nil
+        partnerSnap.personality = partnerPersonality
+        partnerSnap.accessory = partnerAccessory
+        partnerCat.applySettings(partnerSnap)
+        syncCatBoxConfiguration()
+    }
+
+    private func cancelSocialSkit() {
+        guard let pCat = primaryCat, let sCat = partnerCat else { return }
+        guard socialSkitActive != 0 || pCat.socialSkitKind != 0 || sCat.socialSkitKind != 0 else { return }
+        socialSkitActive = 0
+        socialSkitTimer = 0
+        pCat.clearSocialSkit()
+        sCat.clearSocialSkit()
+        socialSkitCooldown = CGFloat.random(in: 28.0...48.0)
+    }
+
+    private func tryUpdateSocialSkits(dt: CGFloat, cur: NSPoint, moveDelta: CGFloat) {
+        guard let pCat = primaryCat, let sCat = partnerCat else { return }
+        if treatStick.isActive || laserDot.isActive || yarnBall.isActive || fishTug.isActive || pCat.isSpiderActive || sCat.isSpiderActive || pCat.laserConfusedTimer > 0 || sCat.laserConfusedTimer > 0 || !dualCatEnabled || paused || hiddenForFullscreen || !sCat.isVisible {
+            cancelSocialSkit()
+            return
+        }
+        if moveDelta > 1.5 || mouseSpeedSmooth > 22 {
+            cancelSocialSkit()
+            return
+        }
+        if socialSkitActive != 0 {
+            socialSkitTimer -= dt
+            let pStill = (pCat.socialSkitKind != 0)
+            let sStill = (sCat.socialSkitKind != 0)
+            if socialSkitActive == 3 {
+                // Cuddle nap ends cleanly once the walking cat settles or the sleeper wakes/moves
+                let validNap = (pStill && sCat.state == .sleep && sCat.isGroundFree)
+                    || (sStill && pCat.state == .sleep && pCat.isGroundFree)
+                if !validNap || socialSkitTimer <= 0 {
+                    socialSkitActive = 0
+                    socialSkitTimer = 0
+                    if pStill && sCat.state != .sleep { pCat.clearSocialSkit() }
+                    if sStill && pCat.state != .sleep { sCat.clearSocialSkit() }
+                    socialSkitCooldown = CGFloat.random(in: 28.0...48.0)
+                }
+            } else if (!pStill && !sStill) || socialSkitTimer <= 0 {
+                cancelSocialSkit()
+            }
+            return
+        }
+
+        guard mouseCalmTime > 3.5 else { return }
+        let work = pCat.screenContainingOrNearest(NSPoint(x: (pCat.catX + sCat.catX) * 0.5, y: (pCat.catY + sCat.catY) * 0.5))?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let catHalfW: CGFloat = 38 * scale
+        let catBottom: CGFloat = 36 * scale
+        let catTop: CGFloat = 42 * scale
+        let minX = work.minX + catHalfW
+        let maxX = max(minX, work.maxX - catHalfW)
+        let minY = work.minY + catBottom
+        let maxY = max(minY, work.maxY - catTop)
+
+        // 3. Cuddle Nap: if one cat is already sleeping on ground and the other gets sleepy, walk over and curl up beside it!
+        func tryCuddleNap(sleeper: CatActor, walker: CatActor) -> Bool {
+            guard sleeper.isVisible, sleeper.isGroundFree, sleeper.state == .sleep, !sleeper.imeAvoidActive else { return false }
+            guard walker.isVisible, walker.isGroundFree, !walker.isExhausted,
+                  walker.pouncePhase == 0, walker.skidPhase == 0, walker.overrideDuration <= 0,
+                  walker.state != .sleep, walker.state != .lieDown, walker.state != .spinAndFall, walker.state != .roll,
+                  !walker.isWatchingCarriedSibling, walker.socialSkitKind == 0,
+                  (!walker.perchEnabled || walker.personality == .lazy),
+                  walker.idleSeconds >= max(0, walker.floorNapBudget - 0.8) else { return false }
+            let d = hypot(walker.catX - sleeper.catX, walker.catY - sleeper.catY)
+            guard d > 58 * scale && d < 520 * scale else { return false }
+            let preferRight = (walker.catX >= sleeper.catX)
+            let rightX = sleeper.catX + 46 * scale
+            let leftX = sleeper.catX - 46 * scale
+            let sideX: CGFloat
+            if preferRight && rightX <= maxX { sideX = rightX }
+            else if !preferRight && leftX >= minX { sideX = leftX }
+            else if rightX <= maxX { sideX = rightX }
+            else { sideX = max(minX, leftX) }
+            let gy = max(minY, min(maxY, sleeper.catY))
+            walker.startSocialSkit(kind: 3, goalX: sideX, goalY: gy, lookX: sleeper.catX, lookY: sleeper.catY, duration: 5.5, delay: 0, isInitiator: true)
+            socialSkitActive = 3
+            socialSkitTimer = 5.5
+            return true
+        }
+
+        if tryCuddleNap(sleeper: pCat, walker: sCat) || tryCuddleNap(sleeper: sCat, walker: pCat) {
+            return
+        }
+
+        socialSkitCooldown -= dt
+        guard socialSkitCooldown <= 0 else { return }
+        guard pCat.canJoinSocialSkit && sCat.canJoinSocialSkit else { return }
+
+        let dx = sCat.catX - pCat.catX
+        let dy = sCat.catY - pCat.catY
+        let dist = hypot(dx, dy)
+        let pLively = (pCat.personality == .curious || pCat.personality == .clingy || pCat.personality == .chaotic)
+        let sLively = (sCat.personality == .curious || sCat.personality == .clingy || sCat.personality == .chaotic)
+
+        // Build candidate list based on distance & personality
+        var candidates: [Int] = []
+        if dist < 125 * scale { candidates.append(1) } // Cuddle Nuzzle
+        if dist < 150 * scale && (pLively || sLively) { candidates.append(2) } // Playful Tap
+        guard let pick = candidates.randomElement() else {
+            socialSkitCooldown = CGFloat.random(in: 8.0...16.0)
+            return
+        }
+
+        if pick == 1 {
+            // 1. Cuddle Nuzzle (~2.0s)
+            let midX = max(minX + 24 * scale, min(maxX - 24 * scale, (pCat.catX + sCat.catX) * 0.5))
+            let midY = max(minY, min(maxY, (pCat.catY + sCat.catY) * 0.5))
+            let pOnLeft = (pCat.catX <= sCat.catX)
+            let pGoalX = max(minX, min(maxX, midX + (pOnLeft ? -23 * scale : 23 * scale)))
+            let sGoalX = max(minX, min(maxX, midX + (pOnLeft ? 23 * scale : -23 * scale)))
+            pCat.startSocialSkit(kind: 1, goalX: pGoalX, goalY: midY, lookX: sCat.catX, lookY: sCat.catY, duration: 2.0, delay: 0, isInitiator: true)
+            sCat.startSocialSkit(kind: 1, goalX: sGoalX, goalY: midY, lookX: pCat.catX, lookY: pCat.catY, duration: 2.0, delay: 0, isInitiator: false)
+            socialSkitActive = 1
+            socialSkitTimer = 2.05
+        } else {
+            // 2. Playful Tap (~1.3s)
+            let initIsPrimary: Bool
+            if pLively && sLively { initIsPrimary = Bool.random() }
+            else { initIsPrimary = pLively }
+            let initiator: CatActor = initIsPrimary ? pCat : sCat
+            let responder: CatActor = initIsPrimary ? sCat : pCat
+            let side: CGFloat = (initiator.catX <= responder.catX) ? -1 : 1
+            let gx = max(minX, min(maxX, responder.catX + side * 54 * scale))
+            let gy = max(minY, min(maxY, responder.catY))
+            initiator.startSocialSkit(kind: 2, goalX: gx, goalY: gy, lookX: responder.catX, lookY: responder.catY, duration: 1.3, delay: 0, isInitiator: true)
+            responder.startSocialSkit(kind: 2, goalX: responder.catX, goalY: responder.catY, lookX: initiator.catX, lookY: initiator.catY, duration: 1.3, delay: 0.22, isInitiator: false)
+            socialSkitActive = 2
+            socialSkitTimer = 1.35
+        }
+    }
+
+    private func clearPendingInteractionState() {
+        cancelSocialSkit()
+        if treatStick.isActive {
+            putAwayCatTreat(popOut: false)
+        }
+        if laserDot.isActive {
+            stopLaserMode(confused: false)
+        }
+        if yarnBall.isActive {
+            stopYarnBall(immediate: true)
+        }
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        stopFishTug(skipMenuRebuild: true)
+        primaryCat.cancelSpiderRighting(snapInside: true)
+        partnerCat.cancelSpiderRighting(snapInside: true)
+        leftDown = false
+        dragAccumDist = 0
+        shakeFlips.removeAll()
+        circleSpinAccum = 0
+        lastSpinDirX = 0
+        lastSpinDirY = 0
+        caretTracker.clearCaret()
+        primaryCat.clearPendingInteractionState()
+        partnerCat.clearPendingInteractionState()
     }
 
     private func refreshPermissions(forceRebuild: Bool = false) {
@@ -434,79 +1038,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func clearPendingInteractionState() {
-        leftDown = false
-        dragAccumDist = 0
-        pressOwnedByCat = false
-        scruffPending = false
-        shakeFlips.removeAll()
-        circleSpinAccum = 0
-        lastSpinDirX = 0
-        lastSpinDirY = 0
-        partnerReactionGen &+= 1
-        flingPostPassThrough = false
-        if perchPhase == 1 || perchTravelMode != 0 {
-            perchPhase = 0
-            windowAnchor.detach()
-        }
-        perchTravelMode = 0
-        perchTravelToSelfPlay = false
-        perchTravelTargetWindow = false
-        perchTravelTimer = 0
-        perchPortalOpen = 0
-        perchPortalCatSink = 0
-        perchPortalCatVisible = true
-        carrySnapActive = false
-        carrySnapWindowID = nil
-        carrySnapSettling = false
-        carrySnapSettleTimer = 0
-        resetLiquidAndCrushState()
-        caretTracker.clearCaret()
-        typingGazeTimer = 0
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        sustainedTypingTimer = 0
-        timeSinceLastKey = 99
-        if carryPhase != 0 || flingPhase != 0 {
-            carryPhase = 0
-            flingPhase = 0
-            flingTimer = 0
-            flingRetreatRetries = 0
-            flingWorkArea = .zero
-            fallReturnToPerch = false
-            fallExcludeWindowID = nil
-            fallLandWindowID = nil
-            fallLandWindowRect = nil
-            carrySwing = 0
-            carrySwingVel = 0
-            fallBounceCount = 0
-            catVx = 0
-            catVy = 0
-            lockedWorkArea = nil
-            state = .idle
-            stateTime = 0
-        }
-        panel?.ignoresMouseEvents = true
-    }
-
-    private func schedulePartnerReaction(_ next: CatState, duration: CGFloat, rollVel rv: CGFloat = 0) {
-        guard dualCatEnabled, partnerCat?.isVisible == true else { return }
-        if next != .spinAndFall && Double.random(in: 0..<1) < 0.15 { return }
-        let gen = partnerReactionGen
-        let delay = Double.random(in: 0.12...0.36)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self = self,
-                  self.partnerReactionGen == gen,
-                  !self.paused,
-                  !self.hiddenForFullscreen,
-                  let partner = self.partnerCat, partner.isVisible else { return }
-            partner.triggerReaction(next, duration: duration, rollVel: rv)
-        }
-    }
-
     private func registerGlobalMenuHotKey() {
-        // Option + Shift + C pops up the CatCursor menu anywhere (works even without Accessibility permission and bypasses MacBook notch!)
         var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         let status = InstallEventHandler(
@@ -526,7 +1058,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         if status == noErr {
             let hotKeyID = EventHotKeyID(signature: OSType(0x43415443), id: 1) // 'CATC'
-            // kVK_ANSI_C = 8
             RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(optionKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
         }
     }
@@ -536,39 +1067,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let menu = statusItem.menu else { return }
         NSApplication.shared.activate(ignoringOtherApps: true)
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-
-    private func setupOverlayPanel() {
-        let rect = NSRect(x: catX - canvasPx * 0.5, y: catY - canvasPx * 0.42, width: canvasPx, height: canvasPx)
-        let p = NSPanel(
-            contentRect: rect,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.ignoresMouseEvents = true
-        p.level = .statusBar
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.hidesOnDeactivate = false
-
-        let view = CatCanvasView(frame: NSRect(x: 0, y: 0, width: canvasPx, height: canvasPx))
-        view.drawHandler = { [weak self] ctx, bounds in
-            self?.render(in: ctx, bounds: bounds)
-        }
-        view.onMouseDown = { [weak self] pt in
-            self?.handleCatPanelMouseDown(at: pt)
-        }
-        view.onMouseUp = { [weak self] in
-            self?.handleLeftMouseUp()
-        }
-        p.contentView = view
-        p.orderFrontRegardless()
-
-        self.panel = p
-        self.canvasView = view
     }
 
     private func setupInputMonitors() {
@@ -584,31 +1082,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func syncPartnerVisibility() {
-        let shouldShow = dualCatEnabled && !paused && !hiddenForFullscreen
-        if shouldShow {
-            if partnerCat == nil { partnerCat = PartnerCatController() }
-            partnerCat?.showNear(mainX: catX, mainY: catY, scale: scale)
-        } else {
-            partnerCat?.hide()
-        }
+    private func primaryScreenHeight() -> CGFloat {
+        return NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.screens.first?.frame.height
+            ?? 900
     }
 
-    private func isFrontmostFullscreen() -> Bool {
+    private func isFrontmostFullscreen(now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication else { return false }
-        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier { return false }
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        if front.processIdentifier == ownPid { return false }
         if front.bundleIdentifier == "com.apple.finder" { return false }
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return false
-        }
+        let visibleWindows = windowSnapshotCache.getWindows(now: now, ownPid: ownPid, primaryHeight: primaryScreenHeight())
         let pid = front.processIdentifier
-        for info in list {
-            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
-                  let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
-                  let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
-                  let w = boundsDict["Width"], let h = boundsDict["Height"], w > 300, h > 200 else { continue }
+        for w in visibleWindows {
+            guard w.ownerPid == pid, w.cocoaRect.width > 300, w.cocoaRect.height > 200 else { continue }
             for scr in NSScreen.screens {
-                if abs(w - scr.frame.width) <= 4 && abs(h - scr.frame.height) <= 4 {
+                if abs(w.cocoaRect.width - scr.frame.width) <= 4 && abs(w.cocoaRect.height - scr.frame.height) <= 4 {
                     return true
                 }
             }
@@ -617,1204 +1107,226 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    private func rollRange(_ minVal: CGFloat, _ maxVal: CGFloat) -> CGFloat {
-        return CGFloat.random(in: minVal...maxVal)
-    }
+    // MARK: - Shared Input Dispatch (Equal Hit + Overlap -> topCat)
 
-    private func rollPerchRestBudget() -> CGFloat {
-        switch personality {
-        case .aloof:   return rollRange(85, 155)
-        case .lazy:    return rollRange(105, 185)
-        case .clingy:  return rollRange(14, 28)
-        case .chaotic: return rollRange(28, 62)
-        case .curious: return rollRange(48, 96)
-        }
-    }
-
-    private func rollAwakePlayBudget() -> CGFloat {
-        switch personality {
-        case .aloof:   return rollRange(10, 28)
-        case .lazy:    return rollRange(8, 24)
-        case .clingy:  return rollRange(45, 110)
-        case .chaotic: return rollRange(22, 65)
-        case .curious: return rollRange(18, 55)
-        }
-    }
-
-    private func rollPerchIdleBudget() -> CGFloat {
-        switch personality {
-        case .aloof:   return rollRange(5, 13)
-        case .lazy:    return rollRange(4, 11)
-        case .clingy:  return rollRange(18, 38)
-        case .chaotic: return rollRange(12, 26)
-        case .curious: return rollRange(7, 18)
-        }
-    }
-
-    private func rollPerchNapBudget() -> CGFloat {
-        switch personality {
-        case .lazy:    return rollRange(8, 18)
-        case .chaotic: return rollRange(18, 36)
-        default:       return rollRange(12, 30)
-        }
-    }
-
-    private func rollFloorNapBudget() -> CGFloat {
-        return (personality == .lazy) ? rollRange(4.5, 9.5) : rollRange(9, 20)
-    }
-
-    private func rollAllBehaviorBudgets() {
-        perchRestBudget = rollPerchRestBudget()
-        awakePlayBudget = rollAwakePlayBudget()
-        perchIdleBudget = rollPerchIdleBudget()
-        perchNapBudget = rollPerchNapBudget()
-        floorNapBudget = rollFloorNapBudget()
-        perchWalkSpeed = rollRange(125, 185)
-    }
-
-    private func pickOrganicPerchX(minX: CGFloat, maxX: CGFloat) -> CGFloat {
-        if maxX <= minX + 10 { return max(minX, min(maxX, catX)) }
-        let mag = rollRange(80, 220) * scale
-        let spaceLeft = catX - minX
-        let spaceRight = maxX - catX
-        let dir: CGFloat
-        if spaceLeft < mag * 0.6 { dir = 1 }
-        else if spaceRight < mag * 0.6 { dir = -1 }
-        else { dir = Bool.random() ? 1 : -1 }
-        return max(minX, min(maxX, catX + dir * mag))
-    }
-
-    private func primaryScreenHeight() -> CGFloat {
-        return NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
-            ?? NSScreen.screens.first?.frame.height
-            ?? 900
-    }
-
-    private func screenContainingOrNearest(_ pt: NSPoint) -> NSScreen? {
-        let screens = NSScreen.screens
-        if let hit = screens.first(where: { $0.frame.contains(pt) }) {
-            return hit
-        }
-        var best: NSScreen? = nil
-        var bestDistSq: CGFloat = .greatestFiniteMagnitude
-        for scr in screens {
-            let f = scr.frame
-            let cx = max(f.minX, min(f.maxX, pt.x))
-            let cy = max(f.minY, min(f.maxY, pt.y))
-            let dx = pt.x - cx
-            let dy = pt.y - cy
-            let dSq = dx * dx + dy * dy
-            if dSq < bestDistSq {
-                bestDistSq = dSq
-                best = scr
-            }
-        }
-        return best ?? NSScreen.main
-    }
-
-    private func unionVisibleScreensFrame(fallback: NSRect) -> NSRect {
-        let screens = NSScreen.screens
-        guard let first = screens.first else { return fallback }
-        var unionRect = first.visibleFrame
-        for scr in screens.dropFirst() {
-            unionRect = unionRect.union(scr.visibleFrame)
-        }
-        return unionRect
-    }
-
-    private func resetLiquidAndCrushState() {
-        squeezeTarget = 0
-        squeezeVisual = 0
-        squeezeVel = 0
-        crushPhase = 0
-        crushTimer = 0
-        haloTimer = 0
-        crushWorkArea = .zero
-        fallSkipHighDropAnger = false
-        anchorHopY = 0
-        anchorHopVy = 0
-        prevAnchorWinUpSpeed = 0
-    }
-
-    private func resolveWorkArea(fallbackCursor cur: NSPoint) -> NSRect {
-        if carryPhase != 2 && shooPhase == 0 && !selfPlayMode && perchPhase == 0 && flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling {
-            lockedWorkArea = nil
-        }
-        var work: NSRect
-        var screenLost = false
-        if let locked = lockedWorkArea {
-            let mid = NSPoint(x: locked.midX, y: locked.midY)
-            if let matching = NSScreen.screens.first(where: { $0.frame.contains(mid) }) {
-                lockedWorkArea = matching.visibleFrame
-                work = matching.visibleFrame
-            } else {
-                screenLost = true
-                let activeScreen = screenContainingOrNearest(cur)
-                work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-                lockedWorkArea = (carryPhase == 2 || shooPhase != 0 || selfPlayMode || flingPhase != 0 || crushPhase != 0 || perchTravelMode != 0 || carrySnapSettling) ? work : nil
-            }
-        } else {
-            let activeScreen = screenContainingOrNearest(cur)
-            work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        }
-        reconcileLockedTargets(work: work, screenLost: screenLost)
-        return work
-    }
-
-    private func reconcileLockedTargets(work: NSRect, screenLost: Bool) {
-        let catHalfW: CGFloat = 38 * scale
-        let catTop: CGFloat = 42 * scale
-        let catBottom: CGFloat = 36 * scale
-        let minX = work.minX + catHalfW
-        let maxX = max(minX, work.maxX - catHalfW)
-        let minY = work.minY + catBottom
-        let maxY = max(minY, work.maxY - catTop)
-
-        if shooPhase != 0 {
-            let goalX = max(minX, min(maxX, work.maxX - 48 * scale))
-            let goalY = max(minY, min(maxY, work.minY + 40 * scale))
-            if screenLost || shooX < minX || shooX > maxX || shooY < minY || shooY > maxY {
-                shooX = goalX
-                shooY = goalY
-            }
-            if screenLost {
-                catX = max(minX, min(maxX, catX))
-                catY = max(minY, min(maxY, catY))
-                catVx = 0
-                catVy = 0
-            }
-        }
-
-        if selfPlayMode && (!windowAnchor.hasAnchor || screenLost) {
-            let zoneMin = work.minX + catHalfW + 18 * scale
-            let zoneMax = max(zoneMin, work.maxX - catHalfW - 18 * scale)
-            let dockMinY = work.minY + 34 * scale
-            let floorY = min(maxY, dockMinY)
-            if screenLost || catX < zoneMin || catX > zoneMax {
-                catX = max(zoneMin, min(zoneMax, catX))
-                catY = max(dockMinY, min(maxY, catY))
-                catVx = 0
-                catVy = 0
-                selfPlayHomeX = catX
-            }
-            if screenLost {
-                windowAnchor.detach()
-                selfPlayHomeY = floorY
-                catY = selfPlayHomeY
-            } else {
-                selfPlayHomeX = max(zoneMin, min(zoneMax, selfPlayHomeX))
-                if selfPlayHomeY < dockMinY || selfPlayHomeY > maxY {
-                    windowAnchor.detach()
-                    selfPlayHomeY = floorY
-                }
-            }
-            let halfSpan: CGFloat = 175 * scale
-            let fullSpan = min(zoneMax - zoneMin, halfSpan * 2)
-            var newMin = max(zoneMin, selfPlayHomeX - halfSpan)
-            var newMax = newMin + fullSpan
-            if newMax > zoneMax {
-                newMax = zoneMax
-                newMin = max(zoneMin, newMax - fullSpan)
-            }
-            selfPlayMinX = newMin
-            selfPlayMaxX = newMax
-            selfPlayWalkX = max(selfPlayMinX, min(selfPlayMaxX, selfPlayWalkX))
-        }
-
-        if perchPhase != 0 && (!windowAnchor.hasAnchor || screenLost) {
-            let dockMinY = work.minY + 34 * scale
-            if screenLost {
-                windowAnchor.detach()
-                catX = max(minX, min(maxX, catX))
-                catY = max(dockMinY, min(maxY, catY))
-                catVx = 0
-                catVy = 0
-                perchPhase = 0
-                perchPrepTimer = 0
-                lockedWorkArea = nil
-            } else {
-                perchX = max(minX, min(maxX, perchX))
-                perchY = max(dockMinY, min(maxY, perchY))
-            }
-        }
-
-        if screenLost && (perchTravelMode != 0 || carrySnapSettling) {
-            let dockMinY = work.minY + 34 * scale
-            windowAnchor.detach()
-            perchPhase = 0
-            perchPrepTimer = 0
-            perchTravelMode = 0
-            perchTravelToSelfPlay = false
-            perchTravelTargetWindow = false
-            perchTravelTimer = 0
-            perchPortalOpen = 0
-            perchPortalCatSink = 0
-            perchPortalCatVisible = true
-            carrySnapActive = false
-            carrySnapWindowID = nil
-            carrySnapSettling = false
-            carrySnapSettleTimer = 0
-            lockedWorkArea = nil
-            catX = max(minX, min(maxX, catX))
-            catY = max(dockMinY, min(maxY, catY))
-            catVx = 0
-            catVy = 0
-            state = .idle
-            stateTime = 0
-        }
-
-        if screenLost && (crushPhase != 0 || squeezeTarget > 0 || squeezeVisual != 0) {
-            let dockMinY = work.minY + 34 * scale
-            resetLiquidAndCrushState()
-            lockedWorkArea = nil
-            catX = max(minX, min(maxX, catX))
-            catY = max(dockMinY, min(maxY, catY))
-            catVx = 0
-            catVy = 0
-            state = .idle
-            stateTime = 0
-        }
-
-        if screenLost && flingPhase != 0 {
-            let dockMinY = work.minY + 34 * scale
-            flingPhase = 0
-            flingTimer = 0
-            flingRetreatRetries = 0
-            flingWorkArea = .zero
-            lockedWorkArea = nil
-            catX = max(minX, min(maxX, catX))
-            catY = max(dockMinY, min(maxY, catY))
-            catVx = 0
-            catVy = 0
-            state = .idle
-            stateTime = 0
-        }
-    }
-
-    private func findWindowPerchTarget(work: NSRect) -> (px: CGFloat, py: CGFloat, windowID: CGWindowID?, rect: CGRect?) {
-        let catHalfW: CGFloat = 38 * scale
-        let catTopClearance: CGFloat = 58 * scale
-        let ownPid = ProcessInfo.processInfo.processIdentifier
-        let primaryMaxY = primaryScreenHeight()
-
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != ownPid,
-           front.bundleIdentifier != "com.apple.finder" {
-            let frontPid = front.processIdentifier
-            let visibleWindows = WindowAnchorTracker.queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryMaxY)
-            for (idx, w) in visibleWindows.enumerated() {
-                guard w.ownerPid == frontPid else { continue }
-                let r = w.cocoaRect
-                guard r.width >= 300, r.height >= 160 else { continue }
-                let cocoaTop = r.maxY
-                if cocoaTop <= work.maxY - (catTopClearance + 6) && cocoaTop >= work.minY + 85 * scale {
-                    let leftPad = min(110 * scale, r.width * 0.30) // clear of macOS traffic lights
-                    let rightPad = min(56 * scale, r.width * 0.18)
-                    let minX = max(work.minX + catHalfW + 8, r.minX + leftPad)
-                    let maxX = min(work.maxX - catHalfW - 8, r.maxX - rightPad)
-                    if maxX > minX + 12 {
-                        let px = max(minX, min(maxX, catX))
-                        let py = cocoaTop + 16 * scale
-                        let higherWindows = Array(visibleWindows[..<idx])
-                        if !WindowAnchorTracker.isTopEdgeStripOccluded(catX: px, cocoaTop: cocoaTop, footHalfW: 24 * scale, occluders: higherWindows) {
-                            return (px, py, w.id, r)
-                        }
-                    }
-                }
-                break
-            }
-        }
-        // Maximized / desktop -> cozy perch flush on top of the bottom Dock shelf (organic diagonal stroll)!
-        let px = pickOrganicPerchX(minX: work.minX + catHalfW + 40 * scale, maxX: work.maxX - catHalfW - 40 * scale)
-        let py = work.minY + 34 * scale
-        return (px, py, nil, nil)
-    }
-
-    private func triggerAnchorStepOffFall(returnToPerch: Bool, lostWindowID: CGWindowID?, skipHighDropAnger: Bool = false) {
-        let inheritVy: CGFloat = (anchorHopY > 0 || anchorHopVy > 0) ? anchorHopVy : -30 * scale
-        anchorHopY = 0
-        anchorHopVy = 0
-        prevAnchorWinUpSpeed = 0
-        windowAnchor.detach()
-        fallReturnToPerch = returnToPerch
-        fallExcludeWindowID = lostWindowID
-        fallSkipHighDropAnger = skipHighDropAnger
-        fallMaxDropHeight = 0
-        squeezeTarget = 0
-        perchPhase = 0
-        perchPrepTimer = 0
-        selfPlayMode = false
-        selfPlayWakeAccum = 0
-        isChasing = false
-        settlingCircle = false
-        overrideDuration = 0
-        pouncePhase = 0
-        pounceArcLift = 0
-        skidPhase = 0
-        caretTracker.clearCaret()
-        typingGazeTimer = 0
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        sustainedTypingTimer = 0
-
-        let dropWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame
-            ?? lockedWorkArea
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        lockedWorkArea = dropWork
-
-        carryPhase = 2
-        fallBounceCount = 0
-        fallPeakY = catY
-        catVx = 0
-        catVy = inheritVy
-        carrySwing = 0
-        carrySwingVel = 0
-        state = .falling
-        stateTime = 0
-        panel?.ignoresMouseEvents = true
-
-        let (ly, winID, winRect) = WindowAnchorTracker.findDropLedgeBelow(
-            x: catX,
-            y: catY,
-            work: dropWork,
-            scale: scale,
-            ownPid: ProcessInfo.processInfo.processIdentifier,
-            primaryHeight: primaryScreenHeight(),
-            excludeWindowID: lostWindowID
-        )
-        fallLandY = ly
-        fallSurfaceY = ly
-        fallLandWindowID = winID
-        fallLandWindowRect = winRect
-    }
-
-    private func triggerAnchorPopUp(returnToPerch: Bool, upSpeed: CGFloat, popWork: NSRect) {
-        windowAnchor.detach()
-        fallReturnToPerch = returnToPerch
-        fallExcludeWindowID = nil
-        fallSkipHighDropAnger = false
-        fallMaxDropHeight = 0
-        squeezeTarget = 0
-        perchPhase = 0
-        perchPrepTimer = 0
-        selfPlayMode = false
-        selfPlayWakeAccum = 0
-        isChasing = false
-        settlingCircle = false
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        overrideDuration = 0
-        pouncePhase = 0
-        pounceArcLift = 0
-        skidPhase = 0
-        caretTracker.clearCaret()
-        typingGazeTimer = 0
-        sustainedTypingTimer = 0
-
-        lockedWorkArea = popWork
-
-        // Cap upward launch by remaining headroom: v_max = sqrt(2 * g * h) in AppKit y-up
-        var popSpeed = max(190 * scale, min(660 * scale, upSpeed * 0.55))
-        let availRise = max(0, (popWork.maxY - 42 * scale) - catY)
-        let maxSafePop = sqrt(2 * 2150 * scale * availRise)
-        popSpeed = min(popSpeed, maxSafePop)
-
-        carryPhase = 2
-        fallBounceCount = 0
-        fallPeakY = catY
-        catVx = 0
-        catVy = popSpeed
-        carrySwing = 0
-        carrySwingVel = 0
-        state = .falling
-        stateTime = 0
-        panel?.ignoresMouseEvents = true
-
-        let (ly, winID, winRect) = WindowAnchorTracker.findDropLedgeBelow(
-            x: catX,
-            y: catY,
-            work: popWork,
-            scale: scale,
-            ownPid: ProcessInfo.processInfo.processIdentifier,
-            primaryHeight: primaryScreenHeight(),
-            excludeWindowID: nil
-        )
-        fallLandY = ly
-        fallSurfaceY = ly
-        fallLandWindowID = winID
-        fallLandWindowRect = winRect
-    }
-
-    private func triggerCrushFlat(lostWindowID: CGWindowID?, crushWork: NSRect) {
-        if crushCooldown > 0 {
-            // Cooldown active: graceful fallback drop without high-drop anger
-            let wasPerch = (perchPhase == 2)
-            windowAnchor.detach()
-            squeezeTarget = 0
-            squeezeVisual = 0
-            squeezeVel = 0
-            panel?.ignoresMouseEvents = true
-            triggerAnchorStepOffFall(returnToPerch: wasPerch, lostWindowID: lostWindowID, skipHighDropAnger: true)
-            return
-        }
-
-        crushCooldown = 10.0
-        windowAnchor.detach()
-        perchPhase = 0
-        perchPrepTimer = 0
-        perchTravelMode = 0
-        perchTravelTargetWindow = false
-        perchPortalOpen = 0
-        perchPortalCatSink = 0
-        perchPortalCatVisible = true
-        selfPlayMode = false
-        selfPlayWakeAccum = 0
-        carryPhase = 0
-        carrySnapActive = false
-        carrySnapWindowID = nil
-        carrySnapSettling = false
-        flingPhase = 0
-        flingTimer = 0
-        flingRetreatRetries = 0
-        shooPhase = 0
-        isChasing = false
-        settlingCircle = false
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        overrideDuration = 0
-        pouncePhase = 0
-        pounceArcLift = 0
-        skidPhase = 0
-        scruffPending = false
-        pressOwnedByCat = false
-        squeezeTarget = 0
-        squeezeVisual = 0
-        squeezeVel = 0
-        haloTimer = 0
-        catVx = 0
-        catVy = 0
-
-        crushWorkArea = crushWork
-        lockedWorkArea = crushWork
-        // Keep 2D paper cat cleanly inside the screen top edge in AppKit y-up
-        catY = min(catY, crushWork.maxY - 26 * scale)
-        crushBoomX = catX
-        crushBoomY = catY
-        crushPhase = 1
-        crushTimer = 0
-        paperCatDirty = true
-        anchorHopY = 0
-        anchorHopVy = 0
-        prevAnchorWinUpSpeed = 0
-        panel?.ignoresMouseEvents = true
-
-        if soundEnabled {
-            CatSound.shared.playMeow(volumeScalar: 0.48, customWavURL: customSkin?.customMeowWavURL)
-        }
-    }
-
-    private func triggerWindowFling(winVx: CGFloat, winVy: CGFloat, flingWork: NSRect) {
-        windowAnchor.detach()
-        perchPhase = 0
-        perchPrepTimer = 0
-        selfPlayMode = false
-        selfPlayWakeAccum = 0
-        isChasing = false
-        settlingCircle = false
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        skidPhase = 0
-        pouncePhase = 0
-        pounceArcLift = 0
-        shooPhase = 0
-        carryPhase = 0
-        overrideDuration = 0
-        sustainedTypingTimer = 0
-        timeSinceLastKey = 99
-        typingGazeTimer = 0
-        caretTracker.clearCaret()
-        scruffPending = false
-        pressOwnedByCat = false
-        isExhausted = false
-        fallReturnToPerch = false
-        fallExcludeWindowID = nil
-        fallLandWindowID = nil
-        fallLandWindowRect = nil
-
-        flingCooldown = WindowAnchorTracker.flingCooldownSeconds
-        flingWorkArea = flingWork
-        lockedWorkArea = flingWork
-
-        var vx = max(-1100 * scale, min(1100 * scale, winVx * 0.60))
-        if abs(vx) < 140 * scale {
-            vx = (facingX >= 0 ? 180 : -180) * scale
-        }
-        catVx = vx
-        // AppKit y-up: positive Y is upward
-        catVy = max(-120 * scale, min(320 * scale, winVy * 0.35)) + 520 * scale
-        facingX = (catVx >= 0) ? 1 : -1
-        targetYawDeg = (catVx >= 0) ? 58 : -58
-
-        flingPhase = 1
-        flingTimer = 0
-        flingRetreatRetries = 0
-        state = .flingAirborne
-        stateTime = 0
-        panel?.ignoresMouseEvents = true
-
-        if soundEnabled {
-            CatSound.shared.playMeow(volumeScalar: 0.62, customWavURL: customSkin?.customMeowWavURL)
-        }
-    }
-
-    private func computeFlingRetreatPoint(cursorVisX: CGFloat, cursorVisY: CGFloat, minSafeDist: CGFloat, fMinX: CGFloat, fMaxX: CGFloat, floorY: CGFloat, fMaxY: CGFloat) -> (CGFloat, CGFloat) {
-        var ax = catX - cursorVisX
-        var ay = (catY + 2 * scale) - cursorVisY
-        var ad = hypot(ax, ay)
-        if ad < 1 {
-            ax = (facingX >= 0 ? -1 : 1)
-            ay = 0.15
-            ad = hypot(ax, ay)
-        }
-        let ux = ax / ad
-        let uy = ay / ad
-        let retreatDist = minSafeDist + 56 * scale
-        var rx = max(fMinX, min(fMaxX, cursorVisX + ux * retreatDist))
-        var ry = max(floorY, min(fMaxY, cursorVisY + uy * retreatDist - 2 * scale))
-        if hypot(rx - cursorVisX, (ry + 2 * scale) - cursorVisY) < minSafeDist + 40 * scale {
-            // Near a wall: sidestep along tangent to keep clear distance
-            let tDist = minSafeDist + 52 * scale
-            let c1x = max(fMinX, min(fMaxX, cursorVisX - uy * tDist))
-            let c1y = max(floorY, min(fMaxY, cursorVisY + ux * tDist - 2 * scale))
-            let c2x = max(fMinX, min(fMaxX, cursorVisX + uy * tDist))
-            let c2y = max(floorY, min(fMaxY, cursorVisY - ux * tDist - 2 * scale))
-            let d1 = hypot(c1x - cursorVisX, (c1y + 2 * scale) - cursorVisY)
-            let d2 = hypot(c2x - cursorVisX, (c2y + 2 * scale) - cursorVisY)
-            if d1 >= d2 { rx = c1x; ry = c1y } else { rx = c2x; ry = c2y }
-        }
-        return (rx, ry)
-    }
-
-    private func beginPerchTravel(toSelfPlay: Bool) {
-        perchTravelToSelfPlay = toSelfPlay
-        perchTravelTargetWindow = windowAnchor.hasAnchor
-        perchTravelTimer = 0
-        perchStartX = catX
-        perchStartY = catY
-        perchPortalOpen = 0
-        perchPortalCatSink = 0
-        perchPortalCatVisible = true
-        carrySnapActive = false
-        carrySnapWindowID = nil
-        carrySnapSettling = false
-        isChasing = false
-        settlingCircle = false
-        overrideDuration = 0
-        pouncePhase = 0
-        pounceArcLift = 0
-        skidPhase = 0
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        perchPhase = 1
-        perchSitTimer = 0
-        perchTeaseWake = 0
-        panel?.ignoresMouseEvents = true
-
-        let travelDist = hypot(perchX - catX, perchY - catY)
-        if travelDist <= 260 * scale {
-            // Near distance: nimble feline parabolic hop
-            perchTravelMode = 1
-            perchTravelDuration = max(0.32, min(0.42, 0.32 + travelDist / max(1, 1600 * scale)))
-            let dx = perchX - catX
-            let dy = perchY - catY
-            if hypot(dx, dy) > 4 {
-                targetYawDeg = atan2(dx, -dy) * 180 / .pi
-                if abs(dx) > 6 { facingX = (dx >= 0) ? 1 : -1 }
-            }
-            state = .pounceLeap
-            stateTime = 0
-        } else {
-            // Far distance: spatial cat-portal Dive-In -> Pop-Out
-            perchTravelMode = 2
-            perchTravelDuration = 0.36
-            catVx = 0
-            catVy = 0
-            state = .pounceCrouch
-            stateTime = 0
-        }
-    }
-
-    private func startPerchNow() {
+    private func pickTargetCatNearCursor(maxDist: CGFloat) -> CatActor? {
+        let pOk = primaryCat.canAcceptClickOrRoll
+        let sOk = dualCatEnabled && partnerCat.canAcceptClickOrRoll
+        if !pOk && !sOk { return nil }
         let cur = NSEvent.mouseLocation
-        let activeScreen = screenContainingOrNearest(cur)
-        let work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        lockedWorkArea = work
-        let (px, py, winID, winRect) = findWindowPerchTarget(work: work)
-        perchX = px; perchY = py
-        if let winID = winID, let winRect = winRect {
-            windowAnchor.attach(windowID: winID, rect: winRect, initialCatX: px, scale: scale, workArea: work)
-        } else {
-            windowAnchor.detach()
-        }
-        perchWalkSpeed = rollRange(125, 185)
-        selfPlayMode = false
-        shooPhase = 0
-        beginPerchTravel(toSelfPlay: false)
-    }
-
-    private func enterSelfPlayMode(landX: CGFloat, landY: CGFloat, work: NSRect, windowID: CGWindowID? = nil, windowRect: CGRect? = nil) {
-        let catHalfW: CGFloat = 38 * scale
-        lockedWorkArea = work
-        selfPlayMode = true
-        if let winID = windowID, let winRect = windowRect {
-            windowAnchor.attach(windowID: winID, rect: winRect, initialCatX: landX, scale: scale, workArea: work)
-        } else {
-            windowAnchor.detach()
-        }
-        selfPlayHomeX = landX
-        selfPlayHomeY = landY
-        let zoneMin = work.minX + catHalfW + 18 * scale
-        let zoneMax = work.maxX - catHalfW - 18 * scale
-        let halfSpan: CGFloat = 175 * scale
-        selfPlayMinX = max(zoneMin, min(zoneMax, landX - halfSpan))
-        selfPlayMaxX = max(selfPlayMinX, min(zoneMax, landX + halfSpan))
-        selfPlayWalkX = landX
-        selfPlayAct = 0
-        selfPlayActTimer = 7.0 + CGFloat.random(in: 0...4.0)
-        selfPlayActElapsed = 0
-        selfPlayYawDeg = (targetX >= landX) ? 34 : -34
-        selfPlayWakeAccum = 0
-        perchPhase = 0
-        perchDropStickyTimer = 0
-        shooPhase = 0
-        isChasing = false
-        settlingCircle = false
-        pouncePhase = 0
-        overrideDuration = 0
-        state = .windowPeek
-        stateTime = 0
-        rebuildMenu()
-    }
-
-    private func pickNextSelfPlayAct() {
-        let prev = selfPlayAct
-        let r = Double.random(in: 0...1)
-        var next: Int
-        if prev == 1 {
-            if r < 0.68 { next = 0 }
-            else if r < 0.82 { next = 5 }
-            else if r < 0.90 { next = 2 }
-            else if r < 0.97 { next = 4 }
-            else { next = 3 }
-        } else {
-            if r < 0.78 { next = 1 }
-            else if r < 0.90 && prev != 0 { next = 0 }
-            else if r < 0.95 && prev != 5 { next = 5 }
-            else if r < 0.98 && prev != 2 { next = 2 }
-            else { next = 4 }
-        }
-        if next == 2 && (selfPlayMaxX - selfPlayMinX) < 42 * scale { next = 1 }
-        selfPlayAct = next
-        selfPlayActElapsed = 0
-        switch next {
-        case 0:
-            selfPlayActTimer = 8.5 + CGFloat.random(in: 0...6.5)
-            selfPlayYawDeg = (targetX >= catX) ? 34 : -34
-            state = .windowPeek; stateTime = 0
-        case 1:
-            selfPlayActTimer = 28.0 + CGFloat.random(in: 0...20.0)
-            selfPlayYawDeg = (catX >= selfPlayHomeX) ? -34 : 34
-            state = .lieDown; stateTime = 0
-        case 2:
-            var cand = selfPlayMinX + CGFloat.random(in: 0...max(1, selfPlayMaxX - selfPlayMinX))
-            if abs(cand - catX) < 36 * scale {
-                cand = (abs(catX - selfPlayMinX) > abs(selfPlayMaxX - catX)) ? selfPlayMinX : selfPlayMaxX
+        let dp = pOk ? hypot(primaryCat.catX - cur.x, primaryCat.catY - cur.y) : .greatestFiniteMagnitude
+        let ds = sOk ? hypot(partnerCat.catX - cur.x, partnerCat.catY - cur.y) : .greatestFiniteMagnitude
+        let pIn = dp <= maxDist
+        let sIn = ds <= maxDist
+        if pIn && sIn {
+            let hitR = 42 * scale
+            let pOverlap = hypot(primaryCat.catX - cur.x, (primaryCat.catY + 6 * scale) - cur.y) <= hitR
+            let sOverlap = hypot(partnerCat.catX - cur.x, (partnerCat.catY + 6 * scale) - cur.y) <= hitR
+            if pOverlap && sOverlap {
+                return (topCat === partnerCat) ? partnerCat : primaryCat
             }
-            selfPlayWalkX = cand
-            selfPlayActTimer = 5.5 + CGFloat.random(in: 0...2.5)
-            selfPlayYawDeg = (cand >= catX) ? 34 : -34
-        case 3:
-            selfPlayActTimer = 2.6 + CGFloat.random(in: 0...0.8)
-            state = .purr; stateTime = 0
-        case 4:
-            selfPlayActTimer = 5.5 + CGFloat.random(in: 0...2.0)
-            selfPlayYawDeg = (targetX >= catX) ? 14 : -14
-            state = .butterfly; stateTime = 0
-        default:
-            selfPlayActTimer = 2.5 + CGFloat.random(in: 0...0.8)
-            state = .drag; stateTime = 0
+            return (dp <= ds) ? primaryCat : partnerCat
         }
+        if pIn { return primaryCat }
+        if sIn { return partnerCat }
+        return nil
     }
 
-    private func exitSelfPlayMode(withMeow: Bool) {
-        guard selfPlayMode else { return }
-        selfPlayMode = false
-        windowAnchor.detach()
-        selfPlayWakeAccum = 0
-        perchPhase = 0
-        lockedWorkArea = nil
-        perchDropStickyTimer = 0
-        awakeSessionTimer = 0
-        idleSeconds = 0
-        moodIgnoreTimer = 0
-        awakePlayBudget = rollAwakePlayBudget()
-        perchIdleBudget = rollPerchIdleBudget()
-        isChasing = true
-        didSettleCircle = false
-        settlingCircle = false
-        triggerState(.wakeUp, duration: 0.52)
-        if withMeow && soundEnabled && petSoundCooldown <= 0 {
-            CatSound.shared.playMeow(volumeScalar: 0.55, customWavURL: customSkin?.customMeowWavURL)
-            petSoundCooldown = 1.2
+    private func pickScrollRollCat(maxDist: CGFloat) -> CatActor? {
+        let cur = NSEvent.mouseLocation
+        func eligible(_ c: CatActor) -> Bool {
+            guard c.isVisible, !paused, !hiddenForFullscreen else { return false }
+            return c.flingPhase == 0 && c.crushPhase == 0 && c.perchTravelMode == 0 && !c.carrySnapSettling
+                && c.shooPhase == 0 && c.carryPhase == 0 && c.perchPhase == 0 && !c.selfPlayMode
+                && c.boxPhase == 0 && c.peekPhase == 0 && c.welcomePhase == 0 && !c.isSpiderActive
+                && !c.isChasing && c.catSpeedSmooth <= 45 && !c.settlingCircle && c.pouncePhase == 0
+                && (c.overrideDuration <= 0 || c.state == .roll)
+                && c.state != .sleep && c.state != .lieDown && c.state != .tired && c.state != .spinAndFall
         }
-        rebuildMenu()
-    }
-
-    private func isCursorInPetZone(_ mx: CGFloat, _ my: CGFloat) -> Bool {
-        // Tight body+head silhouette ellipse with strictly +14pt margin (within 10-20px around the cat)
-        let dx = mx - catX
-        let dy = my - (catY + 4 * scale)
-        let rx = 24 * scale + 14
-        let ry = 26 * scale + 14
-        let nx = dx / rx
-        let ny = dy / ry
-        return (nx * nx + ny * ny) <= 1.0
-    }
-
-    private func shooToCorner() {
-        selfPlayMode = false
-        windowAnchor.detach()
-        selfPlayWakeAccum = 0
-        let catPt = NSPoint(x: catX, y: catY)
-        let activeScreen = screenContainingOrNearest(catPt)
-        let work = activeScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        lockedWorkArea = work
-        shooX = work.maxX - 48 * scale
-        shooY = work.minY + 40 * scale
-        shooPhase = 1
-        shooSitTimer = 0
-        shooCooldown = 0.65
-        pouncePhase = 0
-        pounceArcLift = 0
-        pounceTeaseAccum = 0
-        perchPhase = 0
-        settlingCircle = false
-        didSettleCircle = false
-        isChasing = false
-        caretTracker.clearCaret()
-        typingGazeTimer = 0
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        sustainedTypingTimer = 0
-        timeSinceLastKey = 99
-        isExhausted = false
-        zoomiesActiveTimer = 0
-        moodIgnoreTimer = 0
-        petRubAccum = 0
-        triggerState(.wakeUp, duration: 0.22)
-        rebuildMenu()
-    }
-
-    private func beginPounceCrouch(forcedDemo: Bool) {
-        shooPhase = 0
-        perchPhase = 0
-        windowAnchor.detach()
-        settlingCircle = false
-        didSettleCircle = false
-        isChasing = false
-        chasePendingTime = 0
-        isExhausted = false
-        overrideDuration = 0
-        pouncePhase = 1
-        pounceTimer = 0
-        pounceDuration = 0.85
-        pounceTeaseAccum = 0
-        pounceArcLift = 0
-        pounceForcedDemo = forcedDemo
-        catVx = 0
-        catVy = 0
-        state = .pounceCrouch
-        stateTime = 0
-    }
-
-    private func recallFromCorner(withPurr: Bool) {
-        guard shooPhase != 0 else { return }
-        resetLiquidAndCrushState()
-        shooPhase = 0
-        lockedWorkArea = nil
-        shooSitTimer = 0
-        shooCooldown = 0.65
-        idleSeconds = 0
-        moodIgnoreTimer = 0
-        petRubAccum = 0
-        awakeSessionTimer = 0
-        awakePlayBudget = rollAwakePlayBudget()
-        perchIdleBudget = rollPerchIdleBudget()
-        if withPurr {
-            triggerState(.purr, duration: 1.6)
-            if soundEnabled && petSoundCooldown <= 0 {
-                CatSound.shared.playPurr()
-                petSoundCooldown = 1.6
+        let pOk = eligible(primaryCat)
+        let sOk = dualCatEnabled && eligible(partnerCat)
+        if !pOk && !sOk { return nil }
+        let dp = pOk ? hypot(primaryCat.catX - cur.x, primaryCat.catY - cur.y) : .greatestFiniteMagnitude
+        let ds = sOk ? hypot(partnerCat.catX - cur.x, partnerCat.catY - cur.y) : .greatestFiniteMagnitude
+        let pIn = dp <= maxDist
+        let sIn = ds <= maxDist
+        if pIn && sIn {
+            let hitR = 42 * scale
+            if hypot(primaryCat.catX - cur.x, (primaryCat.catY + 6 * scale) - cur.y) <= hitR
+                && hypot(partnerCat.catX - cur.x, (partnerCat.catY + 6 * scale) - cur.y) <= hitR {
+                return (topCat === partnerCat) ? partnerCat : primaryCat
             }
-        } else {
-            triggerState(.wakeUp, duration: 0.55)
+            return (dp <= ds) ? primaryCat : partnerCat
         }
-        rebuildMenu()
-    }
-
-    private func handleCatPanelMouseDown(at cur: NSPoint) {
-        let effSq = max(squeezeVisual, squeezeTarget * 0.92)
-        guard !paused, !hiddenForFullscreen, !fullClickThrough, !flingPostPassThrough, crushPhase == 0, squeezeTarget <= 0.08, effSq <= 0.08, perchTravelMode == 0, !carrySnapSettling else { return }
-        leftDown = true
-        dragAccumDist = 0
-        pressOwnedByCat = true
-        sustainedTypingTimer = 0
-        imeAvoidActive = false
-        imeAvoidHoldTimer = 0
-        imeAvoidIsFallback = false
-        if carryPhase == 0 {
-            scruffPending = true
-            scruffPressX = cur.x
-            scruffPressY = cur.y
-            scruffHoldTime = 0
-        }
-    }
-
-    private func handleLeftMouseUp() {
-        // Idempotent guard so view.mouseUp + local/global monitors never double-trigger short-click shoo/recall
-        guard leftDown || pressOwnedByCat || scruffPending else { return }
-        leftDown = false
-        dragAccumDist = 0
-        pressOwnedByCat = false
-        if scruffPending {
-            scruffPending = false
-            if selfPlayMode {
-                exitSelfPlayMode(withMeow: true)
-            } else if perchPhase == 2 {
-                perchPhase = 0
-                windowAnchor.detach()
-                lockedWorkArea = nil
-                perchDropStickyTimer = 0
-                perchTeaseWake = 0
-                awakeSessionTimer = 0
-                moodIgnoreTimer = 0
-                awakePlayBudget = rollAwakePlayBudget()
-                perchIdleBudget = rollPerchIdleBudget()
-                isChasing = true
-                triggerState(.wakeUp, duration: 0.48)
-                if soundEnabled && petSoundCooldown <= 0 {
-                    CatSound.shared.playMeow(volumeScalar: 0.55, customWavURL: customSkin?.customMeowWavURL)
-                    petSoundCooldown = 1.2
-                }
-            } else if shooEnabled && shooCooldown <= 0 {
-                if shooPhase == 0 { shooToCorner() }
-                else if shooPhase == 2 { recallFromCorner(withPurr: false) }
-            }
-        }
+        if pIn { return primaryCat }
+        if sIn { return partnerCat }
+        return nil
     }
 
     private func handleEvent(_ ev: NSEvent, isLocal: Bool) {
         guard !paused, !hiddenForFullscreen else { return }
         switch ev.type {
         case .leftMouseDown:
-            sustainedTypingTimer = 0
+            notifyUserReturnedOrActive(now: CACurrentMediaTime())
+            cancelSocialSkit()
+            primaryCat.clearTypingTimers()
+            if dualCatEnabled { partnerCat.clearTypingTimers() }
+            if laserDot.isActive || yarnBall.isActive || fishTug.isActive {
+                return
+            }
             if isLocal {
-                if ev.window === panel {
+                if ev.window === catBox.backPanel || ev.window === catBox.frontPanel {
+                    return
+                }
+                if primaryCat.ownsPanel(ev.window) || (dualCatEnabled && partnerCat.ownsPanel(ev.window)) {
                     // Exclusively handled by CatCanvasView.mouseDown
                     return
                 }
-                // Clicking our own Preferences window or other local UI: never claim press for the cat or trigger paw bat
                 leftDown = true
                 dragAccumDist = 0
-                pressOwnedByCat = false
                 return
             }
-            // Global monitor: WindowServer already delivered this click to another app (e.g. Figma).
-            // Never claim ownership or arm scruff carry from globalMonitor!
+            // Global monitor: click already delivered to another app (e.g. Figma)
             leftDown = true
             dragAccumDist = 0
-            pressOwnedByCat = false
-            guard flingPhase == 0, crushPhase == 0, perchTravelMode == 0, !carrySnapSettling, carryPhase == 0, shooPhase == 0, perchPhase == 0, !selfPlayMode,
-                  !isChasing, catSpeedSmooth <= 45, !settlingCircle, pouncePhase == 0, skidPhase == 0,
-                  overrideDuration <= 0,
-                  state != .sleep, state != .lieDown, state != .tired, state != .spinAndFall else { return }
-            if perchDropStickyTimer <= 0 && hypot(catX - targetX, catY - targetY) <= 165 * scale {
-                idleSeconds = 0
-                startPlayfulBatLunge(9.5 * scale)
-                triggerState(.leftPaw, duration: 0.55)
+            if let hit = pickTargetCatNearCursor(maxDist: 165 * scale) {
+                hit.handleGlobalLeftClickBat()
             }
         case .leftMouseUp:
-            handleLeftMouseUp()
+            let hadLeft = leftDown
+            leftDown = false
+            dragAccumDist = 0
+            primaryCat.handleLeftMouseUp(hostHadLeftDown: hadLeft)
+            if dualCatEnabled {
+                partnerCat.handleLeftMouseUp(hostHadLeftDown: hadLeft)
+            }
         case .rightMouseDown:
-            sustainedTypingTimer = 0
-            guard flingPhase == 0, crushPhase == 0, perchTravelMode == 0, !carrySnapSettling, shooPhase == 0, carryPhase == 0, perchPhase == 0, !selfPlayMode,
-                  !isChasing, catSpeedSmooth <= 45, !settlingCircle, pouncePhase == 0, overrideDuration <= 0,
-                  state != .sleep, state != .lieDown, state != .tired, state != .spinAndFall else { return }
-            if hypot(catX - targetX, catY - targetY) <= 165 * scale {
-                idleSeconds = 0
-                isChasing = false
-                startPlayfulBatLunge(9.5 * scale)
-                triggerState(.rightPaw, duration: 0.58)
+            notifyUserReturnedOrActive(now: CACurrentMediaTime())
+            cancelSocialSkit()
+            primaryCat.clearTypingTimers()
+            if dualCatEnabled { partnerCat.clearTypingTimers() }
+            if isLocal {
+                if ev.window === catBox.backPanel || ev.window === catBox.frontPanel {
+                    return
+                }
+                if let pCat = primaryCat, pCat.isInBox && pCat.ownsPanel(ev.window) {
+                    return
+                }
+                if dualCatEnabled, let sCat = partnerCat, sCat.isInBox && sCat.ownsPanel(ev.window) {
+                    return
+                }
+            }
+            if !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive, let hit = pickTargetCatNearCursor(maxDist: 165 * scale) {
+                hit.handleRightClickBat()
             }
         case .otherMouseDown:
-            sustainedTypingTimer = 0
-            guard flingPhase == 0, crushPhase == 0, perchTravelMode == 0, !carrySnapSettling, shooPhase == 0, carryPhase == 0, perchPhase == 0, !selfPlayMode,
-                  !isChasing, catSpeedSmooth <= 45, !settlingCircle, pouncePhase == 0, overrideDuration <= 0,
-                  state != .sleep, state != .lieDown, state != .tired, state != .spinAndFall else { return }
-            if hypot(catX - targetX, catY - targetY) <= 165 * scale {
-                idleSeconds = 0
-                isChasing = false
-                startPlayfulBatLunge(12.0 * scale)
-                triggerState(.bothPaws, duration: 0.72)
+            notifyUserReturnedOrActive(now: CACurrentMediaTime())
+            cancelSocialSkit()
+            primaryCat.clearTypingTimers()
+            if dualCatEnabled { partnerCat.clearTypingTimers() }
+            if !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive, let hit = pickTargetCatNearCursor(maxDist: 165 * scale) {
+                hit.handleMiddleClickBat()
             }
         case .scrollWheel:
-            scrollPassTimer = 0.65
-            panel.ignoresMouseEvents = true
-            guard flingPhase == 0, crushPhase == 0, perchTravelMode == 0, !carrySnapSettling, shooPhase == 0, carryPhase == 0, perchPhase == 0, !selfPlayMode,
-                  !isChasing, catSpeedSmooth <= 45, !settlingCircle, pouncePhase == 0,
-                  (overrideDuration <= 0 || state == .roll),
-                  state != .sleep, state != .lieDown, state != .tired, state != .spinAndFall else { return }
+            notifyUserReturnedOrActive(now: CACurrentMediaTime())
+            cancelSocialSkit()
+            primaryCat.handleScrollWheelPass()
+            if dualCatEnabled { partnerCat.handleScrollWheelPass() }
             let dy = ev.scrollingDeltaY
-            if abs(dy) > 0.1 && hypot(catX - targetX, catY - targetY) <= 155 * scale {
-                idleSeconds = 0
-                isChasing = false
-                rollVel = dy > 0 ? 540 : -540
-                triggerState(.roll, duration: 0.55)
-                schedulePartnerReaction(.roll, duration: 0.55, rollVel: -rollVel * 0.85)
+            if !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && abs(dy) > 0.1, let hit = pickScrollRollCat(maxDist: 155 * scale) {
+                hit.handleScrollRoll(deltaY: dy)
             }
         case .keyDown:
+            notifyUserReturnedOrActive(now: CACurrentMediaTime())
             let mods = ev.modifierFlags.intersection([.command, .control, .option])
-            if !mods.isEmpty { return } // Ignore shortcuts like Cmd+C / Cmd+Shift+4
-            let kc = ev.keyCode
-            if kc == 53 || (kc >= 96 && kc <= 122) { return } // Esc / F-keys
-            guard keyboardEnabled else { return }
-            if carryPhase != 0 {
-                // Keep real typing timestamp fresh during scruff/pop-up/fall so high-drop huff protects active typists
-                timeSinceLastKey = 0
+            if mods == .command {
+                let kc = ev.keyCode
+                let fullMods = ev.modifierFlags.intersection([.command, .control, .option, .shift])
+                if kc == 8 && fullMods == .command { // C key copy gesture (exclude Cmd+Shift+C)
+                    handleCopyAction()
+                } else if kc == 9 { // V key paste gesture (compatible with Cmd+Shift+V)
+                    handlePasteAction()
+                }
                 return
             }
-
-            let catBusyMoving = isChasing || (catSpeedSmooth > 45) || settlingCircle || (perchPhase == 1) || (shooPhase == 1) || (pouncePhase != 0) || (skidPhase != 0)
-            let catPerchedStationary = (perchPhase == 2) || (selfPlayMode && selfPlayAct != 2)
-            let catSleepOrUnavailable = (flingPhase != 0 || crushPhase != 0 || perchTravelMode != 0 || carrySnapSettling || shooPhase != 0 || perchPhase == 1 || perchPhase == 3 || pouncePhase != 0 || state == .sleep || state == .lieDown || state == .tired || state == .spinAndFall || state == .meow)
-            guard !catSleepOrUnavailable && (!catBusyMoving || catPerchedStationary) && (overrideDuration <= 0 || state == .typing) else { return }
-
-            idleSeconds = 0
-            typingStrokeCount += 1
-            typingCombo = min(99, typingCombo + 1)
-            typingComboDecay = 1.2
-            caretTracker.notifyKeystroke(primaryScreenHeight: primaryScreenHeight())
-            typingGazeTimer = 6.0
-            timeSinceLastKey = 0
-            if catPerchedStationary {
-                // Perched/standby stationary: type in-place without any IME avoidance or lifting
-                imeAvoidActive = false
-                imeAvoidHoldTimer = 0
-                imeAvoidIsFallback = false
-                if perchPhase == 2 {
-                    perchSitTimer = min(perchSitTimer, max(0, perchNapBudget - 2.0))
+            if !mods.isEmpty { return }
+            let kc = ev.keyCode
+            if kc == 53 {
+                if laserDot.isActive {
+                    stopLaserMode(confused: true)
                 }
-            } else if imeAvoidActive && landPauseTimer <= 0 && perchDropStickyTimer <= 0 {
-                imeAvoidHoldTimer = 3.0
+                if treatStick.isActive && !treatStick.isPopping {
+                    putAwayCatTreat(popOut: false)
+                }
+                if yarnBall.isActive {
+                    stopYarnBall(immediate: true)
+                }
+                if fishTug.isActive {
+                    stopFishTug()
+                }
+                if screenGlass.isActive {
+                    screenGlass.cancelImmediate()
+                }
+                if primaryCat.isSpiderActive {
+                    primaryCat.cancelSpiderRighting(snapInside: true)
+                }
+                if partnerCat.isSpiderActive {
+                    partnerCat.cancelSpiderRighting(snapInside: true)
+                }
+                return
             }
+            if kc >= 96 && kc <= 122 { return } // F-keys
+            guard keyboardEnabled else { return }
+            keystrokeFishAccum += 1
+            if keystrokeFishAccum >= 40 {
+                keystrokeFishAccum = 0
+                awardFishTreats(1)
+            }
+            cancelSocialSkit()
 
-            if kc == 36 || kc == 76 { // Return / Enter
-                typingHand = 2
-                triggerState(.typing, duration: 0.44)
-                schedulePartnerReaction(.typing, duration: 0.40)
-            } else if kc == 51 || kc == 117 { // Backspace / Forward Delete
-                typingHand = 3
-                triggerState(.typing, duration: 0.40)
-                schedulePartnerReaction(.typing, duration: 0.36)
+            caretTracker.notifyKeystroke(primaryScreenHeight: primaryScreenHeight())
+            let hand: Int
+            if kc == 36 || kc == 76 {
+                hand = 2 // Return / Enter
+            } else if kc == 51 || kc == 117 {
+                hand = 3 // Backspace / Delete
             } else {
                 typingHand = (typingHand == 0) ? 1 : 0
-                triggerState(.typing, duration: 0.40)
-                schedulePartnerReaction(.typing, duration: 0.36)
+                hand = typingHand
+            }
+            primaryCat.notifyTypingKey(hand: hand, delay: 0)
+            if dualCatEnabled && partnerCat.isVisible {
+                let partnerHand = (hand == 0) ? 1 : ((hand == 1) ? 0 : hand)
+                let stagger = CGFloat.random(in: 0.07...0.13)
+                partnerCat.notifyTypingKey(hand: partnerHand, delay: stagger)
             }
         default:
             break
         }
     }
 
-    private func updateImeAvoidance(work: NSRect) {
-        // Strictly never move or lift the cat while perched on a window ledge / Dock or in solo standby
-        guard flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling && perchPhase == 0 && !selfPlayMode && shooPhase == 0 && carryPhase == 0
-                && !isChasing && skidPhase == 0 && pouncePhase == 0
-                && typingGazeTimer > 0 && landPauseTimer <= 0 && perchDropStickyTimer <= 0
-                && state != .sleep && state != .lieDown && state != .spinAndFall else {
-            return
-        }
-
-        let catBoxHalfW: CGFloat = 36 * scale
-        let catBoxTop: CGFloat = 44 * scale
-        let catBoxBottom: CGFloat = 34 * scale
-
-        if let caret = caretTracker.tryGetCaret() {
-            let caretX = caret.x
-            let caretY = caret.y
-            let cWork = screenContainingOrNearest(NSPoint(x: caretX, y: caretY))?.visibleFrame ?? work
-
-            // Dynamic IME candidate box in AppKit y-up coordinates
-            let nearBottom = (caretY - cWork.minY < 160 * scale)
-            let boxMinX = caretX - 45 * scale
-            let boxMaxX = caretX + 320 * scale
-            let boxMinY = nearBottom ? (caretY - 60 * scale) : (caretY - 115 * scale)
-            let boxMaxY = nearBottom ? (caretY + 125 * scale) : (caretY + 36 * scale)
-
-            let catMinX = catX - catBoxHalfW
-            let catMaxX = catX + catBoxHalfW
-            let catMinY = catY - catBoxBottom
-            let catMaxY = catY + catBoxTop
-            let overlaps = !(catMaxX <= boxMinX || catMinX >= boxMaxX || catMaxY <= boxMinY || catMinY >= boxMaxY)
-
-            if !overlaps {
-                // Keep still if safe; keep locked target if already gliding/avoiding to prevent per-key jitter
-                return
-            }
-
-            let targetOverlaps = !(imeAvoidTargetX + catBoxHalfW <= boxMinX
-                || imeAvoidTargetX - catBoxHalfW >= boxMaxX
-                || imeAvoidTargetY + catBoxTop <= boxMinY
-                || imeAvoidTargetY - catBoxBottom >= boxMaxY)
-            let lineChangedAndHit = (abs(caretY - imeAvoidLineY) > 28 * scale) && overlaps
-            let needRecompute = !imeAvoidActive || imeAvoidIsFallback || targetOverlaps || lineChangedAndHit
-            guard needRecompute else { return }
-
-            let pad: CGFloat = 42 * scale
-            let minSafeX = cWork.minX + catBoxHalfW + 8
-            let maxSafeX = max(minSafeX, cWork.maxX - catBoxHalfW - 8)
-            let minSafeY = cWork.minY + catBoxBottom + 8
-            let maxSafeY = max(minSafeY, cWork.maxY - catBoxTop - 8)
-
-            // 4 escape candidates: 0=above, 1=upper-left, 2=left, 3=fallback below
-            let rawCandidates: [(x: CGFloat, y: CGFloat)] = [
-                (catX, boxMaxY + catBoxBottom + pad),
-                (boxMinX - catBoxHalfW - pad, boxMaxY + catBoxBottom + pad * 0.6),
-                (boxMinX - catBoxHalfW - pad, catY),
-                (catX, boxMinY - catBoxTop - pad)
-            ]
-
-            var bestPt: (x: CGFloat, y: CGFloat)? = nil
-            var bestScore: CGFloat = .greatestFiniteMagnitude
-            for (idx, rawPt) in rawCandidates.enumerated() {
-                let cx = max(minSafeX, min(maxSafeX, rawPt.x))
-                let cy = max(minSafeY, min(maxSafeY, rawPt.y))
-                let stillHits = !(cx + catBoxHalfW <= boxMinX
-                    || cx - catBoxHalfW >= boxMaxX
-                    || cy + catBoxTop <= boxMinY
-                    || cy - catBoxBottom >= boxMaxY)
-                if stillHits { continue }
-                let dist = hypot(cx - catX, cy - catY)
-                let bias: CGFloat
-                if nearBottom {
-                    // Near screen bottom: prefer left or higher above, avoid below
-                    bias = (idx == 2) ? 0 : (idx == 1 ? 20 : (idx == 0 ? 35 : 400))
-                } else {
-                    // Normal position: prefer above / upper-left, then left, fallback below
-                    bias = (idx == 0) ? 0 : (idx == 1 ? 20 : (idx == 2 ? 90 : 280))
-                }
-                let score = dist + bias * scale
-                if score < bestScore {
-                    bestScore = score
-                    bestPt = (cx, cy)
-                }
-            }
-
-            if let chosen = bestPt {
-                imeAvoidActive = true
-                imeAvoidTargetX = chosen.x
-                imeAvoidTargetY = chosen.y
-                imeAvoidLineY = caretY
-                imeAvoidHoldTimer = 3.0
-                imeAvoidIsFallback = false
-            }
-        } else if !imeAvoidActive {
-            // Conservative fallback when caret is unavailable: nudge slightly ONLY if blocking pointer bottom-right
-            if catX >= targetX - 30 * scale && catX <= targetX + 120 * scale
-                && catY >= targetY - 95 * scale && catY <= targetY + 25 * scale {
-                let minSafeX = work.minX + catBoxHalfW + 8
-                let maxSafeX = max(minSafeX, work.maxX - catBoxHalfW - 8)
-                let minSafeY = work.minY + catBoxBottom + 8
-                let maxSafeY = max(minSafeY, work.maxY - catBoxTop - 8)
-                let upPt = (x: max(minSafeX, min(maxSafeX, catX)), y: max(minSafeY, min(maxSafeY, targetY + 78 * scale)))
-                let leftPt = (x: max(minSafeX, min(maxSafeX, targetX - 78 * scale)), y: max(minSafeY, min(maxSafeY, catY)))
-                let upDist = hypot(upPt.x - catX, upPt.y - catY)
-                let leftDist = hypot(leftPt.x - catX, leftPt.y - catY)
-                let chosen = (leftDist <= upDist && targetX - 78 * scale >= minSafeX) ? leftPt : upPt
-                imeAvoidActive = true
-                imeAvoidTargetX = chosen.x
-                imeAvoidTargetY = chosen.y
-                imeAvoidLineY = targetY
-                imeAvoidHoldTimer = 2.6
-                imeAvoidIsFallback = true
+    private func notifyUserReturnedOrActive(now: TimeInterval) {
+        let shouldWelcome = awayPendingWelcome
+            && (now - lastWelcomeTime >= 180.0)
+            && !paused
+            && !hiddenForFullscreen
+            && !treatStick.isActive
+            && !laserDot.isActive
+            && !yarnBall.isActive
+            && !fishTug.isActive
+            && !primaryCat.isSpiderActive
+            && !partnerCat.isSpiderActive
+        globalIdleSeconds = 0
+        if shouldWelcome {
+            awayPendingWelcome = false
+            lastWelcomeTime = now
+            if let pCat = primaryCat, pCat.isVisible && pCat.crushPhase == 0 && !(pCat.boxPhase != 0 && pCat.bedPinnedQuiet) {
+                pCat.triggerWelcomeBack(mouse: NSEvent.mouseLocation)
             }
         }
     }
 
-    private func startPlayfulBatLunge(_ amount: CGFloat) {
-        let dx = targetX - catX
-        let dy = targetY - catY
-        let d = hypot(dx, dy)
-        if d > 6 {
-            lungeDirX = dx / d
-            lungeDirY = dy / d
-            lungeAmount = min(amount, max(0, d - 18 * scale))
-            targetYawDeg = atan2(dx, -dy) * 180 / .pi
-        }
-    }
-
-    private func tryStartOvershootSkid(cursorVisX: CGFloat, cursorVisY: CGFloat, catVisY: CGFloat, minSafeDist: CGFloat) -> Bool {
-        guard skidPhase == 0, mouseSpeedSmooth < 160 else { return false }
-        guard carryPhase == 0, shooPhase == 0, perchPhase == 0, !selfPlayMode,
-              state != .spinAndFall, state != .sleep, state != .lieDown else { return false }
-
-        let distFactor = max(0, min(1, (chaseRunDist / scale - 140) / 480))
-        let timeFactor = max(0, min(1, (chaseRunTime - 0.16) / 0.50))
-        let speedFactor = max(0, min(1, (chasePeakSpeed - 240) / 680))
-        let momentum = distFactor * 0.55 + speedFactor * 0.30 + timeFactor * 0.15
-        guard chaseRunDist > 135 * scale, chasePeakSpeed > 240, momentum >= 0.14 else { return false }
-
-        let vLen = hypot(catVx, catVy)
-        let sx: CGFloat, sy: CGFloat
-        if vLen >= 40 {
-            sx = catVx / vLen; sy = catVy / vLen
-        } else {
-            let tx = cursorVisX - catX; let ty = cursorVisY - catVisY
-            let tLen = hypot(tx, ty)
-            if tLen > 1 { sx = tx / tLen; sy = ty / tLen } else { sx = -approachDirX; sy = -approachDirY }
-        }
-
-        // Pure straight-line Newtonian momentum skid: preserve exact incoming direction & speed (no bounce/deflection!)
-        let incomingSpeed = max(160 * scale, min(1250 * scale, max(vLen, catSpeedSmooth * 0.88)))
-        skidIntensity = Float(max(0.42, min(1.0, 0.42 + momentum * 0.58)))
-        let targetSkidDist = (28 + momentum * 48 + momentum * momentum * 120) * scale
-        skidDirX = sx; skidDirY = sy
-        skidSpeed = incomingSpeed
-        skidFriction = max(3.6, min(12.0, skidSpeed / max(targetSkidDist, 22 * scale)))
-        skidAnchorMouseX = cursorVisX; skidAnchorMouseY = cursorVisY
-        chaseRunDist = 0; chaseRunTime = 0; chasePeakSpeed = 0
-        brakeAmount = max(brakeAmount, skidIntensity)
-        isChasing = false
-        chasePendingTime = 0
-        catVx = skidDirX * skidSpeed; catVy = skidDirY * skidSpeed
-        skidPhase = 1
-        skidTimer = 0
-        return true
-    }
-
-    private func triggerState(_ next: CatState, duration: CGFloat) {
-        state = next
-        stateTime = 0
-        overrideDuration = duration
-    }
-
-    // MARK: - Main Loop
+    // MARK: - Main Shared Tick Loop
 
     private func onTick() {
         guard !paused else { return }
@@ -1823,74 +1335,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Fullscreen game / video auto-hide check (~every 0.50s)
         if autoHideFullscreen && (now - lastFullscreenCheck >= 0.50) {
             lastFullscreenCheck = now
-            let isFs = isFrontmostFullscreen()
+            let isFs = isFrontmostFullscreen(now: now)
             if isFs != hiddenForFullscreen {
                 hiddenForFullscreen = isFs
                 clearPendingInteractionState()
-                if isFs { panel.orderOut(nil) } else if !paused { panel.orderFrontRegardless() }
-                syncPartnerVisibility()
+                applyHostVisibility()
                 if !isFs { lastTime = now }
             }
         } else if !autoHideFullscreen && hiddenForFullscreen {
             hiddenForFullscreen = false
             clearPendingInteractionState()
-            if !paused { panel.orderFrontRegardless() }
-            syncPartnerVisibility()
+            applyHostVisibility()
         }
         if hiddenForFullscreen { return }
 
         let rawDt = now - lastTime
         lastTime = now
         let dt = CGFloat(max(0.001, min(0.05, rawDt)))
-
-        globalTime += dt
-        stateTime += dt
         tickCount += 1
-
-        if meowBubbleTimer > 0 { meowBubbleTimer -= dt }
-        if overrideDuration > 0 { overrideDuration -= dt }
-        if petSoundCooldown > 0 { petSoundCooldown -= dt }
-        if shooCooldown > 0 { shooCooldown = max(0, shooCooldown - dt) }
-        if flingCooldown > 0 { flingCooldown = max(0, flingCooldown - dt) }
-        if crushCooldown > 0 { crushCooldown = max(0, crushCooldown - dt) }
-        if haloTimer > 0 { haloTimer = max(0, haloTimer - dt) }
-        if pounceCooldown > 0 { pounceCooldown = max(0, pounceCooldown - dt) }
-        if perchDropStickyTimer > 0 { perchDropStickyTimer = max(0, perchDropStickyTimer - dt) }
-        if landSquash > 0 { landSquash = max(0, landSquash - dt * 2.4) }
-        if brakeAmount > 0 {
-            let brakeDecay: Float = isChasing ? 7.5 : 2.6
-            brakeAmount = max(0, brakeAmount - Float(dt) * brakeDecay)
-        }
-        let wasChasing = isChasing
-        if landPauseTimer > 0 { landPauseTimer = max(0, landPauseTimer - dt) }
-        if scrollPassTimer > 0 { scrollPassTimer = max(0, scrollPassTimer - dt) }
-        if moodIgnoreTimer > 0 { moodIgnoreTimer = max(0, moodIgnoreTimer - dt) }
-        if aloofDodgeCooldown > 0 { aloofDodgeCooldown = max(0, aloofDodgeCooldown - dt) }
-        if zoomiesActiveTimer > 0 { zoomiesActiveTimer = max(0, zoomiesActiveTimer - dt) }
-        if typingComboDecay > 0 {
-            typingComboDecay -= dt
-            if typingComboDecay <= 0 { typingCombo = 0 }
-        }
-        if typingGazeTimer > 0 { typingGazeTimer = max(0, typingGazeTimer - dt) }
-        if imeAvoidHoldTimer > 0 {
-            imeAvoidHoldTimer = max(0, imeAvoidHoldTimer - dt)
-            if imeAvoidHoldTimer <= 0 {
-                imeAvoidActive = false
-                imeAvoidIsFallback = false
-            }
-        }
-        timeSinceLastKey = min(99, timeSinceLastKey + dt)
-        if keyboardEnabled && timeSinceLastKey < 2.2 && flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling && perchPhase == 0 && !selfPlayMode && shooPhase == 0 && carryPhase == 0 {
-            sustainedTypingTimer += dt
-        } else if timeSinceLastKey >= 2.2 {
-            sustainedTypingTimer = 0
-        }
-        if runHeadingHoldTimer > 0 { runHeadingHoldTimer = max(0, runHeadingHoldTimer - dt) }
 
         if tickCount % 18 == 0 {
             volumeWatcher.poll()
         }
-        // Silently poll permission status (~1.5s) while ungranted so LSUIElement refreshes immediately in background
+        if musicVibeEnabled && !paused && !hiddenForFullscreen {
+            musicWatcher.poll(now: now)
+            if musicWatcher.isOutputRunning {
+                musicStopAccum = 0
+                musicPlayAccum += dt
+                if musicPlayAccum >= 2.5 {
+                    musicVibeActive = true
+                }
+            } else {
+                musicPlayAccum = 0
+                if musicVibeActive {
+                    musicStopAccum += dt
+                    if musicStopAccum >= 2.0 {
+                        musicVibeActive = false
+                    }
+                }
+            }
+        } else {
+            musicPlayAccum = 0
+            musicStopAccum = 0
+            musicVibeActive = false
+        }
+        let musicTarget: Float = musicVibeActive ? 1.0 : 0.0
+        musicEnergy += (musicTarget - musicEnergy) * Float(1.0 - exp(-2.8 * Double(dt)))
+        if musicEnergy < 0.005 && !musicVibeActive {
+            musicEnergy = 0
+        }
+        if musicEnergy > 0.005 {
+            musicBeatPhase += Float(dt) * 4.8
+            if musicBeatPhase >= 628.318 {
+                musicBeatPhase -= 628.318
+            }
+        }
         if !lastAccessibilityTrusted || !lastInputMonitoringTrusted {
             permPollTick += 1
             if permPollTick >= 90 {
@@ -1901,110 +1400,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             permPollTick = 0
         }
 
-        // 1. Mouse tracking
+        // Single shared mouse sampling
         let cur = NSEvent.mouseLocation
-
-        // Dynamically intercept mouse ONLY directly over the cat's tight body (or while carried / owning press) so dragging
-        // the cat never selects text underneath, while drags started outside pass straight through!
-        let hitDist = hypot(cur.x - catX, cur.y - (catY + 6 * scale))
-        if flingPostPassThrough && hitDist > 42 * scale + 16 * scale {
-            flingPostPassThrough = false
-        }
-        let effSqueezePre = max(squeezeVisual, squeezeTarget * 0.92)
-        let wantInteractive = !fullClickThrough && !paused && !hiddenForFullscreen
-            && flingPhase == 0
-            && crushPhase == 0
-            && squeezeTarget <= 0.08
-            && effSqueezePre <= 0.08
-            && perchTravelMode == 0
-            && !carrySnapSettling
-            && carryPhase != 2
-            && !flingPostPassThrough
-            && scrollPassTimer <= 0
-            && (carryPhase == 1 || scruffPending || pressOwnedByCat || (!leftDown && shooPhase != 1 && hitDist <= 42 * scale))
-        if panel.ignoresMouseEvents == wantInteractive {
-            panel.ignoresMouseEvents = !wantInteractive
-        }
         let dxMove = cur.x - lastMouseX
-        let frameDx = cur.x - targetX
-        let frameDy = cur.y - targetY
+        let dyMove = cur.y - lastMouseY
+        let frameDx = cur.x - lastTargetX
+        let frameDy = cur.y - lastTargetY
         let moveDelta = hypot(frameDx, frameDy)
         let instantSpeed = moveDelta / dt
         let speedBlend = 1 - exp(-14 * dt)
         mouseSpeedSmooth += (instantSpeed - mouseSpeedSmooth) * speedBlend
-
-        if moveDelta > 0.8 {
-            lastUserActivityTime = globalTime
-            let dNear = hypot(cur.x - catX, cur.y - catY)
-            let nearCatForWake = (dNear <= max(220, 240 * scale))
-            if nearCatForWake { lastCursorNearTime = globalTime }
-            let eagerMode = (personality == .clingy)
-            if flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling && !selfPlayMode && shooPhase == 0 && perchPhase == 0 && (state == .sleep || state == .lieDown) && (nearCatForWake || eagerMode) && !leftDown {
-                triggerState(.wakeUp, duration: 0.55)
-            }
-            if flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling && !selfPlayMode && ((perchPhase == 0 && state != .sleep && state != .lieDown) || nearCatForWake || eagerMode) {
-                idleSeconds = 0
-                settlingCircle = false
-                didSettleCircle = false
-            }
-            if moveDelta > 4.0 && carryPhase == 0 && flingPhase == 0 && crushPhase == 0 && perchTravelMode == 0 && !carrySnapSettling {
-                if perchPhase != 0 && perchDropStickyTimer <= 0 && !leftDown {
-                    if eagerMode {
-                        let wasPerched = (perchPhase == 2)
-                        perchPhase = 0
-                        windowAnchor.detach()
-                        lockedWorkArea = nil
-                        awakeSessionTimer = 0
-                        awakePlayBudget = rollAwakePlayBudget()
-                        perchIdleBudget = rollPerchIdleBudget()
-                        if wasPerched && overrideDuration <= 0 { triggerState(.wakeUp, duration: 0.35) }
-                    } else if perchPhase == 2 && nearCatForWake && dNear > 56 * scale {
-                        perchTeaseWake += min(0.16, moveDelta * 0.0042)
-                        if perchTeaseWake >= 0.55 {
-                            perchPhase = 0
-                            windowAnchor.detach()
-                            lockedWorkArea = nil
-                            perchTeaseWake = 0
-                            awakeSessionTimer = 0
-                            awakePlayBudget = rollAwakePlayBudget()
-                            perchIdleBudget = rollPerchIdleBudget()
-                            isChasing = true
-                            moodIgnoreTimer = 0
-                            if overrideDuration <= 0 { triggerState(.wakeUp, duration: 0.42) }
-                        }
-                    }
-                }
-                if moveDelta > 14 {
-                    sustainedTypingTimer = 0
-                }
-                if moveDelta > 16 {
-                    typingGazeTimer = 0
-                    caretTracker.clearCaret()
-                    imeAvoidActive = false
-                    imeAvoidHoldTimer = 0
-                    imeAvoidIsFallback = false
-                }
-                if state == .typing { overrideDuration = 0 }
-            }
+        if moveDelta > 3.0 {
+            notifyUserReturnedOrActive(now: now)
         } else {
-            idleSeconds += dt
+            globalIdleSeconds += Double(dt)
+            if globalIdleSeconds >= 180.0 && !paused && !hiddenForFullscreen {
+                awayPendingWelcome = true
+            }
         }
+        if moveDelta > 2.0 || mouseSpeedSmooth >= 120 {
+            mouseCalmTime = 0
+        } else {
+            mouseCalmTime = min(60, mouseCalmTime + dt)
+        }
+        lastTargetX = cur.x
+        lastTargetY = cur.y
 
         if leftDown && moveDelta > 0.5 {
             dragAccumDist += moveDelta
         }
 
-        if abs(frameDx) > 0.5 && abs(frameDx) > abs(frameDy) * 0.8 {
-            if (frameDx > 0 && facingAccumX < 0) || (frameDx < 0 && facingAccumX > 0) {
-                facingAccumX = 0
-            }
-            facingAccumX += frameDx
-            if facingAccumX >= 18 { facingX = 1; facingAccumX = 18 }
-            else if facingAccumX <= -18 { facingX = -1; facingAccumX = -18 }
-        }
-
-        // Shake & rapid-circle dizzy detection (decoupled from Purr & FollowMode!)
-        let dyMove = cur.y - lastMouseY
+        // Single shared shake & rapid-circle dizzy detection
         if abs(dxMove) > 14 {
             let dir = dxMove > 0 ? 1 : -1
             if lastMoveDir != 0 && dir != lastMoveDir {
@@ -2045,2522 +1471,339 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if mouseSpeedSmooth < 100 { lastSpinDirX = 0; lastSpinDirY = 0 }
         }
 
-        let preDistToMouse = hypot(cur.x - catX, cur.y - (catY + 6 * scale))
-        let catBusyMoving = isChasing || (catSpeedSmooth > 45) || settlingCircle || (perchPhase == 1) || (shooPhase == 1) || (pouncePhase != 0) || (skidPhase != 0)
-        let allowDizzy = (flingPhase == 0) && (crushPhase == 0) && (perchTravelMode == 0) && !carrySnapSettling && (shooPhase == 0) && (carryPhase == 0) && !selfPlayMode
-            && state != .spinAndFall && state != .sleep && state != .lieDown
-            && (preDistToMouse <= 480 * scale || isChasing)
-        if allowDizzy && (now - lastShakeTime) > 1.5 {
+        if !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !primaryCat.isSpiderActive && !partnerCat.isSpiderActive && (now - lastShakeTime) > 1.5 {
             let totalDist = shakeFlips.reduce(CGFloat(0)) { $0 + $1.dist }
             let vigorousShake = (shakeFlips.count >= 6 && totalDist > 850 * scale)
             let dizzyCircle = (abs(circleSpinAccum) >= CGFloat(2.15 * 2.0 * .pi))
             if vigorousShake || dizzyCircle {
-                shakeFlips.removeAll()
-                circleSpinAccum = 0
-                skidPhase = 0
-                pouncePhase = 0
-                pounceArcLift = 0
-                pounceTeaseAccum = 0
-                perchPhase = 0
-                windowAnchor.detach()
-                isChasing = false
-                catVx = 0; catVy = 0
-                lastShakeTime = now
-                idleSeconds = 0
-                triggerState(.spinAndFall, duration: 2.8)
-                schedulePartnerReaction(.spinAndFall, duration: 2.6)
-            }
-        }
-
-        targetX = cur.x
-        targetY = cur.y
-
-        // 2. Living Kitten Yarn-Ball Play Physics vs Instant Lock
-        var work = resolveWorkArea(fallbackCursor: cur)
-        let catHalfW: CGFloat = 38 * scale
-        let catTop: CGFloat = 42 * scale
-        let catBottom: CGFloat = 36 * scale
-
-        if lungeAmount > 0.05 {
-            lungeAmount *= exp(-14 * dt)
-            if lungeAmount < 0.05 { lungeAmount = 0 }
-        }
-
-        if scruffPending {
-            let dragFromPress = hypot(cur.x - scruffPressX, cur.y - scruffPressY)
-            if leftDown {
-                scruffHoldTime += dt
-                if dragFromPress >= 12 || scruffHoldTime >= 0.22 {
-                    scruffPending = false
-                    carryPhase = 1
-                    fallReturnToPerch = false
-                    fallExcludeWindowID = nil
-                    fallLandWindowID = nil
-                    fallLandWindowRect = nil
-                    carrySwing = 0; carrySwingVel = 0
-                    selfPlayMode = false; selfPlayWakeAccum = 0
-                    windowAnchor.detach()
-                    shooPhase = 0; perchPhase = 0; lockedWorkArea = nil; perchDropStickyTimer = 0
-                    pouncePhase = 0; pounceArcLift = 0
-                    settlingCircle = false; isChasing = false; isExhausted = false
-                    overrideDuration = 0
-                    caretTracker.clearCaret()
-                    typingGazeTimer = 0
-                    imeAvoidActive = false
-                    imeAvoidHoldTimer = 0
-                    imeAvoidIsFallback = false
-                    sustainedTypingTimer = 0
-                    state = .carried; stateTime = 0
-                    if soundEnabled && petSoundCooldown <= 0 {
-                        CatSound.shared.playMeow(volumeScalar: 0.42, customWavURL: customSkin?.customMeowWavURL)
-                        petSoundCooldown = 1.2
+                let pDizzy = primaryCat.canTriggerDizzy(at: cur)
+                let sDizzy = dualCatEnabled && partnerCat.canTriggerDizzy(at: cur)
+                if pDizzy || sDizzy {
+                    shakeFlips.removeAll()
+                    circleSpinAccum = 0
+                    lastShakeTime = now
+                    if pDizzy { primaryCat.triggerDizzyNow() }
+                    if sDizzy {
+                        partnerCat.queueReaction(.spinAndFall, duration: 2.6, delay: pDizzy ? CGFloat.random(in: 0.12...0.26) : 0)
                     }
                 }
-            } else {
-                scruffPending = false
             }
         }
 
-        var handledAnchorFall = false
-        if carryPhase == 0 && shooPhase == 0 && (selfPlayMode || perchPhase != 0) && windowAnchor.hasAnchor && perchTravelMode != 2 {
-            let fallbackWork = work
-            let anchorRes = windowAnchor.update(
+        // Single shared window snapshot per tick (0 duplicate IPC across both cats!)
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        let primaryH = primaryScreenHeight()
+        let cachedWindows = windowSnapshotCache.getWindows(now: now, ownPid: ownPid, primaryHeight: primaryH)
+
+        let pVisible = primaryCat.isVisible
+        let sVisible = dualCatEnabled && partnerCat.isVisible
+        let treatLive = treatStick.isActive && !treatStick.isPopping
+        if treatLive {
+            let lickingCount = (primaryCat.isLickingTreat ? 1 : 0) + (sVisible && partnerCat.isLickingTreat ? 1 : 0)
+            if lickingCount > 0 && soundEnabled {
+                treatPurrSoundTimer -= dt
+                if treatPurrSoundTimer <= 0 {
+                    CatSound.shared.playPurr()
+                    treatPurrSoundTimer = 0.90
+                }
+            }
+            let treatEv = treatStick.update(dt: dt, mouse: cur, isLicking: lickingCount > 0, lickingCount: lickingCount)
+            if treatEv == .timedOut {
+                putAwayCatTreat(popOut: false)
+            } else if treatEv == .finished {
+                finishCatTreat()
+            }
+        } else if treatStick.isPopping {
+            _ = treatStick.update(dt: dt, mouse: cur, isLicking: false, lickingCount: 0)
+        }
+
+        if laserDot.isActive {
+            laserDot.update(mousePoint: cur, dt: dt)
+            if laserDot.idleTime >= LaserDotController.idleTimeoutSeconds {
+                stopLaserMode(confused: true)
+            }
+        }
+
+        if yarnBall.isActive {
+            let mouseVx = frameDx / max(0.001, dt)
+            let mouseVy = frameDy / max(0.001, dt)
+            let stillActive = yarnBall.update(
                 dt: dt,
-                currentCatX: catX,
-                scale: scale,
-                ownPid: ProcessInfo.processInfo.processIdentifier,
-                primaryHeight: primaryScreenHeight(),
-                screenWorkAreaForPoint: { [weak self] pt in
-                    return self?.screenContainingOrNearest(pt)?.visibleFrame ?? fallbackWork
-                }
+                mouse: cur,
+                mouseVx: mouseVx,
+                mouseVy: mouseVy,
+                cachedWindows: cachedWindows,
+                ownPid: ownPid
             )
-            switch anchorRes.status {
-            case .valid:
-                if perchTravelMode == 3 && anchorRes.squeezeRatio > 0.15 {
-                    let badWinID = windowAnchor.windowID
-                    let returnToPerch = !perchTravelToSelfPlay
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    squeezeTarget = 0
-                    windowAnchor.detach()
-                    triggerAnchorStepOffFall(returnToPerch: returnToPerch, lostWindowID: badWinID, skipHighDropAnger: true)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if (perchPhase == 1 || perchPhase == 3) && anchorRes.squeezeRatio > 0.15 {
-                    // Never actively squeeze into a narrow top-edge gap during perch travel/telegraph
-                    windowAnchor.detach()
-                    perchTravelTargetWindow = false
-                    squeezeTarget = 0
-                    let fallbackDockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                    lockedWorkArea = fallbackDockWork
-                    work = fallbackDockWork
-                    perchX = pickOrganicPerchX(
-                        minX: fallbackDockWork.minX + catHalfW + 40 * scale,
-                        maxX: fallbackDockWork.maxX - catHalfW - 40 * scale
-                    )
-                    perchY = fallbackDockWork.minY + 34 * scale
-                } else {
-                    lockedWorkArea = anchorRes.workArea
-                    work = anchorRes.workArea
-                    if perchPhase == 2 {
-                        squeezeTarget = anchorRes.squeezeRatio
-                        if squeezeTarget > 0.08 {
-                            panel?.ignoresMouseEvents = true
-                        }
-                        perchX = anchorRes.targetX
-                        perchY = anchorRes.targetY
-                        let baseTargetY = anchorRes.targetY
-                        let winUpSpeed = max(0, anchorRes.winVy)
-                        if anchorRes.squeezeRatio > 0.05 {
-                            anchorHopY = 0
-                            anchorHopVy = 0
-                            prevAnchorWinUpSpeed = 0
-                        } else {
-                            if anchorHopY > 0 || anchorHopVy > 0 {
-                                // Compensate window vertical motion, integrate gravity first, then test landing (AppKit y-up)
-                                anchorHopY -= anchorRes.deltaY
-                                anchorHopVy -= 2150 * scale * dt
-                                anchorHopY += anchorHopVy * dt
-                                let maxHop = max(0, (anchorRes.workArea.maxY - 42 * scale) - baseTargetY)
-                                if anchorHopY > maxHop {
-                                    anchorHopY = maxHop
-                                    if anchorHopVy > 0 { anchorHopVy = 0 }
-                                }
-                                if anchorHopY <= 0 {
-                                    anchorHopY = 0
-                                    if anchorHopVy < -120 * scale {
-                                        squeezeVisual = max(squeezeVisual, 0.16)
-                                    }
-                                    anchorHopVy = 0
-                                }
-                            } else if prevAnchorWinUpSpeed >= 380 * scale && (winUpSpeed < prevAnchorWinUpSpeed * 0.45 || abs(anchorRes.deltaY) < 1) {
-                                // Window stopped abruptly after fast upward drag: elastic anchored hop
-                                var hopSpd = min(440 * scale, max(160 * scale, prevAnchorWinUpSpeed * 0.45))
-                                let availRise = max(0, (anchorRes.workArea.maxY - 44 * scale) - baseTargetY)
-                                hopSpd = min(hopSpd, sqrt(2 * 2150 * scale * availRise))
-                                if hopSpd > 20 {
-                                    anchorHopVy = hopSpd
-                                }
-                            }
-                            prevAnchorWinUpSpeed = max(winUpSpeed, prevAnchorWinUpSpeed * exp(-14 * dt))
-                        }
-                        if abs(anchorRes.deltaX) > 0.01 || abs(anchorRes.deltaY) > 0.01 || anchorHopY > 0 {
-                            catX = perchX
-                            catY = baseTargetY + anchorHopY
-                        }
-                    } else if perchPhase == 1 || perchPhase == 3 {
-                        squeezeTarget = 0
-                        anchorHopY = 0
-                        anchorHopVy = 0
-                        prevAnchorWinUpSpeed = 0
-                        perchX = anchorRes.targetX
-                        perchY = anchorRes.targetY
-                    } else if selfPlayMode {
-                        squeezeTarget = anchorRes.squeezeRatio
-                        if squeezeTarget > 0.08 {
-                            panel?.ignoresMouseEvents = true
-                        }
-                        selfPlayMinX = anchorRes.minX
-                        selfPlayMaxX = anchorRes.maxX
-                        selfPlayHomeY = anchorRes.targetY
-                        let baseTargetY = anchorRes.targetY
-                        let winUpSpeed = max(0, anchorRes.winVy)
-                        if anchorRes.squeezeRatio > 0.05 {
-                            anchorHopY = 0
-                            anchorHopVy = 0
-                            prevAnchorWinUpSpeed = 0
-                        } else {
-                            if anchorHopY > 0 || anchorHopVy > 0 {
-                                anchorHopY -= anchorRes.deltaY
-                                anchorHopVy -= 2150 * scale * dt
-                                anchorHopY += anchorHopVy * dt
-                                let maxHop = max(0, (anchorRes.workArea.maxY - 42 * scale) - baseTargetY)
-                                if anchorHopY > maxHop {
-                                    anchorHopY = maxHop
-                                    if anchorHopVy > 0 { anchorHopVy = 0 }
-                                }
-                                if anchorHopY <= 0 {
-                                    anchorHopY = 0
-                                    if anchorHopVy < -120 * scale {
-                                        squeezeVisual = max(squeezeVisual, 0.16)
-                                    }
-                                    anchorHopVy = 0
-                                }
-                            } else if prevAnchorWinUpSpeed >= 380 * scale && (winUpSpeed < prevAnchorWinUpSpeed * 0.45 || abs(anchorRes.deltaY) < 1) {
-                                var hopSpd = min(440 * scale, max(160 * scale, prevAnchorWinUpSpeed * 0.45))
-                                let availRise = max(0, (anchorRes.workArea.maxY - 44 * scale) - baseTargetY)
-                                hopSpd = min(hopSpd, sqrt(2 * 2150 * scale * availRise))
-                                if hopSpd > 20 {
-                                    anchorHopVy = hopSpd
-                                }
-                            }
-                            prevAnchorWinUpSpeed = max(winUpSpeed, prevAnchorWinUpSpeed * exp(-14 * dt))
-                        }
-                        if abs(anchorRes.deltaX) > 0.01 || abs(anchorRes.deltaY) > 0.01 || anchorHopY > 0 {
-                            catX = max(selfPlayMinX, min(selfPlayMaxX, catX + anchorRes.deltaX))
-                            catY = baseTargetY + anchorHopY
-                            selfPlayHomeX = max(selfPlayMinX, min(selfPlayMaxX, selfPlayHomeX + anchorRes.deltaX))
-                            selfPlayWalkX = max(selfPlayMinX, min(selfPlayMaxX, selfPlayWalkX + anchorRes.deltaX))
-                        } else {
-                            catX = max(selfPlayMinX, min(selfPlayMaxX, catX))
-                            selfPlayHomeX = max(selfPlayMinX, min(selfPlayMaxX, selfPlayHomeX))
-                            selfPlayWalkX = max(selfPlayMinX, min(selfPlayMaxX, selfPlayWalkX))
-                        }
-                    }
-                }
-            case .crushedFlat:
-                let lostID = windowAnchor.windowID
-                if perchTravelMode == 3 {
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    triggerAnchorStepOffFall(returnToPerch: !perchTravelToSelfPlay, lostWindowID: lostID, skipHighDropAnger: true)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if perchPhase == 1 || perchPhase == 3 {
-                    windowAnchor.detach()
-                    perchTravelTargetWindow = false
-                    squeezeTarget = 0
-                    let fallbackDockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                    lockedWorkArea = fallbackDockWork
-                    work = fallbackDockWork
-                    perchX = pickOrganicPerchX(
-                        minX: fallbackDockWork.minX + catHalfW + 40 * scale,
-                        maxX: fallbackDockWork.maxX - catHalfW - 40 * scale
-                    )
-                    perchY = fallbackDockWork.minY + 34 * scale
-                } else if perchPhase == 2 || selfPlayMode {
-                    triggerCrushFlat(lostWindowID: lostID, crushWork: anchorRes.workArea)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else {
-                    windowAnchor.detach()
-                    squeezeTarget = 0
-                }
-            case .poppedUp:
-                if perchTravelMode == 3 {
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    triggerAnchorStepOffFall(returnToPerch: !perchTravelToSelfPlay, lostWindowID: nil)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if perchPhase == 1 || perchPhase == 3 {
-                    // During pre-leave telegraph or hop/travel, only accept .valid window anchors
-                    windowAnchor.detach()
-                    perchTravelTargetWindow = false
-                    let fallbackDockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                    lockedWorkArea = fallbackDockWork
-                    work = fallbackDockWork
-                    perchX = pickOrganicPerchX(
-                        minX: fallbackDockWork.minX + catHalfW + 40 * scale,
-                        maxX: fallbackDockWork.maxX - catHalfW - 40 * scale
-                    )
-                    perchY = fallbackDockWork.minY + 34 * scale
-                } else if perchPhase == 2 {
-                    triggerAnchorPopUp(returnToPerch: true, upSpeed: abs(anchorRes.flingVy), popWork: anchorRes.workArea)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if selfPlayMode {
-                    triggerAnchorPopUp(returnToPerch: false, upSpeed: abs(anchorRes.flingVy), popWork: anchorRes.workArea)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                }
-            case .lostFlung:
-                if perchTravelMode == 3 {
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    triggerAnchorStepOffFall(returnToPerch: !perchTravelToSelfPlay, lostWindowID: nil)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if perchPhase == 1 || perchPhase == 3 {
-                    windowAnchor.detach()
-                    let fallbackDockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                    lockedWorkArea = fallbackDockWork
-                    work = fallbackDockWork
-                    perchX = pickOrganicPerchX(
-                        minX: fallbackDockWork.minX + catHalfW + 40 * scale,
-                        maxX: fallbackDockWork.maxX - catHalfW - 40 * scale
-                    )
-                    perchY = fallbackDockWork.minY + 34 * scale
-                } else if (perchPhase == 2 || selfPlayMode) && flingCooldown <= 0 {
-                    triggerWindowFling(winVx: anchorRes.flingVx, winVy: anchorRes.flingVy, flingWork: anchorRes.workArea)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if perchPhase == 2 {
-                    // Cooldown downgrade: never blacklist the original window so it can catch the cat
-                    triggerAnchorStepOffFall(returnToPerch: true, lostWindowID: nil)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if selfPlayMode {
-                    triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: nil)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else {
-                    windowAnchor.detach()
-                }
-            case .lostInvalid, .lostOccluded, .lostDetached:
-                // Only exclude the original window when occluded/invalid; .lostDetached lets moved window catch the cat
-                let excludeWinID: CGWindowID? = (anchorRes.status == .lostDetached) ? nil : windowAnchor.windowID
-                if perchTravelMode == 3 {
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    triggerAnchorStepOffFall(returnToPerch: !perchTravelToSelfPlay, lostWindowID: excludeWinID)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if perchPhase == 1 || perchPhase == 3 {
-                    windowAnchor.detach()
-                    let fallbackDockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                    lockedWorkArea = fallbackDockWork
-                    work = fallbackDockWork
-                    perchX = pickOrganicPerchX(
-                        minX: fallbackDockWork.minX + catHalfW + 40 * scale,
-                        maxX: fallbackDockWork.maxX - catHalfW - 40 * scale
-                    )
-                    perchY = fallbackDockWork.minY + 34 * scale
-                } else if perchPhase == 2 {
-                    triggerAnchorStepOffFall(returnToPerch: true, lostWindowID: excludeWinID)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else if selfPlayMode {
-                    triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: excludeWinID)
-                    work = lockedWorkArea ?? work
-                    handledAnchorFall = true
-                } else {
-                    windowAnchor.detach()
-                }
-            case .none:
-                break
+            if !stillActive {
+                primaryCat.cancelYarnMode()
+                partnerCat.cancelYarnMode()
+                catBox.setInteractiveBlocked(treatStick.isActive || laserDot.isActive || fullClickThrough)
+                syncCatBoxZOrder()
+                rebuildMenu()
             }
         }
 
-        // Second-order damped overshoot spring for liquid cat pancake squeeze & "duang!" rebound
-        if !windowAnchor.hasAnchor || (perchPhase != 2 && !selfPlayMode) || crushPhase != 0 {
-            squeezeTarget = 0
-            if !windowAnchor.hasAnchor {
-                anchorHopY = 0
-                anchorHopVy = 0
-                prevAnchorWinUpSpeed = 0
+        // Smooth Night-Lamp Glow ambient warmth (21:30–05:30 auto / on / off)
+        let nwTarget = computeNightWarmthTarget()
+        let nwBlend = Float(1.0 - exp(-2.2 * Double(dt)))
+        nightWarmth += (nwTarget - nightWarmth) * nwBlend
+        if abs(nwTarget - nightWarmth) < 0.002 {
+            nightWarmth = nwTarget
+        }
+        catBox.setNightWarmth(CGFloat(nightWarmth))
+        if nightWarmth >= 0.85 && !paused && !hiddenForFullscreen && !discoveredEggs.contains("MidnightCompanion") {
+            nightEggAccumSec += dt
+            if nightEggAccumSec >= 1.5 {
+                discoverEgg("MidnightCompanion")
             }
-        }
-        let sqForce = 210.0 * (squeezeTarget - squeezeVisual) - 16.5 * squeezeVel
-        squeezeVel += sqForce * dt
-        squeezeVisual = max(-0.22, min(1.05, squeezeVisual + squeezeVel * dt))
-        if abs(squeezeTarget) < 0.002 && abs(squeezeVisual) < 0.002 && abs(squeezeVel) < 0.01 {
-            squeezeVisual = 0
-            squeezeVel = 0
-        }
-        if squeezeTarget > 0.08 || squeezeVisual > 0.08 {
-            panel?.ignoresMouseEvents = true
+        } else if nightWarmth < 0.85 {
+            nightEggAccumSec = 0
         }
 
-        // Snapshot post-anchor position so gentle window dragging never consumes stamina or spins walkPhase
-        let prevCatX = catX, prevCatY = catY
+        catBox.update(dt: dt)
+        catBox.setInteractiveBlocked(treatStick.isActive || laserDot.isActive || yarnBall.isActive || fishTug.isActive || fullClickThrough)
 
-        if carryPhase == 0 && shooPhase == 0 && flingPhase == 0 && crushPhase == 0 && !handledAnchorFall {
-            if sustainedTypingTimer >= sustainedTypingPerchThreshold
-                && perchEnabled && perchPhase == 0 && !selfPlayMode
-                && !isExhausted && state != .sleep && state != .lieDown && state != .spinAndFall {
-                sustainedTypingTimer = 0
-                overrideDuration = 0
-                imeAvoidActive = false
-                imeAvoidHoldTimer = 0
-                imeAvoidIsFallback = false
-                isChasing = false
-                settlingCircle = false
-                pouncePhase = 0
-                pounceArcLift = 0
-                skidPhase = 0
-                let (px, py, winID, winRect) = findWindowPerchTarget(work: work)
-                perchX = px
-                perchY = py
-                if let winID = winID, let winRect = winRect {
-                    windowAnchor.attach(windowID: winID, rect: winRect, initialCatX: px, scale: scale, workArea: work)
+        weatherOverlay.update(
+            dt: dt,
+            weatherSetting: weatherMode,
+            nightWarmth: nightWarmth,
+            hostHidden: paused || hiddenForFullscreen,
+            cachedWindows: cachedWindows,
+            ownPid: ownPid
+        )
+
+        if fishTug.isActive {
+            updateFishTugTimeline(dt: dt)
+        }
+
+        if clipParcel.isActive {
+            clipParcel.update(dt: dt)
+        }
+        if screenGlass.isActive {
+            screenGlass.update(dt: dt)
+        }
+
+        // Low-frequency ambient dual-cat golden fish tug-of-war (shared >= 180s cooldown)
+        let anySpider = (primaryCat.isSpiderActive || (dualCatEnabled && partnerCat.isSpiderActive))
+        if autoBigEggsEnabled && dualCatEnabled && sVisible && !treatStick.isActive && !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !screenGlass.isActive && !anySpider && socialSkitActive == 0 && !awayPendingWelcome {
+            fishTugCooldown -= dt
+            if fishTugCooldown <= 0 {
+                if mouseCalmTime >= 12.0 && mouseSpeedSmooth < 40 && !leftDown && primaryCat.isGroundFree && partnerCat.isGroundFree && !primaryCat.isExhausted && !partnerCat.isExhausted {
+                    startFishTugShow(ambient: true)
+                    fishTugCooldown = CGFloat.random(in: 195.0...295.0)
                 } else {
-                    windowAnchor.detach()
+                    fishTugCooldown = CGFloat.random(in: 24.0...45.0)
                 }
-                lockedWorkArea = work
-                perchSitTimer = 0
-                perchRestBudget = rollPerchRestBudget()
-                perchNapBudget = rollPerchNapBudget()
-                perchWalkSpeed = rollRange(125, 185)
-                perchTeaseWake = 0
-                perchYawDeg = (targetX >= perchX) ? 38 : -38
-                beginPerchTravel(toSelfPlay: false)
-            } else {
-                updateImeAvoidance(work: work)
             }
         }
 
-        if handledAnchorFall {
-            // Transitioned into step-off gravity fall, window fling, or crush on this frame; skip movement branches until next tick
-        } else if crushPhase != 0 {
-            catVx = 0
-            catVy = 0
-            crushTimer += dt
-            panel?.ignoresMouseEvents = true
-            let cWork = crushWorkArea.isEmpty ? work : crushWorkArea
-            switch crushPhase {
-            case 1:
-                // Beat 1 (0 ~ 0.25s): Tom-&-Jerry spread-eagle 2D paper freeze
-                if crushTimer >= 0.25 {
-                    crushPhase = 2
-                    crushTimer = 0
-                    crushBoomX = catX
-                    crushBoomY = catY
-                }
-            case 2:
-                // Beat 2 (0 ~ 0.62s): wide sine paper flutter & thin-edge flip fall (AppKit y-up downward)
-                let u = min(1.0, crushTimer / 0.62)
-                catX = max(cWork.minX + catHalfW, min(cWork.maxX - catHalfW, crushBoomX + sin(u * .pi * 2.5) * 34 * scale))
-                catY = max(cWork.minY + 34 * scale, crushBoomY - u * 125 * scale)
-                if crushTimer >= 0.62 {
-                    crushBoomX = catX
-                    crushBoomY = catY
-                    crushPhase = 3
-                    crushTimer = 0
-                }
-            case 3:
-                // Beat 3 (0 ~ 0.45s): cream cloud puffs + sparkle stars + soft cream GAME OVER pill
-                catX = crushBoomX
-                catY = crushBoomY
-                if crushTimer >= 0.45 {
-                    crushPhase = 4
-                    crushTimer = 0
-                    // Pre-position to bottom-right Dock shelf during dramatic pause
-                    catX = max(cWork.minX + catHalfW + 18 * scale, cWork.maxX - 95 * scale)
-                    catY = cWork.minY + 34 * scale
-                    state = .idle
-                    stateTime = 0
-                }
-            default:
-                // Beat 4 (0 ~ 0.45s pause + 0.45 ~ 1.10s angel-halo revive pop)
-                catX = max(cWork.minX + catHalfW + 18 * scale, cWork.maxX - 95 * scale)
-                catY = cWork.minY + 34 * scale
-                if crushTimer >= 0.45 && haloTimer <= 0 && crushTimer < 0.60 {
-                    haloTimer = 1.65
-                }
-                if crushTimer >= 1.10 {
-                    crushPhase = 0
-                    crushTimer = 0
-                    crushWorkArea = .zero
-                    lockedWorkArea = nil
-                    isChasing = false
-                    state = .idle
-                    stateTime = 0
+        // Low-frequency ambient anti-gravity spider cat climb (shared >= 240s cooldown)
+        if autoBigEggsEnabled && !treatStick.isActive && !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !screenGlass.isActive && !anySpider && socialSkitActive == 0 && !awayPendingWelcome {
+            spiderCooldown -= dt
+            if spiderCooldown <= 0 {
+                if mouseCalmTime >= 12.0 && mouseSpeedSmooth < 40 && !leftDown {
+                    var spCands: [CatActor] = []
+                    if let pCat = primaryCat, pCat.canStartSpider { spCands.append(pCat) }
+                    if dualCatEnabled, let sCat = partnerCat, sCat.canStartSpider { spCands.append(sCat) }
+                    if let chosen = spCands.randomElement() {
+                        triggerSpiderCat(preferredCat: chosen)
+                        spiderCooldown = CGFloat.random(in: 250.0...380.0)
+                    } else {
+                        spiderCooldown = CGFloat.random(in: 30.0...55.0)
+                    }
+                } else {
+                    spiderCooldown = CGFloat.random(in: 22.0...40.0)
                 }
             }
-        } else if carrySnapSettling {
-            carrySnapSettleTimer += dt
-            let u = max(0, min(1, carrySnapSettleTimer / 0.12))
-            let inv = 1 - u
-            let ease = 1 - inv * inv * inv
-            catX = carrySnapStartX + (carrySnapX - carrySnapStartX) * ease
-            catY = carrySnapStartY + (carrySnapY - carrySnapStartY) * ease
-            catVx = 0; catVy = 0
-            carrySwing *= exp(-18 * dt)
-            state = .falling
-            if u >= 1 {
-                carrySnapSettling = false
-                let targetWinID = carrySnapWindowID
-                carrySnapWindowID = nil
-                if let winID = targetWinID {
-                    let ownPid = ProcessInfo.processInfo.processIdentifier
-                    let primaryH = primaryScreenHeight()
-                    let visible = WindowAnchorTracker.queryVisibleWindows(ownPid: ownPid, primaryHeight: primaryH)
-                    var occluders: [VisibleWindowInfo] = []
-                    var foundWin: VisibleWindowInfo? = nil
-                    for w in visible {
-                        if w.id == winID { foundWin = w; break }
-                        occluders.append(w)
-                    }
-                    if let w = foundWin, w.cocoaRect.width >= 220, w.cocoaRect.height >= 120 {
-                        let wWork = screenContainingOrNearest(NSPoint(x: carrySnapX, y: w.cocoaRect.maxY))?.visibleFrame ?? carrySnapWorkArea
-                        let (minX, maxX) = WindowAnchorTracker.computeHorizontalBounds(rect: w.cocoaRect, workArea: wWork, scale: scale)
-                        let snapX = max(minX, min(maxX, carrySnapX))
-                        let ledgeY = w.cocoaRect.maxY + 16 * scale
-                        let headroomOk = w.cocoaRect.maxY <= wWork.maxY - (58 * scale + 6) && w.cocoaRect.maxY >= wWork.minY + 54 * scale
-                        let notOccluded = !WindowAnchorTracker.isTopEdgeStripOccluded(catX: snapX, cocoaTop: w.cocoaRect.maxY, footHalfW: 24 * scale, occluders: occluders)
-                        if maxX > minX + 12 && headroomOk && notOccluded {
-                            catX = snapX
-                            catY = ledgeY
-                            landSquash = 0.38
-                            landPauseTimer = 0.25
-                            moodIgnoreTimer = 0.25
-                            enterSelfPlayMode(landX: snapX, landY: ledgeY, work: wWork, windowID: w.id, windowRect: w.cocoaRect)
-                        } else {
-                            triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: winID)
-                        }
+        }
+
+        // Low-frequency ambient screen-glass close-up (shared >= 180s cooldown across both cats)
+        if autoBigEggsEnabled && !treatStick.isActive && !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !anySpider && !screenGlass.isActive && socialSkitActive == 0 && !awayPendingWelcome {
+            screenGlassCooldown -= dt
+            if screenGlassCooldown <= 0 {
+                if mouseCalmTime >= 12.0 && mouseSpeedSmooth < 40 && !leftDown {
+                    var gCands: [CatActor] = []
+                    if let pCat = primaryCat, pCat.canStartScreenGlass { gCands.append(pCat) }
+                    if dualCatEnabled, let sCat = partnerCat, sCat.canStartScreenGlass { gCands.append(sCat) }
+                    if let chosen = gCands.randomElement() {
+                        triggerScreenGlassShow(preferredCat: chosen)
+                        screenGlassCooldown = CGFloat.random(in: 185.0...290.0)
                     } else {
-                        triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: winID)
+                        screenGlassCooldown = CGFloat.random(in: 35.0...60.0)
                     }
                 } else {
-                    triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: nil)
+                    screenGlassCooldown = CGFloat.random(in: 18.0...35.0)
                 }
             }
-        } else if perchTravelMode != 0 {
-            let easeOutBack: (CGFloat) -> CGFloat = { t in
-                let x = max(0, min(1, t))
-                let c1: CGFloat = 1.70158
-                let c3 = c1 + 1
-                let d = x - 1
-                return 1 + c3 * d * d * d + c1 * d * d
-            }
-            perchTravelTimer += dt
-            let u = max(0, min(1, perchTravelTimer / max(0.1, perchTravelDuration)))
-            catVx = 0; catVy = 0
+        }
 
-            if perchTravelMode == 1 {
-                // Near-distance nimble feline parabolic hop (AppKit y-up positive arc)
-                let ease = u * u * (3 - 2 * u)
-                let travelDist = hypot(perchX - perchStartX, perchY - perchStartY)
-                let hopArcH = max(26 * scale, min(68 * scale, 26 * scale + travelDist * 0.14))
-                catX = perchStartX + (perchX - perchStartX) * ease
-                let baseY = perchStartY + (perchY - perchStartY) * ease
-                let arcY = 4 * u * (1 - u) * hopArcH
-                catY = min(work.maxY - catTop, baseY + arcY)
-                let dx = perchX - perchStartX
-                let dy = perchY - perchStartY
-                if hypot(dx, dy) > 4 {
-                    targetYawDeg = atan2(dx, -dy) * 180 / .pi
-                    if abs(dx) > 6 { facingX = (dx >= 0) ? 1 : -1 }
-                }
-                state = .pounceLeap
-                stateTime = u * 0.42
-                if u >= 1 {
-                    catX = perchX
-                    catY = perchY
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    landSquash = 0.42
-                    if perchTravelToSelfPlay {
-                        perchTravelToSelfPlay = false
-                        enterSelfPlayMode(landX: catX, landY: catY, work: work, windowID: nil, windowRect: nil)
-                    } else {
-                        perchPhase = 2
-                        perchSitTimer = 0
-                        perchRestBudget = rollPerchRestBudget()
-                        perchNapBudget = rollPerchNapBudget()
-                        perchTeaseWake = 0
-                        perchYawDeg = (targetX >= perchX) ? 38 : -38
-                        targetYawDeg = perchYawDeg
-                        state = .windowPeek
-                        stateTime = 0
-                    }
-                }
-            } else if perchTravelMode == 2 {
-                // Far-distance spatial cat portal: Dive-In
-                catX = perchStartX
-                catY = perchStartY
-                targetYawDeg = 0
-                if u < 0.22 {
-                    perchPortalOpen = max(0, easeOutBack(u / 0.22))
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    state = .pounceCrouch
-                } else if u < 0.80 {
-                    let sinkP = (u - 0.22) / 0.58
-                    let sinkEase = sinkP * sinkP * (2.2 - 1.2 * sinkP)
-                    perchPortalOpen = 1.0
-                    perchPortalCatSink = sinkEase * 76 * scale
-                    perchPortalCatVisible = true
-                    state = .pounceLeap
-                } else {
-                    let closeP = (u - 0.80) / 0.20
-                    perchPortalOpen = max(0, 1.0 - closeP * closeP)
-                    perchPortalCatSink = 76 * scale
-                    perchPortalCatVisible = false
-                    state = .pounceLeap
-                }
-                if u >= 1 {
-                    // Real-time exit validation before emerging so the cat never spawns in mid-air
-                    if perchTravelTargetWindow {
-                        var exitValid = false
-                        if windowAnchor.hasAnchor {
-                            let fallbackWork = work
-                            let exitRes = windowAnchor.update(
-                                dt: dt,
-                                currentCatX: perchX,
-                                scale: scale,
-                                ownPid: ProcessInfo.processInfo.processIdentifier,
-                                primaryHeight: primaryScreenHeight(),
-                                screenWorkAreaForPoint: { [weak self] pt in
-                                    return self?.screenContainingOrNearest(pt)?.visibleFrame ?? fallbackWork
-                                }
-                            )
-                            if exitRes.status == .valid && exitRes.squeezeRatio <= 0.15 {
-                                perchX = exitRes.targetX
-                                perchY = exitRes.targetY
-                                lockedWorkArea = exitRes.workArea
-                                work = exitRes.workArea
-                                exitValid = true
-                            }
-                        }
-                        if !exitValid {
-                            windowAnchor.detach()
-                            perchTravelTargetWindow = false
-                            let dockWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                            lockedWorkArea = dockWork
-                            work = dockWork
-                            perchX = pickOrganicPerchX(
-                                minX: dockWork.minX + catHalfW + 40 * scale,
-                                maxX: dockWork.maxX - catHalfW - 40 * scale
-                            )
-                            perchY = dockWork.minY + 34 * scale
-                        }
-                    }
-                    catX = perchX
-                    catY = perchY
-                    perchTravelMode = 3
-                    perchTravelTimer = 0
-                    perchTravelDuration = 0.42
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 76 * scale
-                    perchPortalCatVisible = false
-                    perchYawDeg = (targetX >= perchX) ? 38 : -38
-                    targetYawDeg = perchYawDeg
-                    state = .wakeUp
-                    stateTime = 0
-                }
-            } else {
-                // Far-distance spatial cat portal: Pop-Out
-                catX = perchX
-                catY = perchY
-                targetYawDeg = perchYawDeg
-                if u < 0.20 {
-                    perchPortalOpen = max(0, easeOutBack(u / 0.20))
-                    perchPortalCatSink = 76 * scale
-                    perchPortalCatVisible = false
-                    state = .wakeUp
-                } else if u < 0.78 {
-                    let riseP = (u - 0.20) / 0.58
-                    let riseEase = easeOutBack(riseP)
-                    perchPortalOpen = 1.0
-                    perchPortalCatSink = max(-10 * scale, (1.0 - riseEase) * 76 * scale)
-                    perchPortalCatVisible = true
-                    state = (riseP < 0.65) ? .pounceLeap : .wakeUp
-                } else {
-                    let closeP = (u - 0.78) / 0.22
-                    if perchPortalCatSink > 0.1 {
-                        landSquash = 0.45
-                    }
-                    perchPortalOpen = max(0, 1.0 - closeP * closeP)
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    state = .windowPeek
-                }
-                if u >= 1 {
-                    perchTravelMode = 0
-                    perchTravelTargetWindow = false
-                    perchPortalOpen = 0
-                    perchPortalCatSink = 0
-                    perchPortalCatVisible = true
-                    landSquash = max(landSquash, 0.35)
-                    if perchTravelToSelfPlay {
-                        perchTravelToSelfPlay = false
-                        enterSelfPlayMode(landX: catX, landY: catY, work: work, windowID: nil, windowRect: nil)
-                    } else {
-                        perchPhase = 2
-                        perchSitTimer = 0
-                        perchRestBudget = rollPerchRestBudget()
-                        perchNapBudget = rollPerchNapBudget()
-                        perchTeaseWake = 0
-                        perchYawDeg = (targetX >= perchX) ? 38 : -38
-                        targetYawDeg = perchYawDeg
-                        state = .windowPeek
-                        stateTime = 0
-                    }
-                }
-            }
-        } else if flingPhase != 0 {
-            let fWork = flingWorkArea.isEmpty ? work : flingWorkArea
-            let fMinX = fWork.minX + catHalfW
-            let fMaxX = max(fMinX, fWork.maxX - catHalfW)
-            let floorY = fWork.minY + 34 * scale
-            let fMaxY = max(floorY, fWork.maxY - catTop)
-            let cursorVisX = targetX + 10
-            let cursorVisY = targetY - 12
-            let minSafeDist: CGFloat = 35 * scale + 19 + 10
-
-            switch flingPhase {
-            case 1:
-                // Airborne parabola in AppKit y-up (gravity is negative Y)
-                catVy -= 2100 * scale * dt
-                catVx *= exp(-0.55 * dt)
-                catX += catVx * dt
-                catY += catVy * dt
-                if catX < fMinX {
-                    catX = fMinX
-                    catVx = abs(catVx) * 0.45
-                } else if catX > fMaxX {
-                    catX = fMaxX
-                    catVx = -abs(catVx) * 0.45
-                }
-                if catY > fMaxY {
-                    catY = fMaxY
-                    catVy = -abs(catVy) * 0.35
-                }
-                if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
-                targetYawDeg = max(-85, min(85, catVx * 0.14))
-                state = .flingAirborne
-
-                if catY <= floorY && catVy <= 0 {
-                    catY = floorY
-                    catVx = 0
-                    catVy = 0
-                    landSquash = 0.95
-                    flingPhase = 2
-                    flingTimer = 0.22
-                    state = .flingLandCrouch
-                    stateTime = 0
-                }
-
-            case 2:
-                // Landing crouch & puffed angry stare
-                catVx = 0; catVy = 0
-                let toX = cursorVisX - catX
-                let toY = cursorVisY - (catY + 2 * scale)
-                if hypot(toX, toY) > 4 {
-                    targetYawDeg = atan2(toX, -toY) * 180 / .pi
-                    if abs(toX) > 12 { facingX = (toX >= 0) ? 1 : -1 }
-                }
-                state = .flingLandCrouch
-                flingTimer -= dt
-                if flingTimer <= 0 {
-                    if !fWork.contains(NSPoint(x: targetX, y: targetY)) {
-                        flingPhase = 6
-                        flingTimer = 0.26
-                        state = .flingLandCrouch
-                        stateTime = 0
-                    } else {
-                        flingPhase = 3
-                        flingTimer = 2.0
-                        state = .flingAngryDash
-                        stateTime = 0
-                    }
-                }
-
-            case 3:
-                // Explosive airplane-ear angry dash toward cursor visual center
-                flingTimer -= dt
-                if !fWork.contains(NSPoint(x: targetX, y: targetY)) || flingTimer <= 0 {
-                    catVx = 0; catVy = 0
-                    flingPhase = 6
-                    flingTimer = 0.26
-                    state = .flingLandCrouch
-                    stateTime = 0
-                } else {
-                    let dx = cursorVisX - catX
-                    let dy = cursorVisY - (catY + 2 * scale)
-                    let dist = hypot(dx, dy)
-                    if dist <= minSafeDist + 6 * scale {
-                        catVx = 0; catVy = 0
-                        flingBiteYawDeg = (dist > 1) ? (atan2(dx, -dy) * 180 / .pi) : targetYawDeg
-                        targetYawDeg = flingBiteYawDeg
-                        if abs(dx) > 6 { facingX = (dx >= 0) ? 1 : -1 }
-                        flingPhase = 4
-                        flingTimer = 0.42
-                        state = .flingBite
-                        stateTime = 0
-                        if soundEnabled {
-                            CatSound.shared.playMeow(volumeScalar: 0.78, customWavURL: customSkin?.customMeowWavURL)
-                        }
-                    } else {
-                        let dashSpeed = max(680, min(1180, 680 + dist * 2.4)) * scale
-                        catVx = (dx / dist) * dashSpeed
-                        catVy = (dy / dist) * dashSpeed
-                        catX = max(fMinX, min(fMaxX, catX + catVx * dt))
-                        catY = max(floorY, min(fMaxY, catY + catVy * dt))
-                        targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                        if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
-                        state = .flingAngryDash
-                    }
-                }
-
-            case 4:
-                // Bite chomp with angry head shake at cursor outer margin (never hijacks cursor)
-                catVx = 0; catVy = 0
-                targetYawDeg = flingBiteYawDeg
-                state = .flingBite
-                flingTimer -= dt
-                if flingTimer <= 0 {
-                    let (rx, ry) = computeFlingRetreatPoint(
-                        cursorVisX: cursorVisX,
-                        cursorVisY: cursorVisY,
-                        minSafeDist: minSafeDist,
-                        fMinX: fMinX,
-                        fMaxX: fMaxX,
-                        floorY: floorY,
-                        fMaxY: fMaxY
-                    )
-                    flingRetreatX = rx
-                    flingRetreatY = ry
-                    flingRetreatRetries = 0
-                    flingPhase = 5
-                    flingTimer = 0.44
-                    state = .walk
-                    stateTime = 0
-                }
-
-            case 5:
-                // Sassy brisk retreat while side-eyeing the cursor
-                flingTimer -= dt
-                let rx = flingRetreatX - catX
-                let ry = flingRetreatY - catY
-                let rDist = hypot(rx, ry)
-                let lookX = cursorVisX - catX
-                let lookY = cursorVisY - (catY + 2 * scale)
-                if hypot(lookX, lookY) > 4 {
-                    targetYawDeg = atan2(lookX, -lookY) * 180 / .pi
-                    if abs(lookX) > 10 { facingX = (lookX >= 0) ? 1 : -1 }
-                }
-                if rDist <= 8 * scale || flingTimer <= 0 {
-                    let liveDist = hypot(catX - cursorVisX, (catY + 2 * scale) - cursorVisY)
-                    if liveDist < minSafeDist + 16 * scale && flingRetreatRetries < 2 {
-                        flingRetreatRetries += 1
-                        let (nrx, nry) = computeFlingRetreatPoint(
-                            cursorVisX: cursorVisX,
-                            cursorVisY: cursorVisY,
-                            minSafeDist: minSafeDist,
-                            fMinX: fMinX,
-                            fMaxX: fMaxX,
-                            floorY: floorY,
-                            fMaxY: fMaxY
-                        )
-                        flingRetreatX = nrx
-                        flingRetreatY = nry
-                        flingTimer = 0.28
-                        state = .walk
-                    } else {
-                        if liveDist < minSafeDist + 16 * scale {
-                            flingPostPassThrough = true
-                            panel?.ignoresMouseEvents = true
-                        }
-                        flingPhase = 0
-                        flingTimer = 0
-                        flingRetreatRetries = 0
-                        lockedWorkArea = nil
-                        catVx = 0; catVy = 0
-                        isChasing = false
-                        state = .idle
-                        stateTime = 0
-                    }
-                } else {
-                    let spd = min(340 * scale, max(160 * scale, rDist * 3.8))
-                    catVx = (rx / rDist) * spd
-                    catVy = (ry / rDist) * spd
-                    catX = max(fMinX, min(fMaxX, catX + catVx * dt))
-                    catY = max(floorY, min(fMaxY, catY + catVy * dt))
-                    state = .walk
-                }
-
-            default:
-                // Stage 6: short huff pause before returning control
-                catVx = 0; catVy = 0
-                state = .flingLandCrouch
-                flingTimer -= dt
-                if flingTimer <= 0 {
-                    flingPhase = 0
-                    flingTimer = 0
-                    lockedWorkArea = nil
-                    isChasing = false
-                    state = .idle
-                    stateTime = 0
-                }
-            }
-        } else if carryPhase != 0 {
-            headSquash *= exp(-18 * dt)
-            if carryPhase == 1 {
-                let unionVisible = unionVisibleScreensFrame(fallback: work)
-                let carryWork = screenContainingOrNearest(NSPoint(x: targetX, y: targetY))?.visibleFrame ?? work
-                let holdGoalX = max(unionVisible.minX + catHalfW, min(unionVisible.maxX - catHalfW, targetX))
-                let holdGoalY = max(carryWork.minY + catBottom, min(carryWork.maxY - catTop, targetY - 30 * scale))
-                let snapC = 1 - exp(-30 * dt)
-                catX += (holdGoalX - catX) * snapC
-                catY += (holdGoalY - catY) * snapC
-
-                carrySwingVel += max(-15, min(15, -frameDx * 0.14))
-                carrySwingVel += (-34 * carrySwing - 5.2 * carrySwingVel) * dt
-                carrySwing = max(-1, min(1, carrySwing + carrySwingVel * dt))
-
-                catVx = max(-380, min(380, frameDx / dt * 0.28))
-                catVy = max(-220, min(120, frameDy / dt * 0.18))
-                targetYawDeg = max(-24, min(24, carrySwing * -18))
-                state = .carried
-
-                // Live magnetic window-ledge hover check (zero extra windows)
-                let snapFallbackWork = work
-                if let hit = WindowAnchorTracker.findMagneticCarryLedge(
-                    catX: catX,
-                    catY: catY,
-                    scale: scale,
-                    ownPid: ProcessInfo.processInfo.processIdentifier,
-                    primaryHeight: primaryScreenHeight(),
-                    screenWorkAreaForPoint: { [weak self] pt in
-                        return self?.screenContainingOrNearest(pt)?.visibleFrame ?? snapFallbackWork
-                    }
-                ) {
-                    carrySnapActive = true
-                    carrySnapWindowID = hit.windowID
-                    carrySnapRect = hit.rect
-                    carrySnapX = hit.snapX
-                    carrySnapY = hit.ledgeY
-                    carrySnapWorkArea = hit.workArea
-                } else {
-                    carrySnapActive = false
-                    carrySnapWindowID = nil
-                }
-
-                if !leftDown {
-                    if carrySnapActive, carrySnapWindowID != nil {
-                        carrySnapActive = false
-                        carrySnapSettling = true
-                        carrySnapSettleTimer = 0
-                        carrySnapStartX = catX
-                        carrySnapStartY = catY
-                        carryPhase = 0
-                        carrySwing = 0
-                        carrySwingVel = 0
-                        catVx = 0
-                        catVy = 0
-                        lockedWorkArea = carrySnapWorkArea
-                        panel?.ignoresMouseEvents = true
-                        state = .falling
-                        stateTime = 0
-                    } else {
-                        carrySnapActive = false
-                        carrySnapWindowID = nil
-                        let dropWork = screenContainingOrNearest(NSPoint(x: catX, y: catY))?.visibleFrame ?? work
-                        lockedWorkArea = dropWork
-                        fallReturnToPerch = false
-                        fallExcludeWindowID = nil
-                        carryPhase = 2
-                        fallBounceCount = 0
-                        fallPeakY = catY
-                        fallMaxDropHeight = 0
-                        fallSkipHighDropAnger = false
-                        panel?.ignoresMouseEvents = true
-                        state = .falling; stateTime = 0
-                        let (ly, winID, winRect) = WindowAnchorTracker.findDropLedgeBelow(
-                            x: catX,
-                            y: catY,
-                            work: dropWork,
-                            scale: scale,
-                            ownPid: ProcessInfo.processInfo.processIdentifier,
-                            primaryHeight: primaryScreenHeight(),
-                            excludeWindowID: nil
-                        )
-                        fallLandY = ly; fallSurfaceY = ly; fallLandWindowID = winID; fallLandWindowRect = winRect
-                    }
-                }
-            } else {
-                // Preserve pre-step Y for swept ledge detection so fast drops never tunnel through window tops
-                let fallPrevY = catY
-                catVy -= 2150 * scale * dt
-                catVx *= exp(-1.6 * dt)
-                catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-                catY += catVy * dt
-                if catY > work.maxY - catTop {
-                    catY = work.maxY - catTop
-                    if catVy > 0 { catVy = 0 }
-                }
-                fallPeakY = max(fallPeakY, catY)
-                carrySwing *= exp(-8 * dt)
-                targetYawDeg = max(-20, min(20, catVx * 0.04))
-                state = .falling
-
-                // Re-probe every frame during free fall and bounces using fallPrevY (anti-tunneling)
-                let (ly, winID, winRect) = WindowAnchorTracker.findDropLedgeBelow(
-                    x: catX,
-                    y: fallPrevY,
-                    work: work,
-                    scale: scale,
-                    ownPid: ProcessInfo.processInfo.processIdentifier,
-                    primaryHeight: primaryScreenHeight(),
-                    excludeWindowID: fallExcludeWindowID
-                )
-                fallLandY = ly
-                fallLandWindowID = winID
-                fallLandWindowRect = winRect
-                if fallBounceCount >= 1 {
-                    if fallLandY < fallSurfaceY - 18 * scale {
-                        fallBounceCount = 0
-                        fallPeakY = catY
-                        fallMaxDropHeight = 0
-                    } else {
-                        fallSurfaceY = fallLandY
-                    }
-                }
-
-                if catY <= fallLandY && catVy <= 0 {
-                    catY = fallLandY
-                    let dropHeight = max(0, fallPeakY - fallLandY)
-                    if fallBounceCount == 0 {
-                        fallMaxDropHeight = dropHeight
-                    }
-                    if fallBounceCount == 0 && !fallSkipHighDropAnger && dropHeight > work.height * 0.5 && flingCooldown <= 0 {
-                        // High drop (> half screen): land flat and trigger angry huff or retaliation, reusing flingPhase
-                        catVx = 0
-                        catVy = 0
-                        landSquash = 1.0
-                        carryPhase = 0
-                        fallBounceCount = 0
-                        fallPeakY = 0
-                        carrySwing = 0
-                        carrySwingVel = 0
-                        fallLandWindowID = nil
-                        fallLandWindowRect = nil
-                        fallReturnToPerch = false
-                        fallExcludeWindowID = nil
-                        windowAnchor.detach()
-                        perchPhase = 0
-                        selfPlayMode = false
-                        isChasing = false
-                        settlingCircle = false
-                        imeAvoidActive = false
-                        imeAvoidHoldTimer = 0
-                        imeAvoidIsFallback = false
-                        overrideDuration = 0
-                        scruffPending = false
-                        pressOwnedByCat = false
-                        flingCooldown = WindowAnchorTracker.flingCooldownSeconds
-                        flingWorkArea = work
-                        lockedWorkArea = work
-                        flingRetreatRetries = 0
-                        panel?.ignoresMouseEvents = true
-                        if timeSinceLastKey < 1.2 && mouseSpeedSmooth < 60 {
-                            // Actively typing: huff in place without interrupting the cursor
-                            flingPhase = 6
-                            flingTimer = 0.60
-                        } else {
-                            flingPhase = 2
-                            flingTimer = 0.24
-                        }
-                        state = .flingLandCrouch
-                        stateTime = 0
-                    } else {
-                        let impactSpeed = -catVy
-                        var didLand = false
-                        var finalSquash: CGFloat = 0.68
-
-                        if fallMaxDropHeight < 50 * scale || (fallBounceCount == 0 && impactSpeed < 240 * scale) {
-                            // Tiny drop: soft settle with no bounce
-                            finalSquash = max(0.22, min(0.45, 0.22 + (fallMaxDropHeight / max(1, 50 * scale)) * 0.23))
-                            didLand = true
-                        } else if fallMaxDropHeight <= 200 * scale {
-                            // Medium drop: 1 springy hop
-                            let tMed = max(0, min(1, (fallMaxDropHeight - 50 * scale) / max(1, 150 * scale)))
-                            if fallBounceCount == 0 {
-                                catVy = (135 + tMed * 165) * scale
-                                catVx *= 0.62
-                                landSquash = 0.45 + tMed * 0.33
-                                fallBounceCount = 2
-                                fallPeakY = catY
-                                fallSurfaceY = fallLandY
+        // Shared Edge Peek-a-Boo low-frequency ambient trigger (shared cooldown across both cats)
+        if !treatStick.isActive && !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !anySpider && !screenGlass.isActive && socialSkitActive == 0 && !awayPendingWelcome {
+            peekabooCooldown -= dt
+            if peekabooCooldown <= 0 {
+                if let pCat = primaryCat, let sCat = partnerCat {
+                    let anyPeeking = (pCat.peekPhase != 0) || (dualCatEnabled && sCat.peekPhase != 0)
+                    let anyCrush = (pCat.crushPhase != 0) || (dualCatEnabled && sCat.crushPhase != 0)
+                    if !anyPeeking && !anyCrush {
+                        var cands: [CatActor] = []
+                        if pCat.canStartPeekaboo { cands.append(pCat) }
+                        if dualCatEnabled && sCat.canStartPeekaboo { cands.append(sCat) }
+                        if let chosen = cands.randomElement() {
+                            let scr = chosen.screenContainingOrNearest(cur) ?? NSScreen.main
+                            let vis = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                            let side: CGFloat = Bool.random() ? -1.0 : 1.0
+                            let safeMinY = vis.minY + 0.30 * vis.height
+                            let safeMaxY = max(safeMinY, vis.minY + 0.68 * vis.height)
+                            let anchorY = CGFloat.random(in: safeMinY...safeMaxY)
+                            if chosen.triggerPeekaboo(side: side, anchorY: anchorY, work: vis) {
+                                peekabooCooldown = CGFloat.random(in: 90.0...150.0)
                             } else {
-                                finalSquash = 0.36 + tMed * 0.20
-                                didLand = true
+                                peekabooCooldown = CGFloat.random(in: 18.0...32.0)
                             }
                         } else {
-                            // Big drop: juicy squash + 2 decaying bounces using full fallMaxDropHeight
-                            let tBig = max(0, min(1, (fallMaxDropHeight - 200 * scale) / max(1, 260 * scale)))
-                            if fallBounceCount == 0 {
-                                landSquash = 0.78 + tBig * 0.22
-                                catVy = max(240 * scale, min(500 * scale, impactSpeed * 0.40))
-                                catVx *= 0.62
-                                fallBounceCount = 1
-                                fallPeakY = catY
-                                fallSurfaceY = fallLandY
-                            } else if fallBounceCount == 1 && impactSpeed > 150 * scale {
-                                catVy = max(120 * scale, min(220 * scale, impactSpeed * 0.32))
-                                catVx *= 0.50
-                                landSquash = 0.56
-                                fallBounceCount = 2
-                                fallPeakY = catY
-                                fallSurfaceY = fallLandY
-                            } else {
-                                finalSquash = 0.68
-                                didLand = true
-                            }
-                        }
-
-                        if didLand {
-                            catVx = 0; catVy = 0
-                            carryPhase = 0; fallBounceCount = 0; fallPeakY = 0; fallMaxDropHeight = 0; fallSkipHighDropAnger = false; carrySwing = 0; carrySwingVel = 0
-                            landSquash = finalSquash
-                            let landWinID = fallLandWindowID
-                            let landWinRect = fallLandWindowRect
-                            fallLandWindowID = nil
-                            fallLandWindowRect = nil
-                            if landWinID != nil {
-                                // Short pause on window ledges so users can repeatedly bounce the cat
-                                landPauseTimer = 0.32
-                                moodIgnoreTimer = 0.35
-                            } else {
-                                landPauseTimer = 2.2
-                                moodIgnoreTimer = 2.4
-                            }
-                            idleSeconds = 0; isChasing = false; chasePendingTime = 0
-                            if fallReturnToPerch {
-                                fallReturnToPerch = false
-                                fallExcludeWindowID = nil
-                                perchPhase = 2
-                                perchX = catX
-                                perchY = fallLandY
-                                perchSitTimer = 0
-                                perchRestBudget = rollPerchRestBudget()
-                                perchNapBudget = rollPerchNapBudget()
-                                perchTeaseWake = 0
-                                perchYawDeg = (targetX >= perchX) ? 38 : -38
-                                targetYawDeg = perchYawDeg
-                                state = .windowPeek
-                                stateTime = 0
-                                if let winID = landWinID, let winRect = landWinRect {
-                                    windowAnchor.attach(windowID: winID, rect: winRect, initialCatX: catX, scale: scale, workArea: work)
-                                } else {
-                                    windowAnchor.detach()
-                                }
-                            } else {
-                                fallExcludeWindowID = nil
-                                enterSelfPlayMode(landX: catX, landY: fallLandY, work: work, windowID: landWinID, windowRect: landWinRect)
-                            }
-                        }
-                    }
-                }
-            }
-        } else if shooPhase != 0 {
-            if shooPhase == 1 {
-                let sdx = shooX - catX
-                let sdy = shooY - catY
-                let sDist = hypot(sdx, sdy)
-                if sDist <= 8 * scale {
-                    catX = shooX; catY = shooY
-                    catVx = 0; catVy = 0
-                    shooPhase = 2
-                    shooSitTimer = 0
-                    targetYawDeg = -22
-                } else {
-                    let spd = min(580, 240 + sDist * 2.2)
-                    let blendS = 1 - exp(-11 * dt)
-                    catVx += ((sdx / sDist) * spd - catVx) * blendS
-                    catVy += ((sdy / sDist) * spd - catVy) * blendS
-                    catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-                    catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
-                    targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                    if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
-                }
-            } else {
-                shooSitTimer += dt
-                let snap = 1 - exp(-14 * dt)
-                catX += (shooX - catX) * snap
-                catY += (shooY - catY) * snap
-                catVx = 0; catVy = 0
-                targetYawDeg = -22
-
-                if isCursorInPetZone(targetX, targetY) && moveDelta > 1.1 && moveDelta < 75 * scale && shooCooldown <= 0 {
-                    petRubAccum += moveDelta
-                    if petRubAccum >= 46 * scale {
-                        recallFromCorner(withPurr: true)
-                    }
-                } else {
-                    petRubAccum = max(0, petRubAccum - dt * 110 * scale)
-                }
-            }
-        } else if selfPlayMode {
-            let onSelfCat = isCursorInPetZone(targetX, targetY)
-            if onSelfCat && moveDelta > 0.6 {
-                headSquash = min(1.0, headSquash + dt * 3.8)
-            } else {
-                headSquash = max(0, headSquash - dt * 2.8)
-            }
-
-            // Explicit recall only: passing cursor nearby never breaks solo standby.
-            // User can click the cat, rub gently directly on the cat to coax it back, or use menu/settings.
-            if landPauseTimer <= 0 && onSelfCat && moveDelta > 1.1 && moveDelta < 75 * scale && !leftDown {
-                selfPlayWakeAccum += moveDelta
-                if selfPlayWakeAccum >= 46 * scale {
-                    exitSelfPlayMode(withMeow: true)
-                }
-            } else {
-                selfPlayWakeAccum = max(0, selfPlayWakeAccum - dt * 110 * scale)
-            }
-
-            if selfPlayMode {
-                let ySnap = 1 - exp(-10 * dt)
-                if anchorHopY > 0 {
-                    catY = selfPlayHomeY + anchorHopY
-                } else {
-                    catY += (selfPlayHomeY - catY) * ySnap
-                }
-                if !onSelfCat {
-                    selfPlayActElapsed += dt
-                    selfPlayActTimer -= dt
-                }
-                if selfPlayAct == 2 {
-                    let dxW = selfPlayWalkX - catX
-                    if abs(dxW) > 6 * scale {
-                        let spd = min(155 * scale, 65 * scale + abs(dxW) * 1.1)
-                        let desiredVx: CGFloat = (dxW >= 0 ? 1 : -1) * spd
-                        catVx += (desiredVx - catVx) * (1 - exp(-10 * dt))
-                        catVy = 0
-                        catX = max(selfPlayMinX, min(selfPlayMaxX, catX + catVx * dt))
-                        if windowAnchor.hasAnchor { windowAnchor.syncOffsetFromCatX(catX) }
-                        targetYawDeg = (catVx >= 0) ? 88 : -88
-                        facingX = (catVx >= 0) ? 1 : -1
-                    } else {
-                        catVx *= exp(-16 * dt)
-                        if abs(catVx) < 4 { catVx = 0 }
-                        catVy = 0
-                        targetYawDeg = selfPlayYawDeg
-                    }
-                } else {
-                    catVx *= exp(-14 * dt)
-                    if abs(catVx) < 4 { catVx = 0 }
-                    catVy = 0
-                    targetYawDeg = selfPlayYawDeg
-                }
-                if selfPlayActTimer <= 0 {
-                    pickNextSelfPlayAct()
-                }
-            }
-        } else if pouncePhase != 0 {
-            pounceTimer += dt
-            let pdx = targetX - catX
-            let pdy = targetY - catY
-            let pDist = hypot(pdx, pdy)
-            if pouncePhase == 1 {
-                catVx = 0; catVy = 0
-                pounceArcLift = 0
-                if pDist > 6 {
-                    targetYawDeg = atan2(pdx, -pdy) * 180 / .pi
-                    if abs(pdx) > 8 { facingX = (pdx >= 0) ? 1 : -1 }
-                }
-                if !pounceForcedDemo && pDist > 760 * scale {
-                    pouncePhase = 0
-                    pounceCooldown = 0.8
-                } else if pounceTimer >= pounceDuration {
-                    let dirX: CGFloat = (pDist > 6) ? (pdx / pDist) : facingX
-                    let dirY: CGFloat = (pDist > 6) ? (pdy / pDist) : -0.12
-                    let leapDist: CGFloat = (pounceForcedDemo && pDist < 95 * scale)
-                        ? (260 * scale)
-                        : max(75 * scale, min(560 * scale, pDist - 22 * scale))
-                    pounceStartX = catX; pounceStartY = catY
-                    pounceEndX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + dirX * leapDist))
-                    pounceEndY = max(work.minY + catBottom, min(work.maxY - catTop, catY + dirY * leapDist))
-                    let actualDist = hypot(pounceEndX - pounceStartX, pounceEndY - pounceStartY)
-                    pounceDuration = max(0.36, min(0.58, 0.34 + actualDist / (920 * scale)))
-                    pounceArcHeight = max(20 * scale, min(58 * scale, actualDist * 0.16))
-                    pouncePhase = 2
-                    pounceTimer = 0
-                    state = .pounceLeap
-                    stateTime = 0
-                    if actualDist > 4 {
-                        targetYawDeg = atan2(pounceEndX - pounceStartX, -(pounceEndY - pounceStartY)) * 180 / .pi
-                        if abs(pounceEndX - pounceStartX) > 6 { facingX = (pounceEndX >= pounceStartX) ? 1 : -1 }
-                    }
-                }
-            } else {
-                let u = max(0, min(1, pounceTimer / max(0.1, pounceDuration)))
-                let ease = 1 - (1 - u) * (1 - u) * (1 - 0.30 * u)
-                catX = pounceStartX + (pounceEndX - pounceStartX) * ease
-                catY = pounceStartY + (pounceEndY - pounceStartY) * ease
-                pounceArcLift = sin(u * .pi) * pounceArcHeight
-                catVx = 0; catVy = 0
-                state = .pounceLeap
-                stateTime = u * 0.42
-                if u >= 1 {
-                    catX = pounceEndX; catY = pounceEndY
-                    pouncePhase = 0
-                    pounceArcLift = 0
-                    pounceCooldown = 3.2
-                    isChasing = false
-                    chasePendingTime = 0
-                    idleSeconds = 0
-                    if fatigueEnabled { stamina = max(0.08, stamina - 0.14) }
-                    startPlayfulBatLunge(8 * scale)
-                    triggerState(.bothPaws, duration: 0.34)
-                }
-            }
-        } else if imeAvoidActive && perchPhase == 0 && !selfPlayMode && landPauseTimer <= 0 {
-            let idx = imeAvoidTargetX - catX
-            let idy = imeAvoidTargetY - catY
-            let iDist = hypot(idx, idy)
-            if iDist > 2.0 {
-                let aIme = 1 - exp(-11 * dt)
-                let step = min(iDist * aIme, 420 * scale * dt)
-                catX += (idx / iDist) * step
-                catY += (idy / iDist) * step
-            }
-            catVx *= exp(-14 * dt)
-            catVy *= exp(-14 * dt)
-            if abs(catVx) < 4 { catVx = 0 }
-            if abs(catVy) < 4 { catVy = 0 }
-            if let caret = caretTracker.tryGetCaret() {
-                targetYawDeg = max(-24, min(24, (caret.x - catX) * 0.25))
-            } else {
-                targetYawDeg = 12
-            }
-        } else {
-            // === YARN-BALL PLAY PHYSICS (Treat mouse pointer as a yarn ball!) ===
-            // Cursor visual center (macOS y-up: tip is top-left, arrow extends right and down -> +10, -12)
-            let cursorVisX = targetX + 10
-            let cursorVisY = targetY - 12
-            let catVisY = catY + 2 * scale
-            let fromMouseX = catX - cursorVisX
-            let fromMouseY = catVisY - cursorVisY
-            let distToMouse = hypot(fromMouseX, fromMouseY)
-            let minSafeDist: CGFloat = 35 * scale + 19 + 10
-
-            if distToMouse > 16 * scale {
-                approachDirX = fromMouseX / distToMouse
-                approachDirY = fromMouseY / distToMouse
-            }
-
-            var basePlayRadius: CGFloat = 84
-            var chaseBuffer: CGFloat = 48
-            switch personality {
-            case .clingy: basePlayRadius = 64; chaseBuffer = 24
-            case .aloof: basePlayRadius = 96; chaseBuffer = 60
-            case .lazy: basePlayRadius = 108; chaseBuffer = 86
-            case .chaotic: basePlayRadius = 72; chaseBuffer = 28
-            case .curious: break
-            }
-
-            let playRadius: CGFloat = (followMode == .instantLock)
-                ? (minSafeDist + 4)
-                : max(minSafeDist, (leftDown && dragAccumDist > 12) ? (56 * scale) : (basePlayRadius * scale))
-            let startChaseDist: CGFloat = (followMode == .instantLock)
-                ? (minSafeDist + 14)
-                : ((followMode == .snappy) ? (playRadius + 28 * scale) : (playRadius + chaseBuffer * scale))
-            let stopChaseDist: CGFloat = (followMode == .instantLock) ? (minSafeDist + 6) : (playRadius + 10 * scale)
-            let petZone: CGFloat = 24 * scale + 14
-            let pounceMin: CGFloat = 95 * scale
-            let pounceMax: CGFloat = 580 * scale
-
-            let inPounceRing = !isExhausted && (!isChasing || (followMode == .instantLock && chaseRunTime < 0.55)) && skidPhase == 0 && perchPhase == 0 && pounceCooldown <= 0
-                && moodIgnoreTimer <= 0 && !(leftDown && dragAccumDist > 12) && overrideDuration <= 0
-                && state != .sleep && state != .lieDown && state != .spinAndFall
-                && distToMouse >= pounceMin && distToMouse <= pounceMax
-            var activePounceTease = false
-            if inPounceRing && moveDelta > 1.2 && mouseSpeedSmooth < 1250 {
-                pounceTeaseAccum += dt
-                let revDot = frameDx * lastTeaseDx + frameDy * lastTeaseDy
-                if revDot < -2.0 { pounceTeaseAccum += 0.24 }
-                lastTeaseDx = frameDx; lastTeaseDy = frameDy
-                activePounceTease = (pounceTeaseAccum > 0.16)
-                let pounceNeed: CGFloat = (personality == .chaotic) ? 0.42
-                                        : (personality == .curious) ? 0.62
-                                        : (personality == .clingy) ? 0.78
-                                        : (personality == .aloof) ? 1.25 : 1.65
-                if pounceTeaseAccum >= pounceNeed {
-                    beginPounceCrouch(forcedDemo: false)
-                }
-            } else if inPounceRing && pounceTeaseAccum > 0 {
-                pounceTeaseAccum = max(0, pounceTeaseAccum - dt * 0.65)
-            } else {
-                pounceTeaseAccum = max(0, pounceTeaseAccum - dt * 1.6)
-            }
-
-            if mouseSpeedSmooth > 760 {
-                fastFlickCooldown = (personality == .clingy || personality == .chaotic) ? 0.08 : 0.42
-                mouseCalmTime = 0
-            } else {
-                if fastFlickCooldown > 0 { fastFlickCooldown = max(0, fastFlickCooldown - dt) }
-                if mouseSpeedSmooth < 340 { mouseCalmTime = min(3.0, mouseCalmTime + dt) }
-                else { mouseCalmTime = 0 }
-            }
-
-            let restingOrSleeping = (perchPhase != 0 || state == .sleep || state == .lieDown)
-            if restingOrSleeping || skidPhase != 0 {
-                isChasing = false
-                chasePendingTime = 0
-            } else if followMode == .instantLock && !activePounceTease && mouseSpeedSmooth > 18 && distToMouse > minSafeDist + 2 {
-                // Keep smoothly tracking while cursor is still moving (no sawtooth stop/start)
-                isChasing = true
-                chasePendingTime = 0
-                moodIgnoreTimer = 0
-            } else if pouncePhase == 0 && !activePounceTease && distToMouse > startChaseDist {
-                if followMode == .instantLock {
-                    isChasing = true
-                    chasePendingTime = 0
-                    moodIgnoreTimer = 0
-                } else if followMode == .snappy || personality == .clingy {
-                    chasePendingTime += dt
-                    if followMode == .snappy || chasePendingTime >= 0.08 {
-                        isChasing = true
-                    }
-                } else if !isChasing {
-                    let isDraggingNow = (leftDown && dragAccumDist > 12)
-                    let curiousFarOverride = (personality == .curious && distToMouse > 380 * scale)
-                    if moodIgnoreTimer <= 0 || isDraggingNow || curiousFarOverride {
-                        chasePendingTime += dt
-                        let calmNeeded: CGFloat
-                        let gentleLureWait: CGFloat
-                        switch personality {
-                        case .aloof: calmNeeded = 0.42; gentleLureWait = 0.65
-                        case .lazy: calmNeeded = 0.55; gentleLureWait = 0.85
-                        case .chaotic: calmNeeded = 0.08; gentleLureWait = 0.12
-                        default: calmNeeded = (followMode == .chase) ? 0.42 : 0.28; gentleLureWait = (followMode == .chase) ? 0.55 : 0.34
-                        }
-
-                        let readyToDecide = (isDraggingNow && chasePendingTime >= 0.12)
-                            || (fastFlickCooldown <= 0 && mouseCalmTime >= calmNeeded && chasePendingTime >= calmNeeded)
-                            || (fastFlickCooldown <= 0 && mouseSpeedSmooth < 620 && chasePendingTime >= gentleLureWait)
-                            || (chasePendingTime >= 0.95)
-
-                        if readyToDecide {
-                            chasePendingTime = 0
-                            if personality == .aloof && !isDraggingNow {
-                                if Double.random(in: 0..<1) < 0.72 {
-                                    moodIgnoreTimer = CGFloat.random(in: 10.0...18.0)
-                                } else { isChasing = true }
-                            } else if personality == .lazy && !isDraggingNow {
-                                if Double.random(in: 0..<1) < 0.75 {
-                                    moodIgnoreTimer = CGFloat.random(in: 12.0...22.0)
-                                } else { isChasing = true }
-                            } else if personality == .curious && !isDraggingNow && !curiousFarOverride {
-                                if Double.random(in: 0..<1) < 0.20 {
-                                    moodIgnoreTimer = CGFloat.random(in: 2.0...3.6)
-                                } else { isChasing = true }
-                            } else {
-                                isChasing = true
-                            }
-                        }
-                    }
-                }
-            } else if distToMouse <= stopChaseDist {
-                if followMode != .instantLock || mouseSpeedSmooth <= 35 {
-                    isChasing = false
-                    chasePendingTime = 0
-                }
-            } else if !isChasing {
-                chasePendingTime = max(0, chasePendingTime - dt * 2.5)
-            }
-
-            let cursorOnCat = !isChasing && isCursorInPetZone(targetX, targetY)
-            if cursorOnCat && !wasCursorOnCat {
-                if personality == .aloof {
-                    let rejectProb = (moodIgnoreTimer > 0) ? 0.85 : 0.65
-                    aloofRejectPet = Double.random(in: 0..<1) < rejectProb
-                } else {
-                    aloofRejectPet = false
-                }
-            }
-            wasCursorOnCat = cursorOnCat
-
-            var targetHeadSquash: CGFloat = 0
-            if cursorOnCat && !catBusyMoving && state != .spinAndFall && state != .meow {
-                petHoverTime += dt
-                if !(personality == .aloof && aloofRejectPet) {
-                    targetHeadSquash = (moveDelta > 1.0 && moveDelta < 45 * scale) ? 0.95 : 0.48
-                }
-                if moveDelta > 1.1 && moveDelta < 45 * scale {
-                    sustainedTypingTimer = 0
-                    petRubAccum += moveDelta
-                    if personality == .aloof && aloofRejectPet && aloofDodgeCooldown <= 0 {
-                        if petRubAccum >= 22 * scale {
-                            petRubAccum = 0
-                            petHoverTime = 0
-                            aloofDodgeCooldown = 1.1
-                            moodIgnoreTimer = max(moodIgnoreTimer, 4.5)
-                            var awayX = catX - targetX
-                            var awayY = catY - targetY
-                            var awayD = hypot(awayX, awayY)
-                            if awayD < 1 { awayX = (facingX >= 0 ? 1 : -1); awayY = 0.35; awayD = 1.06 }
-                            catVx = (awayX / awayD) * 440 * scale
-                            catVy = (awayY / awayD) * 440 * scale
-                            triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: 0.50)
+                            peekabooCooldown = CGFloat.random(in: 18.0...32.0)
                         }
                     } else {
-                        let petTimeNeeded: CGFloat = (personality == .clingy) ? 0.90 : (personality == .lazy) ? 1.15 : (personality == .aloof) ? 1.65 : 1.30
-                        let rubNeeded: CGFloat = (personality == .clingy) ? 140 : (personality == .lazy) ? 175 : (personality == .aloof) ? 270 : 220
-                        let mult: CGFloat = (state == .purr) ? 0.5 : 1.0
-                        if petHoverTime >= petTimeNeeded * mult && petRubAccum >= rubNeeded * mult * scale {
-                            petRubAccum = 0
-                            stamina = min(1.0, stamina + 0.30)
-                            if isExhausted && stamina >= 0.70 { isExhausted = false }
-                            if state == .purr {
-                                overrideDuration = max(overrideDuration, 1.45)
-                            } else {
-                                triggerState(.purr, duration: 1.9)
-                            }
-                            if soundEnabled && petSoundCooldown <= 0 {
-                                CatSound.shared.playPurr()
-                                petSoundCooldown = 1.8
-                            }
-                        }
+                        peekabooCooldown = CGFloat.random(in: 24.0...42.0)
                     }
-                } else {
-                    petRubAccum = max(0, petRubAccum - dt * 80 * scale)
-                }
-            } else {
-                petHoverTime = max(0, petHoverTime - dt * 2.5)
-                petRubAccum = max(0, petRubAccum - dt * 140 * scale)
-            }
-            let sqBlend = 1 - exp(-(targetHeadSquash > headSquash ? 18 : 12) * dt)
-            headSquash += (targetHeadSquash - headSquash) * sqBlend
-            if headSquash < 0.005 { headSquash = 0 }
-
-            let teaseThreshold: CGFloat = (personality == .chaotic) ? 0.35 : (personality == .curious) ? 0.48 : (personality == .clingy) ? 0.55 : 99
-            let inCloseBatZone = (distToMouse > petZone) && (distToMouse <= max(pounceMin, startChaseDist + 16 * scale))
-            if pouncePhase == 0 && skidPhase == 0 && !isExhausted && !isChasing && !cursorOnCat && moveDelta > 1.2 && inCloseBatZone && overrideDuration <= 0
-                && state != .sleep && state != .lieDown {
-                teaseTimer += dt
-                if frameDx * lastTeaseDx + frameDy * lastTeaseDy < -2.0 { teaseTimer += 0.22 }
-                if !inPounceRing { lastTeaseDx = frameDx; lastTeaseDy = frameDy }
-                if teaseTimer > teaseThreshold {
-                    teaseTimer = 0
-                    startPlayfulBatLunge(8.5 * scale)
-                    triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: 0.52)
-                }
-            } else {
-                teaseTimer = max(0, teaseTimer - dt * 1.5)
-            }
-
-            if personality == .chaotic && !isExhausted && !isChasing && !cursorOnCat && perchPhase == 0
-                && typingGazeTimer <= 0 && !imeAvoidActive && overrideDuration <= 0 && idleSeconds >= 4.5 {
-                zoomiesCooldown -= dt
-                if zoomiesCooldown <= 0 {
-                    zoomiesCooldown = CGFloat.random(in: 7.0...13.0)
-                    let pick = Int.random(in: 0..<3)
-                    if pick == 0 {
-                        let ang = CGFloat.random(in: 0..<(2 * .pi))
-                        zoomiesVx = cos(ang) * 420 * scale
-                        zoomiesVy = sin(ang) * 320 * scale
-                        zoomiesActiveTimer = 0.72
-                        rollVel = (zoomiesVx >= 0) ? 620 : -620
-                        triggerState(.roll, duration: 0.75)
-                    } else if pick == 1 {
-                        triggerState(.bothPaws, duration: 0.72)
-                        if soundEnabled { CatSound.shared.playMeow(volumeScalar: 0.65, customWavURL: customSkin?.customMeowWavURL) }
-                    } else {
-                        triggerState(.purr, duration: 1.5)
-                    }
-                }
-            }
-
-            if perchPhase == 0 && shooPhase == 0 {
-                awakeSessionTimer += dt
-            }
-            if perchTeaseWake > 0 && moveDelta <= 2.0 {
-                perchTeaseWake = max(0, perchTeaseWake - dt * 0.45)
-            }
-
-            let idleReadyForRest = (idleSeconds >= perchIdleBudget)
-            var playBudgetDone = (awakeSessionTimer >= awakePlayBudget && !isChasing && pouncePhase == 0 && distToMouse > 95 * scale)
-            if playBudgetDone && (globalTime - lastCursorNearTime) < 3.5 && personality != .aloof {
-                awakePlayBudget += rollRange(8, 16)
-                playBudgetDone = false
-            }
-            let readyForRest = idleReadyForRest || playBudgetDone
-            if perchEnabled && perchPhase == 0 && skidPhase == 0 && !isExhausted && !cursorOnCat && !isChasing
-                && readyForRest && timeSinceLastKey >= 2.2 && !imeAvoidActive && overrideDuration <= 0
-                && state != .spinAndFall {
-                let (px, py, winID, winRect) = findWindowPerchTarget(work: work)
-                let dPerch = hypot(px - catX, py - catY)
-                perchX = px; perchY = py
-                if let winID = winID, let winRect = winRect {
-                    windowAnchor.attach(windowID: winID, rect: winRect, initialCatX: px, scale: scale, workArea: work)
-                } else {
-                    windowAnchor.detach()
-                }
-                lockedWorkArea = work
-                perchSitTimer = 0
-                perchRestBudget = rollPerchRestBudget()
-                perchNapBudget = rollPerchNapBudget()
-                perchWalkSpeed = rollRange(125, 185)
-                perchTeaseWake = 0
-                perchYawDeg = (targetX >= perchX) ? 38 : -38
-                settlingCircle = false
-                if dPerch > 18 * scale {
-                    // Phase 3: Expressive pre-leave telegraph before strolling off
-                    perchPhase = 3
-                    catVx = 0; catVy = 0
-                    if personality == .aloof && !idleReadyForRest {
-                        perchPrepTimer = rollRange(0.72, 0.92)
-                        triggerState((targetX >= catX) ? .leftPaw : .rightPaw, duration: perchPrepTimer)
-                    } else {
-                        perchPrepTimer = rollRange(1.35, 1.65)
-                        triggerState(.stretch, duration: perchPrepTimer)
-                    }
-                } else {
-                    perchPhase = 2
-                }
-            }
-
-            // Natural short step-in around cursor — ONLY if cat is ALREADY right beside cursor (never teleport when ignoring!)
-            if perchPhase == 0 && skidPhase == 0 && !isExhausted && !cursorOnCat && !settlingCircle && !didSettleCircle && !isChasing
-                && moodIgnoreTimer <= 0 && distToMouse <= (stopChaseDist + 24 * scale)
-                && idleSeconds >= 1.5 && overrideDuration <= 0
-                && state != .sleep && state != .lieDown && state != .spinAndFall {
-                settlingCircle = true
-                settleTime = 0
-                settleRadius = max(78 * scale, min(102 * scale, distToMouse))
-                settleStartAng = atan2(catY - targetY, catX - targetX)
-                var preferredSide: CGFloat = (catX >= targetX) ? -0.42 : -2.72
-                if targetY - settleRadius - catBottom < work.minY { preferredSide = -preferredSide }
-                let delta = atan2(sin(preferredSide - settleStartAng), cos(preferredSide - settleStartAng))
-                if abs(delta) < 0.45 {
-                    settleSweepAng = (catX >= targetX ? 1 : -1) * 0.72
-                } else {
-                    settleSweepAng = max(-1.75, min(1.75, delta))
-                }
-                catVx = 0; catVy = 0
-            }
-
-            if perchPhase != 0 {
-                if perchPhase == 3 {
-                    // Pre-leave telegraph: petting directly on the cat coaxes it to stay!
-                    catVx *= exp(-14 * dt)
-                    catVy *= exp(-14 * dt)
-                    if cursorOnCat && moveDelta > 0.8 {
-                        perchPhase = 0
-                        windowAnchor.detach()
-                        lockedWorkArea = nil
-                        perchPrepTimer = 0
-                        awakeSessionTimer = 0
-                        awakePlayBudget = rollAwakePlayBudget()
-                        perchIdleBudget = rollPerchIdleBudget()
-                        triggerState(.purr, duration: 1.4)
-                        if soundEnabled && petSoundCooldown <= 0 {
-                            CatSound.shared.playPurr()
-                            petSoundCooldown = 1.6
-                        }
-                    } else {
-                        perchPrepTimer -= dt
-                        if perchPrepTimer <= 0 {
-                            beginPerchTravel(toSelfPlay: false)
-                        }
-                    }
-                } else if perchPhase == 1 {
-                    let pdx = perchX - catX
-                    let pdy = perchY - catY
-                    let pDist = hypot(pdx, pdy)
-                    if pDist <= 10 * scale {
-                        catX = perchX; catY = perchY
-                        catVx = 0; catVy = 0
-                        perchPhase = 2
-                        perchSitTimer = 0
-                        perchRestBudget = rollPerchRestBudget()
-                        perchNapBudget = rollPerchNapBudget()
-                        perchTeaseWake = 0
-                        perchYawDeg = (targetX >= perchX) ? 38 : -38
-                        targetYawDeg = perchYawDeg
-                        stateTime = 0
-                    } else {
-                        let spd = min(perchWalkSpeed, 95 + pDist * 0.9)
-                        let blendP = 1 - exp(-8 * dt)
-                        catVx += ((pdx / pDist) * spd - catVx) * blendP
-                        catVy += ((pdy / pDist) * spd - catVy) * blendP
-                        let minPerchY = min(work.minY + catBottom, perchY)
-                        let maxPerchY = max(work.maxY - catTop, perchY)
-                        catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-                        catY = max(minPerchY, min(maxPerchY, catY + catVy * dt))
-                        targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                        if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
-                    }
-                } else {
-                    if !cursorOnCat { perchSitTimer += dt }
-                    let snap = 1 - exp(-14 * dt)
-                    catX += (perchX - catX) * snap
-                    if anchorHopY > 0 {
-                        catY = perchY + anchorHopY
-                    } else {
-                        catY += (perchY - catY) * snap
-                    }
-                    catVx = 0; catVy = 0
-                    targetYawDeg = perchYawDeg
-
-                    if perchDropStickyTimer <= 0 && !leftDown && timeSinceLastKey >= 2.2 && perchSitTimer >= perchRestBudget && (globalTime - lastUserActivityTime) < 45 {
-                        perchPhase = 0
-                        windowAnchor.detach()
-                        lockedWorkArea = nil
-                        perchTeaseWake = 0
-                        awakeSessionTimer = 0
-                        moodIgnoreTimer = 0
-                        awakePlayBudget = rollAwakePlayBudget()
-                        perchIdleBudget = rollPerchIdleBudget()
-                        isChasing = (distToMouse > stopChaseDist * 1.1)
-                        didSettleCircle = false
-                        triggerState(.wakeUp, duration: 0.48)
-                    }
-                }
-            } else if settlingCircle {
-                let settleDuration = max(0.50, min(0.85, 0.42 + abs(settleSweepAng) * 0.24))
-                settleTime += dt
-                let u = max(0, min(1, settleTime / settleDuration))
-                let ease = u * u * (3 - 2 * u)
-                let ang = settleStartAng + settleSweepAng * ease
-                let orbitX = max(work.minX + catHalfW, min(work.maxX - catHalfW, targetX + cos(ang) * settleRadius))
-                let orbitY = max(work.minY + catBottom, min(work.maxY - catTop, targetY + sin(ang) * settleRadius))
-                catVx = (orbitX - catX) / dt
-                catVy = (orbitY - catY) / dt
-                catX = orbitX
-                catY = orbitY
-
-                let tangYaw = atan2(catVx, -catVy) * 180 / .pi
-                let restYaw = max(-22, min(22, (targetX - catX) * 0.25))
-                if u > 0.62 {
-                    var k = (u - 0.62) / 0.38
-                    k = k * k * (3 - 2 * k)
-                    let diffR = (restYaw - tangYaw + 540).truncatingRemainder(dividingBy: 360) - 180
-                    targetYawDeg = tangYaw + diffR * k
-                } else {
-                    targetYawDeg = tangYaw
-                }
-                if abs(catVx) > 20 { facingX = (catVx >= 0) ? 1 : -1 }
-
-                if u >= 1 {
-                    settlingCircle = false
-                    didSettleCircle = true
-                    catVx = 0; catVy = 0
-                    targetYawDeg = restYaw
-                }
-            } else {
-                let busyStationary = (overrideDuration > 0) && (
-                    state == .roll || state == .purr || state == .spinAndFall
-                    || state == .butterfly || state == .stretch || state == .meow
-                    || state == .typing || state == .leftPaw || state == .rightPaw
-                    || state == .bothPaws || state == .wakeUp
-                    || state == .sleep || state == .lieDown || state == .tired)
-                let canMove = (landPauseTimer <= 0) && !isExhausted && !busyStationary && !((state == .sleep || state == .lieDown) && distToMouse < startChaseDist * 1.4)
-                if landPauseTimer > 0 || busyStationary { isChasing = false; chasePendingTime = 0 }
-
-                if skidPhase != 0 {
-                    let anchorDx = cursorVisX - skidAnchorMouseX
-                    let anchorDy = cursorVisY - skidAnchorMouseY
-                    if anchorDx * anchorDx + anchorDy * anchorDy > (48 * scale) * (48 * scale)
-                        || carryPhase != 0 || shooPhase != 0 || perchPhase != 0 || selfPlayMode
-                        || state == .spinAndFall || state == .sleep || state == .lieDown {
-                        skidPhase = 0
-                    }
-                }
-
-                if skidPhase == 1 {
-                    skidSpeed *= exp(-skidFriction * dt)
-                    catVx = skidDirX * skidSpeed
-                    catVy = skidDirY * skidSpeed
-                    let sNextX = catX + catVx * dt
-                    let sNextY = catY + catVy * dt
-                    let clampedX = max(work.minX + catHalfW, min(work.maxX - catHalfW, sNextX))
-                    let clampedY = max(work.minY + catBottom, min(work.maxY - catTop, sNextY))
-                    let hitWall = (abs(clampedX - sNextX) > 0.5 || abs(clampedY - sNextY) > 0.5)
-
-                    catX = clampedX
-                    catY = clampedY
-                    targetYawDeg = atan2(skidDirX, -skidDirY) * 180 / .pi
-                    if abs(skidDirX) > 0.15 { facingX = (skidDirX >= 0) ? 1 : -1 }
-                    let speedRatio = max(0, min(1, Float(skidSpeed / (260 * scale))))
-                    let brakeTarget = max(Float(0.35), min(Float(1.0), skidIntensity * (0.45 + 0.55 * speedRatio)))
-                    brakeAmount = max(brakeAmount, brakeTarget)
-                    isChasing = false
-                    chasePendingTime = 0
-
-                    if hitWall || skidSpeed <= 28 * scale {
-                        skidPhase = 2
-                        skidTimer = 0.09 + CGFloat(skidIntensity) * 0.08
-                        catVx = 0; catVy = 0
-                    }
-                } else if skidPhase == 2 {
-                    catVx = 0; catVy = 0
-                    isChasing = false
-                    skidTimer -= dt
-                    let toMX = cursorVisX - catX
-                    targetYawDeg = max(-28, min(28, (toMX / max(55 * scale, 1)) * 26))
-                    if abs(toMX) > 22 * scale { facingX = (toMX >= 0) ? 1 : -1 }
-                    if skidTimer <= 0 {
-                        skidPhase = (distToMouse <= stopChaseDist + 8 * scale) ? 0 : 3
-                    }
-                } else if skidPhase == 3 {
-                    let ux = (distToMouse > 1) ? (fromMouseX / distToMouse) : approachDirX
-                    let uy = (distToMouse > 1) ? (fromMouseY / distToMouse) : approachDirY
-                    let retGoalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, cursorVisX + ux * (minSafeDist + 6)))
-                    let retGoalY = max(work.minY + catBottom, min(work.maxY - catTop, cursorVisY + uy * (minSafeDist + 6) - 2 * scale))
-                    let rx = retGoalX - catX
-                    let ry = retGoalY - catY
-                    let rDist = hypot(rx, ry)
-                    brakeAmount = max(0, brakeAmount - Float(dt) * 7.5)
-                    isChasing = false
-
-                    if rDist <= 8 * scale || distToMouse <= stopChaseDist {
-                        catVx = 0; catVy = 0
-                        skidPhase = 0
-                    } else {
-                        let retSpeed = max(165, min(340, 165 + rDist * 1.9)) * scale
-                        let vBlend = 1 - exp(-12 * dt)
-                        catVx += ((rx / rDist) * retSpeed - catVx) * vBlend
-                        catVy += ((ry / rDist) * retSpeed - catVy) * vBlend
-                        catX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-                        catY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
-                        targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                        if abs(catVx) > 25 { facingX = (catVx >= 0) ? 1 : -1 }
-                    }
-                } else {
-                if canMove && isChasing {
-                    let goalX = max(work.minX + catHalfW, min(work.maxX - catHalfW, cursorVisX + approachDirX * playRadius))
-                    let goalY = max(work.minY + catBottom, min(work.maxY - catTop, cursorVisY + approachDirY * playRadius - 2 * scale))
-                    let gx = goalX - catX
-                    let gy = goalY - catY
-                    let gDist = hypot(gx, gy)
-
-                    if gDist > 1.2 {
-                        let nearBoost: CGFloat = (gDist < 220 * scale) ? 1.22 : 1.0
-                        var maxSpeed: CGFloat
-                        var accel: CGFloat
-                        let dragRate: CGFloat
-                        if followMode == .instantLock {
-                            // Continuous gDist->0 curve: steady drag tracks smoothly at cursor speed with zero sawtooth braking
-                            maxSpeed = min(2800, gDist * 16.0 + min(360, gDist * 10.0)); accel = 28.0; dragRate = 22.0
-                        } else if followMode == .snappy {
-                            maxSpeed = min(980, 320 + gDist * 3.8); accel = 16.5; dragRate = 14
-                        } else if followMode == .chase {
-                            maxSpeed = min(390, 155 + gDist * 1.25); accel = 6.5; dragRate = 8.5
-                        } else {
-                            switch personality {
-                            case .clingy: maxSpeed = min(720, 255 + gDist * 2.55); accel = 13.0; dragRate = 11.5
-                            case .chaotic: maxSpeed = min(820, 285 + gDist * 2.85); accel = 14.5; dragRate = 12.5
-                            case .aloof: maxSpeed = min(420, 170 + gDist * 1.35); accel = 7.0; dragRate = 9.0
-                            case .lazy: maxSpeed = min(295, 125 + gDist * 0.90); accel = 4.6; dragRate = 7.8
-                            case .curious: maxSpeed = min(560, 215 + gDist * 1.85); accel = 10.5; dragRate = 10.5
-                            }
-                        }
-                        accel *= nearBoost
-                        if fatigueEnabled && stamina < 0.28 {
-                            maxSpeed *= (0.74 + (stamina / 0.28) * 0.26)
-                        }
-                        let vBlend = 1 - exp(-accel * dt)
-                        catVx += ((gx / gDist) * maxSpeed - catVx) * vBlend
-                        catVy += ((gy / gDist) * maxSpeed - catVy) * vBlend
-                        if gDist < 12 && !(followMode == .instantLock && mouseSpeedSmooth > 35) {
-                            let damp = exp(-dragRate * dt)
-                            catVx *= damp; catVy *= damp
-                        }
-                    }
-                } else if zoomiesActiveTimer > 0 {
-                    catVx = zoomiesVx; catVy = zoomiesVy
-                    zoomiesVx *= exp(-2.2 * dt); zoomiesVy *= exp(-2.2 * dt)
-                } else {
-                    let brakeRate: CGFloat = (followMode == .instantLock) ? 16.5 : 9.5
-                    let brake = exp(-brakeRate * dt)
-                    catVx *= brake; catVy *= brake
-                    if catVx * catVx + catVy * catVy < 16 { catVx = 0; catVy = 0 }
-                }
-
-                var nextX = max(work.minX + catHalfW, min(work.maxX - catHalfW, catX + catVx * dt))
-                var nextY = max(work.minY + catBottom, min(work.maxY - catTop, catY + catVy * dt))
-                let ndx = nextX - cursorVisX
-                let ndy = (nextY + 2 * scale) - cursorVisY
-                let nd = hypot(ndx, ndy)
-
-                if isChasing && distToMouse >= minSafeDist && nd < minSafeDist {
-                    if !tryStartOvershootSkid(cursorVisX: cursorVisX, cursorVisY: cursorVisY, catVisY: catVisY, minSafeDist: minSafeDist) {
-                        let ux = (distToMouse > 1) ? (fromMouseX / distToMouse) : approachDirX
-                        let uy = (distToMouse > 1) ? (fromMouseY / distToMouse) : approachDirY
-                        nextX = max(work.minX + catHalfW, min(work.maxX - catHalfW, cursorVisX + ux * minSafeDist))
-                        nextY = max(work.minY + catBottom, min(work.maxY - catTop, cursorVisY + uy * minSafeDist - 2 * scale))
-                        let spd = Float(catSpeedSmooth)
-                        brakeAmount = max(brakeAmount, max(0, min(0.30, (spd - 140) / 520)))
-                        catVx = 0; catVy = 0
-                        isChasing = false
-                    } else {
-                        nextX = catX
-                        nextY = catY
-                    }
-                }
-
-                catX = nextX
-                catY = nextY
-
-                let toMouseX = cursorVisX - catX
-                let catSpeed = hypot(catVx, catVy)
-                let holdRunHeading = (runHeadingHoldTimer > 0) || (followMode == .instantLock && mouseSpeedSmooth > 45)
-                if catSpeed > 55 {
-                    runHeadingHoldTimer = 0.30
-                    targetYawDeg = atan2(catVx, -catVy) * 180 / .pi
-                    if abs(catVx) > 45 { facingX = (catVx >= 0) ? 1 : -1 }
-                } else if cursorOnCat {
-                    targetYawDeg = max(-12, min(12, (toMouseX / max(50 * scale, 1)) * 12))
-                } else if didSettleCircle && overrideDuration <= 0 {
-                    if !holdRunHeading {
-                        targetYawDeg = (idleSeconds > 4.5) ? 0 : max(-22, min(22, (toMouseX / max(45 * scale, 1)) * 20))
-                    }
-                } else if distToMouse > 12 && state != .sleep && state != .lieDown {
-                    if !holdRunHeading {
-                        targetYawDeg = max(-28, min(28, (toMouseX / max(55 * scale, 1)) * 26))
-                        if abs(toMouseX) > 22 * scale { facingX = (toMouseX >= 0) ? 1 : -1 }
-                    }
-                }
                 }
             }
         }
 
-        if wasChasing && !isChasing && skidPhase == 0 {
-            let curVisX = targetX + 10
-            let curVisY = targetY - 12
-            let cVisY = catY + 2 * scale
-            let mSafe: CGFloat = 35 * scale + 19 + 10
-            if !tryStartOvershootSkid(cursorVisX: curVisX, cursorVisY: curVisY, catVisY: cVisY, minSafeDist: mSafe) {
-                let spd = Float(catSpeedSmooth)
-                brakeAmount = max(brakeAmount, max(0, min(0.30, (spd - 140) / 520)))
-            }
-        }
+        let bedSlot0 = catBox.slotSeat(slotIndex: 0)
+        let bedSlot1 = catBox.slotSeat(slotIndex: 1)
+        let weatherEff = weatherOverlay.effectiveMode
+        let fireflyForP = (weatherEff == "firefly") ? weatherOverlay.nearestFirefly(to: NSPoint(x: primaryCat.catX, y: primaryCat.catY), maxDist: 160 * scale) : nil
+        let input = SharedFrameInput(
+            now: now,
+            dt: dt,
+            mouse: cur,
+            dxMove: dxMove,
+            frameDx: frameDx,
+            frameDy: frameDy,
+            moveDelta: moveDelta,
+            mouseSpeedSmooth: mouseSpeedSmooth,
+            leftDown: leftDown,
+            dragAccumDist: dragAccumDist,
+            ownPid: ownPid,
+            primaryScreenHeight: primaryH,
+            cachedWindows: cachedWindows,
+            windowSnapshotCache: windowSnapshotCache,
+            caretTracker: caretTracker,
+            treatActive: treatStick.isActive && !treatStick.isPopping,
+            treatNozzle: treatStick.nozzlePoint,
+            treatIsDual: sVisible,
+            laserActive: laserDot.isActive,
+            laserPoint: laserDot.dotPoint,
+            laserIsDual: sVisible,
+            yarnActive: yarnBall.isActive && !yarnBall.isFadingOut,
+            yarnPoint: yarnBall.ballPoint,
+            yarnIsDual: sVisible,
+            fishTugActive: fishTug.isActive,
+            fishTugPhase: fishTugPhase,
+            fishTugPoint: fishTug.fishPoint,
+            fishTugIsDual: fishTugIsDual,
+            fishTugLeftSlot: fishTugLeftSlot,
+            weatherEffectiveMode: weatherEff,
+            nearestFireflyPoint: fireflyForP,
+            nightWarmth: nightWarmth,
+            boxEnabled: catBoxEnabled,
+            boxVisible: catBox.isVisible,
+            boxCenterX: catBox.centerWorldX,
+            boxSeatY: bedSlot0.y,
+            boxRimY: catBox.rimWorldY,
+            boxSlot0X: bedSlot0.x,
+            boxSlot0Y: bedSlot0.y,
+            boxSlot1X: bedSlot1.x,
+            boxSlot1Y: bedSlot1.y,
+            boxMaxSlots: catBox.maxSlots,
+            boxWidth: catBox.bedWidthWorld,
+            boxMinY: catBox.groundWorldY,
+            boxMaxY: catBox.bedTopWorldY,
+            boxSkin: catBox.skin,
+            musicVibeActive: musicVibeActive,
+            musicBeatPhase: musicBeatPhase,
+            musicEnergy: musicEnergy
+        )
 
-        let catStep = hypot(catX - prevCatX, catY - prevCatY)
-        catSpeedSmooth += (catStep / dt - catSpeedSmooth) * (1 - exp(-14 * dt))
-        if isChasing && skidPhase == 0 {
-            chaseRunDist += catStep
-            chaseRunTime += dt
-            if catSpeedSmooth > chasePeakSpeed { chasePeakSpeed = catSpeedSmooth }
-        } else if !isChasing && skidPhase == 0 && catSpeedSmooth < 35 {
-            chaseRunDist = 0
-            chaseRunTime = 0
-            chasePeakSpeed = 0
-        }
-        if catStep > 0.001 && catSpeedSmooth > 12 && skidPhase != 1 {
-            walkPhase += Float(catStep) * 0.095
-        }
+        // Centralized hit-test overlap arbitration (ONLY topCat or actively interacting cat intercepts!)
+        let pInteracting = pVisible && (primaryCat.carryPhase == 1 || primaryCat.pressOwnedByCat || primaryCat.scruffPending)
+        let sInteracting = sVisible && (partnerCat.carryPhase == 1 || partnerCat.pressOwnedByCat || partnerCat.scruffPending)
 
-        // Stamina & Fatigue System (running too long -> flops down panting to catch breath!)
-        if !fatigueEnabled {
-            stamina = 1.0
-            isExhausted = false
-        } else if flingPhase != 0 || crushPhase != 0 || perchTravelMode != 0 || carrySnapSettling {
-            isExhausted = false
-        } else if shooPhase != 0 {
-            isExhausted = false
-            if shooPhase == 2 { stamina = min(1.0, stamina + dt * 0.45) }
-        } else if isExhausted {
-            isChasing = false
-            settlingCircle = false
-            stamina = min(1.0, stamina + dt * 0.21)
-            if stamina >= 0.96 {
-                isExhausted = false
-                triggerState(.wakeUp, duration: 0.48)
-            }
-        } else {
-            let drainMult: CGFloat = (personality == .lazy) ? 1.85 : (personality == .clingy) ? 0.55 : (personality == .chaotic) ? 0.65 : 1.0
-            if catSpeedSmooth > 295 {
-                stamina -= (dt * 0.105 + catStep / 28000.0) * drainMult
-            } else if catSpeedSmooth > 65 {
-                stamina -= dt * 0.030 * drainMult
-            } else if state == .sleep || state == .lieDown {
-                stamina += dt * 0.42
+        var allowP = !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !primaryCat.isSpiderActive && pVisible && !sInteracting && primaryCat.wantsInteractive(at: cur, fullClickThrough: fullClickThrough, paused: paused, hiddenForFullscreen: hiddenForFullscreen, leftDown: leftDown)
+        var allowS = !laserDot.isActive && !yarnBall.isActive && !fishTug.isActive && !partnerCat.isSpiderActive && sVisible && !pInteracting && partnerCat.wantsInteractive(at: cur, fullClickThrough: fullClickThrough, paused: paused, hiddenForFullscreen: hiddenForFullscreen, leftDown: leftDown)
+        if allowP && allowS {
+            if topCat === partnerCat {
+                allowP = false
             } else {
-                stamina += dt * 0.24
-            }
-            stamina = max(0, min(1, stamina))
-            if stamina <= 0 {
-                isExhausted = true
-                isChasing = false
-                settlingCircle = false
-                state = .tired
-                stateTime = 0
+                allowS = false
             }
         }
-
-        let yawDiff = (targetYawDeg - yawDeg + 540).truncatingRemainder(dividingBy: 360) - 180
-        yawDeg += yawDiff * (1 - exp(-13.5 * dt))
-        if yawDeg > 180 { yawDeg -= 360 }
-        if yawDeg < -180 { yawDeg += 360 }
-
-        var desiredLookX: Float = 0, desiredLookY: Float = 0
-        if typingGazeTimer > 0, let caret = caretTracker.tryGetCaret() {
-            let headScreenY = catY + 14 * scale // Cocoa y-up
-            let lookVecX = Float(caret.x - catX)
-            let lookVecY = Float(-(caret.y - headScreenY)) // screen-down positive
-            let range = 68.0 * Float(scale)
-            desiredLookX = max(-1, min(1, lookVecX / range))
-            desiredLookY = max(-1, min(1, lookVecY / range))
-        } else if idleSeconds < 4.5 || overrideDuration > 0 {
-            let headScreenY = catY + 14 * scale // Cocoa y-up
-            let lookVecX = Float(targetX - catX)
-            let lookVecY = Float(-(targetY - headScreenY)) // screen-down positive
-            let range = 68.0 * Float(scale)
-            desiredLookX = max(-1, min(1, lookVecX / range))
-            desiredLookY = max(-1, min(1, lookVecY / range))
-        }
-        if carryPhase == 1 && carrySnapActive {
-            // Gaze softly downward toward the magnetized window ledge (screen-down positive)
-            desiredLookY = max(desiredLookY, 0.72)
-        }
-        let lookBlend = 1 - expf(-22 * Float(dt))
-        lookTargetX += (desiredLookX - lookTargetX) * lookBlend
-        lookTargetY += (desiredLookY - lookTargetY) * lookBlend
-
-        // 3. Roll decay
-        if state == .roll {
-            rollAngle = (rollAngle + rollVel * dt).truncatingRemainder(dividingBy: 360)
-            rollVel *= pow(0.06, dt)
+        primaryCat.applyIgnoresMouseEvents(!allowP)
+        if sVisible {
+            partnerCat.applyIgnoresMouseEvents(!allowS)
         }
 
-        // 4. Automatic state transitions (skip while perch travel or magnetic settle owns its pose)
-        if overrideDuration <= 0 && perchTravelMode == 0 && !carrySnapSettling {
-            let motion = catSpeedSmooth
-            if flingPhase == 1 {
-                state = .flingAirborne
-            } else if flingPhase == 2 || flingPhase == 6 {
-                state = .flingLandCrouch
-            } else if flingPhase == 3 {
-                state = .flingAngryDash
-            } else if flingPhase == 4 {
-                state = .flingBite
-            } else if flingPhase == 5 {
-                state = .walk
-            } else if carryPhase == 1 {
-                state = .carried
-            } else if carryPhase == 2 {
-                state = .falling
-            } else if pouncePhase == 1 {
-                state = .pounceCrouch
-            } else if pouncePhase == 2 {
-                state = .pounceLeap
-            } else if shooPhase == 1 {
-                state = (motion > 340) ? .run : .walk
-            } else if shooPhase == 2 {
-                if shooSitTimer > 1.15 { state = .sleep }
-                else {
-                    if state != .lieDown { state = .lieDown; stateTime = 0 }
-                }
-            } else if (perchPhase == 2 || selfPlayMode) && anchorHopY > 5 * scale {
-                state = .pounceLeap
-            } else if selfPlayMode {
-                if selfPlayAct == 2 {
-                    state = (motion > 22) ? .walk : .sit
-                } else if selfPlayAct == 1 {
-                    if selfPlayActElapsed > 1.8 { state = .sleep }
-                    else { if state != .lieDown { state = .lieDown; stateTime = 0 } }
-                } else if selfPlayAct == 3 {
-                    state = .purr
-                } else if selfPlayAct == 4 {
-                    state = .butterfly
-                } else if selfPlayAct == 5 {
-                    state = .drag
-                } else {
-                    if state != .windowPeek { state = .windowPeek; stateTime = 0 }
-                }
-            } else if perchPhase == 2 {
-                if perchSitTimer > (perchNapBudget + 2.0) { state = .sleep }
-                else if perchSitTimer > perchNapBudget {
-                    if state != .lieDown { state = .lieDown; stateTime = 0 }
-                } else {
-                    if state != .windowPeek { state = .windowPeek; stateTime = 0 }
-                }
-            } else if perchPhase == 1 {
-                state = .walk
-            } else if perchPhase == 3 {
-                state = .sit
-            } else if leftDown && dragAccumDist > 12 {
-                state = .drag
-            } else if isExhausted {
-                state = .tired
-            } else if skidPhase == 1 || skidPhase == 2 {
-                state = .idle
-            } else if motion > 295 {
-                state = .run
-            } else if settlingCircle || motion > 28 {
-                state = .walk
-            } else if idleSeconds > (floorNapBudget + 1.8) && (!perchEnabled || personality == .lazy) {
-                state = .sleep
-            } else if idleSeconds > floorNapBudget && (!perchEnabled || personality == .lazy) {
-                if state != .lieDown { state = .lieDown; stateTime = 0 }
-            } else if didSettleCircle || idleSeconds > 3.3 {
-                state = .sit
-            } else {
-                state = .idle
-            }
-        }
+        tryUpdateSocialSkits(dt: dt, cur: cur, moveDelta: moveDelta)
 
-        if customSkin == nil {
-            // Preserve signed overshoot [-0.22, 1.0] for true 3D SDF melt & "duang!" rebound
-            let effSqSigned: CGFloat = (squeezeTarget > 0.001) ? max(squeezeVisual, squeezeTarget * 0.92) : squeezeVisual
-            let effSqPose = Float(max(-0.22, min(1.0, effSqSigned)))
-            let targetPose = CatRig3D.evaluateClip(
-                state: state,
-                stateTime: Float(stateTime),
-                globalTime: Float(globalTime),
-                walkPhase: walkPhase,
-                rollAngleDeg: Float(rollAngle),
-                lookX: lookTargetX,
-                lookY: lookTargetY,
-                showMeowBubble: meowBubbleTimer > 0,
-                volumeScalar: lastVolumeScalar,
-                typingHand: typingHand,
-                typingCombo: typingCombo,
-                headSquash: Float(headSquash),
-                carrySwing: Float(carrySwing),
-                landSquash: Float(landSquash),
-                brakeAmount: brakeAmount,
-                squeezeAmount: effSqPose
+        // Tick both independent living cats with shared input and sibling reference
+        let siblingForPrimary: CatActor? = sVisible ? partnerCat : nil
+        primaryCat.tick(input: input, sibling: siblingForPrimary)
+        if sVisible {
+            let fireflyForS = (weatherEff == "firefly") ? weatherOverlay.nearestFirefly(to: NSPoint(x: partnerCat.catX, y: partnerCat.catY), maxDist: 160 * scale) : nil
+            let partnerInput = SharedFrameInput(
+                now: now,
+                dt: dt,
+                mouse: cur,
+                dxMove: dxMove,
+                frameDx: frameDx,
+                frameDy: frameDy,
+                moveDelta: moveDelta,
+                mouseSpeedSmooth: mouseSpeedSmooth,
+                leftDown: leftDown,
+                dragAccumDist: dragAccumDist,
+                ownPid: ownPid,
+                primaryScreenHeight: primaryH,
+                cachedWindows: cachedWindows,
+                windowSnapshotCache: windowSnapshotCache,
+                caretTracker: caretTracker,
+                treatActive: treatStick.isActive && !treatStick.isPopping,
+                treatNozzle: treatStick.nozzlePoint,
+                treatIsDual: sVisible,
+                laserActive: laserDot.isActive,
+                laserPoint: laserDot.dotPoint,
+                laserIsDual: sVisible,
+                yarnActive: yarnBall.isActive && !yarnBall.isFadingOut,
+                yarnPoint: yarnBall.ballPoint,
+                yarnIsDual: sVisible,
+                fishTugActive: fishTug.isActive,
+                fishTugPhase: fishTugPhase,
+                fishTugPoint: fishTug.fishPoint,
+                fishTugIsDual: fishTugIsDual,
+                fishTugLeftSlot: fishTugLeftSlot,
+                weatherEffectiveMode: weatherEff,
+                nearestFireflyPoint: fireflyForS,
+                nightWarmth: nightWarmth,
+                boxEnabled: catBoxEnabled,
+                boxVisible: catBox.isVisible,
+                boxCenterX: catBox.centerWorldX,
+                boxSeatY: bedSlot0.y,
+                boxRimY: catBox.rimWorldY,
+                boxSlot0X: bedSlot0.x,
+                boxSlot0Y: bedSlot0.y,
+                boxSlot1X: bedSlot1.x,
+                boxSlot1Y: bedSlot1.y,
+                boxMaxSlots: catBox.maxSlots,
+                boxWidth: catBox.bedWidthWorld,
+                boxMinY: catBox.groundWorldY,
+                boxMaxY: catBox.bedTopWorldY,
+                boxSkin: catBox.skin,
+                musicVibeActive: musicVibeActive,
+                musicBeatPhase: musicBeatPhase,
+                musicEnergy: musicEnergy
             )
-            let rate: Float = (state == .roll || state == .purr || state == .spinAndFall || state == .pounceCrouch || state == .pounceLeap || state == .carried || state == .falling || state == .flingAirborne || state == .flingLandCrouch || state == .flingAngryDash || state == .flingBite) ? 28.0 : (brakeAmount > 0.05 ? 26.0 : 17.0)
-            let poseAlpha = 1.0 - expf(-rate * Float(dt))
-            blendedPose = Pose3D.lerp(blendedPose, targetPose, poseAlpha)
-        }
-
-        let origin = NSPoint(x: round(catX + lungeDirX * lungeAmount - canvasPx * 0.5), y: round(catY + lungeDirY * lungeAmount + pounceArcLift - canvasPx * 0.42))
-        if panel.frame.origin != origin {
-            panel.setFrameOrigin(origin)
-        }
-        canvasView.needsDisplay = true
-
-        // Dual-Cat Companion update
-        if dualCatEnabled, let partner = partnerCat, partner.isVisible {
-            let pSkin = PartnerCatController.resolvePartnerSkin(mainSkin: skin, overrideRaw: partnerSkinOverride)
-            partner.update(
-                dt: dt, globalTime: globalTime, work: work,
-                mainX: catX, mainY: catY, mainVx: catVx, mainVy: catVy, mainSpeed: catSpeedSmooth,
-                mainState: state, mainPerched: perchPhase != 0 || selfPlayMode, mainTypingLift: false,
-                mouseX: targetX, mouseY: targetY, mouseMoveDelta: moveDelta, idleSeconds: idleSeconds,
-                scale: scale, partnerSkin: pSkin, fatigueEnabled: fatigueEnabled, soundEnabled: soundEnabled,
-                showBones: showBones, typingHand: typingHand, typingCombo: typingCombo, volumeScalar: lastVolumeScalar,
-                accessory: accessory
-            )
-        }
-    }
-
-    private func renderCatBody(in ctx: CGContext, bounds: CGRect) {
-        let cx = bounds.width * 0.5
-        let cy = bounds.height * 0.42
-        if let custom = customSkin {
-            custom.render(
-                in: ctx, cx: cx, cy: cy, scale: scale,
-                state: state, st: stateTime, gt: globalTime,
-                facingX: facingX, rollAngle: rollAngle,
-                showSpeechMeow: meowBubbleTimer > 0, volumeScalar: lastVolumeScalar,
-                typingHand: typingHand, typingCombo: typingCombo, typingStrokeCount: typingStrokeCount,
-                yawDeg: yawDeg
-            )
-        } else {
-            sdfRenderer.render(
-                in: ctx, bounds: bounds, scale: scale,
-                skin: skin, pose: blendedPose,
-                baseYawDeg: Float(yawDeg),
-                showBones: showBones,
-                accessory: accessory
-            )
-        }
-    }
-
-    private func capturePaperCatSnapshot() -> CGImage? {
-        let px = max(64, Int(round(canvasPx * 2.0)))
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let offCtx = CGContext(
-            data: nil,
-            width: px,
-            height: px,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        offCtx.clear(CGRect(x: 0, y: 0, width: px, height: px))
-        offCtx.scaleBy(x: 2.0, y: 2.0)
-        let logicalBounds = CGRect(x: 0, y: 0, width: canvasPx, height: canvasPx)
-        if let custom = customSkin {
-            custom.render(
-                in: offCtx,
-                cx: canvasPx * 0.5,
-                cy: canvasPx * 0.42,
-                scale: scale,
-                state: .spinAndFall,
-                st: 0.30,
-                gt: 0,
-                facingX: 1,
-                rollAngle: 0,
-                showSpeechMeow: false,
-                volumeScalar: 0,
-                typingHand: 0,
-                typingCombo: 0,
-                typingStrokeCount: 0,
-                yawDeg: 0
-            )
-        } else {
-            let flatPose = CatRig3D.evaluateClip(
-                state: .idle,
-                stateTime: 0,
-                globalTime: 0,
-                walkPhase: 0,
-                rollAngleDeg: 0,
-                lookX: 0,
-                lookY: 0,
-                showMeowBubble: false,
-                volumeScalar: 0,
-                typingHand: 0,
-                typingCombo: 0,
-                headSquash: 0,
-                carrySwing: 0,
-                landSquash: 0,
-                brakeAmount: 0,
-                squeezeAmount: 0,
-                flatPaperPose: true
-            )
-            sdfRenderer.render(
-                in: offCtx,
-                bounds: logicalBounds,
-                scale: scale,
-                skin: skin,
-                pose: flatPose,
-                baseYawDeg: 0,
-                showBones: false,
-                accessory: accessory
-            )
-        }
-        // Subtle 2D paper cel-flattening: lift dark shading ~22% while keeping white sticker outline crisp
-        if let rawPtr = offCtx.data {
-            let bytes = rawPtr.assumingMemoryBound(to: UInt8.self)
-            let bpr = offCtx.bytesPerRow
-            for row in 0..<px {
-                let rowOff = row * bpr
-                for col in 0..<px {
-                    let i = rowOff + col * 4
-                    let a = Int(bytes[i + 3])
-                    if a < 10 { continue }
-                    let r = Int(bytes[i])
-                    let g = Int(bytes[i + 1])
-                    let b = Int(bytes[i + 2])
-                    // Preserve pure white sticker outline untouched
-                    let whiteThresh = (a * 90) / 100
-                    if r >= whiteThresh && g >= whiteThresh && b >= whiteThresh { continue }
-                    let target = (a * 90) / 100
-                    if r < target { bytes[i] = UInt8(min(a, r + ((target - r) * 22) / 100)) }
-                    if g < target { bytes[i + 1] = UInt8(min(a, g + ((target - g) * 22) / 100)) }
-                    if b < target { bytes[i + 2] = UInt8(min(a, b + ((target - b) * 22) / 100)) }
-                }
-            }
-        }
-        return offCtx.makeImage()
-    }
-
-    private func drawPaperCatSnapshot(in ctx: CGContext, bounds: CGRect, cx: CGFloat, cy: CGFloat, rotRad: CGFloat, scaleX: CGFloat, scaleY: CGFloat, sheenAlpha: CGFloat, tremorX: CGFloat, tremorY: CGFloat) {
-        if paperCatDirty || paperCatImage == nil {
-            paperCatImage = capturePaperCatSnapshot()
-            paperCatDirty = false
-        }
-        guard let img = paperCatImage else { return }
-        ctx.saveGState()
-        ctx.interpolationQuality = .high
-        ctx.translateBy(x: cx + tremorX, y: cy + tremorY)
-        ctx.rotate(by: rotRad)
-        ctx.scaleBy(x: max(0.18, scaleX), y: max(0.18, scaleY))
-        let drawRect = CGRect(x: -bounds.width * 0.5, y: -bounds.height * 0.42 + 10 * scale, width: bounds.width, height: bounds.height)
-        ctx.draw(img, in: drawRect)
-        // Soft warm-white paper sheen sweeping across when flipping edge-on
-        if sheenAlpha > 0.01 {
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.94, alpha: sheenAlpha).cgColor)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: -44 * scale, y: -36 * scale))
-            ctx.addLine(to: CGPoint(x: -18 * scale, y: 52 * scale))
-            ctx.addLine(to: CGPoint(x: -2 * scale, y: 52 * scale))
-            ctx.addLine(to: CGPoint(x: -28 * scale, y: -36 * scale))
-            ctx.closePath()
-            ctx.fillPath()
-        }
-        ctx.restoreGState()
-    }
-
-    private func drawCreamBoomAndGameOver(in ctx: CGContext, cx: CGFloat, cy: CGFloat, t: CGFloat, scale: CGFloat) {
-        let easeOut = 1 - pow(1 - t, 3)
-        let fade = (t < 0.62) ? 1.0 : max(0.0, 1.0 - (t - 0.62) / 0.38)
-
-        ctx.saveGState()
-
-        // 6 soft warm-cream comic cloud puffs
-        let cloudFill = NSColor(calibratedRed: 1.0, green: 0xFD / 255.0, blue: 0xF9 / 255.0, alpha: 0.94 * fade).cgColor
-        let cloudStroke = NSColor(calibratedRed: 0.76, green: 0.72, blue: 0.67, alpha: 0.45 * fade).cgColor
-        ctx.setLineWidth(max(1.0, 1.2 * scale))
-        for i in 0..<6 {
-            let ang = CGFloat(i) * (.pi * 2 / 6) + 0.25
-            let dist = (10 + easeOut * 28) * scale
-            let px = cx + cos(ang) * dist
-            let py = cy + sin(ang) * dist * 0.72
-            let pr = (12 + easeOut * 8) * scale * (1.0 - t * 0.28)
-            let rect = CGRect(x: px - pr, y: py - pr, width: pr * 2, height: pr * 2)
-            ctx.setFillColor(cloudFill)
-            ctx.setStrokeColor(cloudStroke)
-            ctx.fillEllipse(in: rect)
-            ctx.strokeEllipse(in: rect)
-        }
-
-        // 5 warm gold / cream 4-point sparkle stars
-        for i in 0..<5 {
-            let ang = CGFloat(i) * (.pi * 2 / 5) - 0.4
-            let dist = (18 + easeOut * 44) * scale
-            let sx = cx + cos(ang) * dist
-            let sy = cy + sin(ang) * dist * 0.85
-            let sr = (5.2 - t * 2.0) * scale
-            let col = (i % 2 == 0)
-                ? NSColor(calibratedRed: 0.98, green: 0.84, blue: 0.44, alpha: 0.95 * fade)
-                : NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.92, alpha: 0.95 * fade)
-            ctx.setFillColor(col.cgColor)
-            ctx.beginPath()
-            for j in 0..<8 {
-                let a = CGFloat(j) * (.pi / 4)
-                let rad = (j % 2 == 0) ? sr : sr * 0.34
-                let pt = CGPoint(x: sx + cos(a) * rad, y: sy + sin(a) * rad)
-                if j == 0 { ctx.move(to: pt) } else { ctx.addLine(to: pt) }
-            }
-            ctx.closePath()
-            ctx.fillPath()
-        }
-
-        // Soft cream pill badge with warm charcoal rounded GAME OVER text (floats up in AppKit y-up)
-        let label = "GAME OVER" as NSString
-        let font = NSFont.systemFont(ofSize: max(8.5, 10.5 * scale), weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(calibratedRed: 0x52 / 255.0, green: 0x4B / 255.0, blue: 0x44 / 255.0, alpha: fade)
-        ]
-        let tsz = label.size(withAttributes: attrs)
-        let pw = tsz.width + 16 * scale
-        let ph = tsz.height + 7 * scale
-        let py = cy + (10 + easeOut * 22) * scale
-        let pillRect = CGRect(x: cx - pw * 0.5, y: py - ph * 0.5, width: pw, height: ph)
-        let pillPath = CGPath(roundedRect: pillRect, cornerWidth: ph * 0.5, cornerHeight: ph * 0.5, transform: nil)
-        ctx.addPath(pillPath)
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.955, alpha: 0.90 * fade).cgColor)
-        ctx.fillPath()
-        ctx.addPath(pillPath)
-        ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.72, blue: 0.65, alpha: 0.48 * fade).cgColor)
-        ctx.setLineWidth(max(1.0, 1.1 * scale))
-        ctx.strokePath()
-
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        label.draw(at: CGPoint(x: cx - tsz.width * 0.5, y: py - tsz.height * 0.5), withAttributes: attrs)
-        NSGraphicsContext.restoreGraphicsState()
-
-        ctx.restoreGState()
-    }
-
-    private func drawAngelHalo(in ctx: CGContext, cx: CGFloat, cy: CGFloat, scale: CGFloat, alpha: CGFloat) {
-        let bob = sin(globalTime * 4.5) * 2.5 * scale
-        let hy = cy + 66 * scale + bob
-        let rx = 18 * scale
-        let ry = 5.5 * scale
-        ctx.saveGState()
-        // Outer warm golden glow
-        ctx.setStrokeColor(NSColor(calibratedRed: 0xF5 / 255.0, green: 0xB9 / 255.0, blue: 0x42 / 255.0, alpha: 0.45 * alpha).cgColor)
-        ctx.setLineWidth(max(4.0, 5.2 * scale))
-        ctx.strokeEllipse(in: CGRect(x: cx - rx, y: hy - ry, width: rx * 2, height: ry * 2))
-        // Crisp bright gold inner ring
-        ctx.setStrokeColor(NSColor(calibratedRed: 0xFF / 255.0, green: 0xE6 / 255.0, blue: 0x80 / 255.0, alpha: 0.96 * alpha).cgColor)
-        ctx.setLineWidth(max(1.8, 2.2 * scale))
-        ctx.strokeEllipse(in: CGRect(x: cx - rx, y: hy - ry, width: rx * 2, height: ry * 2))
-        ctx.restoreGState()
-    }
-
-    private func render(in ctx: CGContext, bounds: CGRect) {
-        // Exact foot baseline matching CatSdfRenderer.groundCy (top-down h*0.58 + 32*s -> Cocoa y-up h*0.42 - 32*s)
-        let portalCx = bounds.width * 0.5
-        let portalCy = bounds.height * 0.42 - 32.0 * scale
-
-        if crushPhase != 0 {
-            if crushPhase == 1 {
-                let impactT = min(1.0, crushTimer / 0.05)
-                let sx: CGFloat = (crushTimer < 0.05) ? (1.16 - impactT * 0.08) : 1.08
-                let tremor: CGFloat = (crushTimer < 0.05) ? sin(crushTimer * 260) * 2.5 * scale : 0
-                drawPaperCatSnapshot(in: ctx, bounds: bounds, cx: portalCx, cy: portalCy + 22 * scale, rotRad: 0, scaleX: sx, scaleY: 1.02, sheenAlpha: 0.08, tremorX: tremor, tremorY: tremor * 0.35)
-            } else if crushPhase == 2 {
-                let u = min(1.0, crushTimer / 0.62)
-                let rotRad = cos(u * .pi * 2.5) * (26.0 * .pi / 180.0)
-                let absCos = abs(cos(u * .pi * 2.2))
-                let paperWidth = 0.28 + 0.72 * absCos
-                let paperHeight = 0.94 + 0.08 * absCos
-                let sheen = (1.0 - paperWidth) * 0.14
-                drawPaperCatSnapshot(in: ctx, bounds: bounds, cx: portalCx, cy: portalCy + 22 * scale, rotRad: rotRad, scaleX: paperWidth, scaleY: paperHeight, sheenAlpha: sheen, tremorX: 0, tremorY: 0)
-            } else if crushPhase == 3 {
-                let t = min(1.0, crushTimer / 0.45)
-                drawCreamBoomAndGameOver(in: ctx, cx: portalCx, cy: portalCy + 14 * scale, t: t, scale: scale)
-            } else if crushTimer >= 0.45 {
-                let p = max(0.0, min(1.0, (crushTimer - 0.45) / 0.65))
-                let c1: CGFloat = 1.70158
-                let c3 = c1 + 1
-                let d = p - 1
-                let popScale = max(0.05, 1 + c3 * d * d * d + c1 * d * d)
-                let arcY = 4 * p * (1 - p) * 28 * scale
-
-                // Soft cream/gold revive ring
-                let ringAlpha = sin(p * .pi) * 0.85
-                let rw = (22 + p * 34) * scale
-                let rh = (6 + p * 10) * scale
-                ctx.saveGState()
-                ctx.setStrokeColor(NSColor(calibratedRed: 0xF5 / 255.0, green: 0xD2 / 255.0, blue: 0x76 / 255.0, alpha: ringAlpha).cgColor)
-                ctx.setLineWidth(max(1.6, 2.2 * scale))
-                ctx.strokeEllipse(in: CGRect(x: portalCx - rw, y: portalCy - rh, width: rw * 2, height: rh * 2))
-                ctx.restoreGState()
-
-                ctx.saveGState()
-                ctx.translateBy(x: portalCx, y: portalCy + arcY)
-                ctx.scaleBy(x: popScale, y: popScale)
-                ctx.translateBy(x: -portalCx, y: -portalCy)
-                renderCatBody(in: ctx, bounds: bounds)
-                ctx.restoreGState()
-
-                if haloTimer > 0 {
-                    let hAlpha = (haloTimer < 0.35) ? max(0, haloTimer / 0.35) : 1.0
-                    drawAngelHalo(in: ctx, cx: portalCx, cy: portalCy + arcY, scale: scale, alpha: hAlpha)
-                }
-            }
-            return
-        }
-
-        if carryPhase == 1 && carrySnapActive {
-            // Subtle warm breathing glow cue centered 34*scale below canvas center with live ledge Y offset (AppKit y-up)
-            let relX = max(30 * scale, min(bounds.width - 30 * scale, portalCx + (carrySnapX - catX)))
-            let relY = max(14 * scale, min(bounds.height - 14 * scale, bounds.height * 0.5 + (carrySnapY - catY) - 34.0 * scale))
-            let breath = 0.35 + 0.13 * (0.5 + 0.5 * sin(globalTime * 5.0))
-            let gw = 44 * scale
-            let gh = 11 * scale
-            ctx.saveGState()
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.94, blue: 0.78, alpha: breath * 0.45).cgColor)
-            ctx.fillEllipse(in: CGRect(x: relX - gw * 0.5, y: relY - gh * 0.5, width: gw, height: gh))
-            ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.92, blue: 0.70, alpha: breath).cgColor)
-            ctx.setLineWidth(max(1.5, 2.0 * scale))
-            ctx.setLineCap(.round)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: relX - gw * 0.46, y: relY))
-            ctx.addQuadCurve(to: CGPoint(x: relX + gw * 0.46, y: relY), control: CGPoint(x: relX, y: relY - gh * 0.65))
-            ctx.strokePath()
-            ctx.restoreGState()
-        }
-
-        if perchTravelMode == 2 || perchTravelMode == 3 {
-            let open = max(0, perchPortalOpen)
-            let rx = 34 * scale * open
-            let ry = 12 * scale * open
-
-            if open > 0.02 {
-                // 1. Soft outer ambient halo + deep indigo-night elliptical portal interior
-                ctx.saveGState()
-                ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.86, blue: 0.62, alpha: 0.18 * min(1, open)).cgColor)
-                ctx.fillEllipse(in: CGRect(x: portalCx - rx * 1.18, y: portalCy - ry * 1.24, width: rx * 2.36, height: ry * 2.48))
-                ctx.setFillColor(NSColor(calibratedRed: 0x18 / 255.0, green: 0x17 / 255.0, blue: 0x26 / 255.0, alpha: 0.94 * min(1, open)).cgColor)
-                ctx.fillEllipse(in: CGRect(x: portalCx - rx, y: portalCy - ry, width: rx * 2, height: ry * 2))
-                ctx.restoreGState()
-            }
-
-            // 2. Clip cat strictly ABOVE the portal plane in AppKit y-up coordinates
-            if perchPortalCatVisible {
-                ctx.saveGState()
-                let clipBottom = portalCy - ry * 0.25
-                ctx.clip(to: CGRect(x: 0, y: clipBottom, width: bounds.width, height: max(0, bounds.height - clipBottom)))
-                // AppKit y-up: sinking into the portal is a negative Y translation
-                ctx.translateBy(x: 0, y: -perchPortalCatSink)
-                renderCatBody(in: ctx, bounds: bounds)
-                ctx.restoreGState()
-            }
-
-            if open > 0.02 {
-                // 3. Crisp warm-gold foreground lower lip arc
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: bounds.width, height: portalCy + ry * 0.12))
-                ctx.setStrokeColor(NSColor(calibratedRed: 0.99, green: 0.92, blue: 0.74, alpha: 0.88 * min(1, open)).cgColor)
-                ctx.setLineWidth(max(1.6, 2.2 * scale))
-                ctx.setLineCap(.round)
-                ctx.strokeEllipse(in: CGRect(x: portalCx - rx, y: portalCy - ry, width: rx * 2, height: ry * 2))
-                ctx.restoreGState()
-            }
-            return
-        }
-
-        // 3D SDF cat uses native liquidMelt fusion (eyes & outline stay crisp); keep 2D squash only for custom skins
-        let effSqueeze = (squeezeTarget > 0.001) ? max(squeezeVisual, squeezeTarget * 0.92) : squeezeVisual
-        if customSkin != nil && abs(effSqueeze) > 0.004 && crushPhase == 0 {
-            let s = min(1.0, max(-0.22, effSqueeze))
-            let scaleY = 1.0 - 0.62 * s
-            let scaleX = 1.0 + 0.42 * s
-            ctx.saveGState()
-            // Anchor scaling at the exact foot baseline (AppKit y-up) so feet stay flush and head never clips
-            ctx.translateBy(x: portalCx, y: portalCy)
-            ctx.scaleBy(x: scaleX, y: scaleY)
-            ctx.translateBy(x: -portalCx, y: -portalCy)
-            renderCatBody(in: ctx, bounds: bounds)
-            ctx.restoreGState()
-        } else {
-            renderCatBody(in: ctx, bounds: bounds)
-        }
-
-        if haloTimer > 0 {
-            let hAlpha = (haloTimer < 0.35) ? max(0, haloTimer / 0.35) : 1.0
-            drawAngelHalo(in: ctx, cx: portalCx, cy: portalCy, scale: scale, alpha: hAlpha)
+            partnerCat.tick(input: partnerInput, sibling: primaryCat)
         }
     }
 
@@ -4575,6 +1818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusIcon() {
+        guard statusItem != nil else { return }
         statusItem.button?.image = CatRenderer.createMenuBarIcon(skin: skin, customFrame: customSkin?.fallback?.frames.first)
         statusItem.button?.toolTip = T("桌面小猫光标（右键或点击打开菜单）", "Cat Cursor (Click for menu)")
     }
@@ -4593,21 +1837,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.personality = personality
         m.followMode = followMode
         m.perchEnabled = perchEnabled
+        m.catBedEnabled = catBoxEnabled
+        m.catBedSkin = catBedSkin
+        m.catBedLayout = catBedLayout
+        m.unlockedBedSkins = unlockedBedSkins
         m.shooEnabled = shooEnabled
         m.fatigueEnabled = fatigueEnabled
         m.keyboardEnabled = keyboardEnabled
+        m.musicVibeEnabled = musicVibeEnabled
         m.soundEnabled = soundEnabled
         m.autoHideFullscreen = autoHideFullscreen
         m.fullClickThrough = fullClickThrough
+        m.autoBigEggsEnabled = autoBigEggsEnabled
         m.showBones = showBones
         m.dualCatEnabled = dualCatEnabled
         m.partnerSkinOverride = partnerSkinOverride
+        m.partnerPersonalityOverride = partnerPersonalityOverride
+        m.partnerAccessory = partnerAccessory
         m.paused = paused
-        m.isInSelfPlay = selfPlayMode
-        m.isInCornerShoo = (shooPhase != 0)
+        m.isInSelfPlay = primaryCat.selfPlayMode
+        m.isInCornerShoo = (primaryCat.shooPhase != 0)
         m.hasAccessibility = AXIsProcessTrusted()
         m.hasInputMonitoring = CGPreflightListenEventAccess()
         m.updateTag = availableRelease?.tagName
+        m.fishTreats = fishTreats
+        m.unlockedAccessories = unlockedAccessories
+        m.treatActive = treatStick.isActive && !treatStick.isPopping
+        m.laserActive = laserDot.isActive
+        m.yarnActive = yarnBall.isActive && !yarnBall.isFadingOut
+        m.fishTugActive = fishTug.isActive
+        m.nightGlowMode = nightGlowMode
+        m.weatherMode = weatherMode
+        m.discoveredEggs = discoveredEggs
         wc.window?.title = T("CatCursor 桌面小猫设置", "CatCursor Preferences")
     }
 
@@ -4616,14 +1877,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let actions = SettingsActions(
                 selectBuiltInSkin: { [weak self] s in self?.setBuiltInSkin(s) },
                 selectCustomSkin: { [weak self] e in self?.selectCustomSkin(e, silent: false) },
-                setAccessory: { [weak self] a in self?.setAccessory(a) },
+                setAccessory: { [weak self] a in _ = self?.unlockOrSelectAccessory(a, isPartner: false) },
+                unlockOrSelectAccessory: { [weak self] a, isPartner in _ = self?.unlockOrSelectAccessory(a, isPartner: isPartner) },
+                feedCatTreat: { [weak self] in self?.toggleCatTreat() },
+                toggleLaser: { [weak self] in self?.toggleLaserMode() },
+                toggleYarnBall: { [weak self] in self?.toggleYarnBall() },
+                toggleFishTug: { [weak self] in self?.toggleFishTug() },
+                setNightGlowMode: { [weak self] mode in
+                    guard let self = self else { return }
+                    let valid = (mode == "on" || mode == "off") ? mode : "auto"
+                    self.nightGlowMode = valid
+                    self.saveSettings()
+                    self.rebuildMenu()
+                },
+                setWeatherMode: { [weak self] mode in
+                    self?.setWeatherMode(mode)
+                },
                 setScale: { [weak self] sc, save in
                     guard let self = self else { return }
                     self.scale = CGFloat(max(0.50, min(1.50, sc)))
-                    self.paperCatDirty = true
-                    let work = self.resolveWorkArea(fallbackCursor: NSEvent.mouseLocation)
-                    self.reconcileLockedTargets(work: work, screenLost: false)
-                    self.canvasView.needsDisplay = true
+                    self.syncAllCatSettings()
                     if save { self.saveSettings(); self.rebuildMenu() }
                 },
                 setPersonality: { [weak self] p in self?.setPersonality(p) },
@@ -4631,93 +1904,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 setPerchEnabled: { [weak self] v in
                     guard let self = self else { return }
                     self.perchEnabled = v
-                    if !v {
-                        if self.perchTravelMode != 0 && self.perchTravelTargetWindow {
-                            self.windowAnchor.detach()
-                            self.perchTravelTargetWindow = false
-                            if self.perchTravelMode == 3 {
-                                // Already emerging from destination window portal: drop cleanly under gravity
-                                self.perchTravelMode = 0
-                                self.perchPortalOpen = 0
-                                self.perchPortalCatSink = 0
-                                self.perchPortalCatVisible = true
-                                self.panel?.ignoresMouseEvents = true
-                                self.triggerAnchorStepOffFall(returnToPerch: false, lostWindowID: nil)
-                            } else {
-                                // Hop or Dive-In: redirect landing smoothly to current screen Dock shelf
-                                let catHalfW: CGFloat = 38 * self.scale
-                                let fallbackWork = self.screenContainingOrNearest(NSPoint(x: self.catX, y: self.catY))?.visibleFrame
-                                    ?? self.lockedWorkArea
-                                    ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-                                self.lockedWorkArea = fallbackWork
-                                self.perchX = self.pickOrganicPerchX(
-                                    minX: fallbackWork.minX + catHalfW + 40 * self.scale,
-                                    maxX: fallbackWork.maxX - catHalfW - 40 * self.scale
-                                )
-                                self.perchY = fallbackWork.minY + 34 * self.scale
-                            }
-                        } else if !self.selfPlayMode {
-                            self.perchPhase = 0
-                            self.windowAnchor.detach()
-                            self.lockedWorkArea = nil
-                        }
-                    }
+                    self.syncAllCatSettings()
                     self.saveSettings(); self.rebuildMenu()
+                },
+                setCatBedEnabled: { [weak self] v in
+                    guard let self = self else { return }
+                    self.catBoxEnabled = v
+                    self.syncAllCatSettings()
+                    self.saveSettings(); self.rebuildMenu()
+                },
+                setCatBedLayout: { [weak self] l in
+                    self?.setCatBedLayout(l)
+                },
+                selectOrUnlockBedSkin: { [weak self] s in
+                    _ = self?.selectOrUnlockBedSkin(s)
                 },
                 setShooEnabled: { [weak self] v in
                     guard let self = self else { return }
                     self.shooEnabled = v
-                    if !v && self.shooPhase != 0 { self.recallFromCorner(withPurr: false) }
+                    self.syncAllCatSettings()
                     self.saveSettings(); self.rebuildMenu()
                 },
                 setFatigueEnabled: { [weak self] v in
                     guard let self = self else { return }
                     self.fatigueEnabled = v
-                    if !v { self.stamina = 1.0; self.isExhausted = false }
+                    self.syncAllCatSettings()
                     self.saveSettings(); self.rebuildMenu()
                 },
-                setKeyboardEnabled: { [weak self] v in self?.keyboardEnabled = v; self?.saveSettings(); self?.rebuildMenu() },
-                setSoundEnabled: { [weak self] v in self?.soundEnabled = v; self?.saveSettings(); self?.rebuildMenu() },
+                setKeyboardEnabled: { [weak self] v in self?.keyboardEnabled = v; self?.syncAllCatSettings(); self?.saveSettings(); self?.rebuildMenu() },
+                setMusicVibeEnabled: { [weak self] v in
+                    guard let self = self else { return }
+                    self.musicVibeEnabled = v
+                    if !v {
+                        self.musicPlayAccum = 0
+                        self.musicStopAccum = 0
+                        self.musicVibeActive = false
+                        self.musicEnergy = 0
+                    }
+                    self.syncAllCatSettings(); self.saveSettings(); self.rebuildMenu()
+                },
+                setSoundEnabled: { [weak self] v in self?.soundEnabled = v; self?.syncAllCatSettings(); self?.saveSettings(); self?.rebuildMenu() },
                 setAutoHideFullscreen: { [weak self] v in
                     guard let self = self else { return }
                     self.autoHideFullscreen = v
                     if !v && self.hiddenForFullscreen {
                         self.hiddenForFullscreen = false
                         self.clearPendingInteractionState()
-                        if !self.paused { self.panel.orderFrontRegardless() }
-                        self.syncPartnerVisibility()
+                        self.applyHostVisibility()
                     }
                     self.saveSettings(); self.rebuildMenu()
                 },
                 setFullClickThrough: { [weak self] v in
                     guard let self = self else { return }
                     self.fullClickThrough = v
-                    if v {
-                        self.pressOwnedByCat = false
-                        self.scruffPending = false
-                        self.panel.ignoresMouseEvents = true
+                    self.syncAllCatSettings()
+                    self.saveSettings(); self.rebuildMenu()
+                },
+                setAutoBigEggsEnabled: { [weak self] v in
+                    guard let self = self else { return }
+                    self.autoBigEggsEnabled = v
+                    self.saveSettings(); self.rebuildMenu()
+                },
+                setShowBones: { [weak self] v in self?.showBones = v; self?.syncAllCatSettings(); self?.saveSettings(); self?.rebuildMenu() },
+                setDualCatEnabled: { [weak self] v in
+                    self?.setDualCatEnabled(v)
+                },
+                setPartnerSkin: { [weak self] raw in self?.partnerSkinOverride = raw; self?.cancelSocialSkit(); self?.syncAllCatSettings(); self?.saveSettings(); self?.rebuildMenu() },
+                setPartnerPersonality: { [weak self] raw in
+                    guard let self = self else { return }
+                    self.partnerPersonalityOverride = (raw == "auto") ? nil : raw
+                    self.cancelSocialSkit()
+                    self.syncAllCatSettings()
+                    if self.dualCatEnabled && self.partnerCat.isVisible {
+                        let resolved = CatActor.resolvePartnerPersonality(mainPersonality: self.personality, overrideRaw: self.partnerPersonalityOverride)
+                        self.partnerCat.applyPersonality(resolved)
                     }
                     self.saveSettings(); self.rebuildMenu()
                 },
-                setShowBones: { [weak self] v in self?.showBones = v; self?.saveSettings(); self?.rebuildMenu() },
-                setDualCatEnabled: { [weak self] v in
+                setPartnerAccessory: { [weak self] acc in
                     guard let self = self else { return }
-                    self.dualCatEnabled = v; self.syncPartnerVisibility(); self.saveSettings(); self.rebuildMenu()
+                    _ = self.unlockOrSelectAccessory(acc, isPartner: true)
                 },
-                setPartnerSkin: { [weak self] raw in self?.partnerSkinOverride = raw; self?.saveSettings(); self?.rebuildMenu() },
                 setPaused: { [weak self] v in
                     guard let self = self else { return }
                     self.paused = v
                     self.clearPendingInteractionState()
-                    if v { self.panel.orderOut(nil) } else if !self.hiddenForFullscreen { self.panel.orderFrontRegardless() }
-                    self.syncPartnerVisibility(); self.rebuildMenu()
+                    self.applyHostVisibility(); self.rebuildMenu()
                 },
                 setLanguage: { [weak self] zh in self?.setLanguage(chinese: zh) },
                 toggleStandbyOrShoo: { [weak self] in
                     guard let self = self else { return }
-                    if self.selfPlayMode { self.exitSelfPlayMode(withMeow: true) }
-                    else if self.shooPhase != 0 { self.recallFromCorner(withPurr: true) }
-                    else { self.shooToCorner() }
+                    if self.primaryCat.selfPlayMode { self.primaryCat.exitSelfPlayMode(withMeow: true) }
+                    else if self.primaryCat.shooPhase != 0 { self.primaryCat.recallFromCorner(withPurr: true) }
+                    else { self.primaryCat.shooToCorner() }
                     self.rebuildMenu()
                 },
                 importSkin: { [weak self] in self?.importSkinDialog() },
@@ -4729,31 +2008,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 resetPermissions: { [weak self] in self?.resetAndRequestPermissions() },
                 triggerDemoAction: { [weak self] idx in
                     guard let self = self else { return }
+                    if self.laserDot.isActive {
+                        self.stopLaserMode(confused: false)
+                    }
+                    if self.yarnBall.isActive {
+                        self.stopYarnBall(immediate: true)
+                    }
+                    if self.fishTug.isActive {
+                        self.stopFishTug(skipMenuRebuild: true)
+                    }
+                    self.primaryCat.cancelSpiderRighting(snapInside: true)
+                    self.partnerCat.cancelSpiderRighting(snapInside: true)
+                    self.clipParcel.hideImmediate()
+                    self.screenGlass.cancelImmediate()
+                    self.primaryCat.clearClipCarry()
+                    self.partnerCat.clearClipCarry()
                     if self.paused {
                         self.paused = false
                         self.clearPendingInteractionState()
-                        if !self.hiddenForFullscreen { self.panel.orderFrontRegardless() }
-                        self.syncPartnerVisibility()
+                        self.applyHostVisibility()
                         self.rebuildMenu()
                     }
-                    if self.selfPlayMode { self.exitSelfPlayMode(withMeow: false) }
-                    if self.shooPhase != 0 { self.recallFromCorner(withPurr: false) }
-                    switch idx {
-                    case 0: self.beginPounceCrouch(forcedDemo: true)
-                    case 1: self.triggerState(.butterfly, duration: 4.8)
-                    case 2: self.triggerState(.purr, duration: 2.2); if self.soundEnabled { CatSound.shared.playPurr() }
-                    case 3: self.triggerState(.spinAndFall, duration: 2.8)
-                    case 4: self.rollVel = 540; self.triggerState(.roll, duration: 1.4)
-                    case 5:
-                        self.triggerState(.meow, duration: 1.25); self.meowBubbleTimer = 1.25
-                        if self.soundEnabled { CatSound.shared.playMeow(volumeScalar: self.lastVolumeScalar, customWavURL: self.customSkin?.customMeowWavURL) }
-                    case 6: self.triggerState(.stretch, duration: 1.8)
-                    case 7: self.triggerState(.tired, duration: 4.0)
-                    case 8: self.carrySwing = 0.65; self.triggerState(.carried, duration: 2.6)
-                    case 9: self.startPerchNow()
-                    case 10: self.isChasing = false; self.settlingCircle = false; self.perchPhase = 0; self.windowAnchor.detach(); self.triggerState(.sleep, duration: 6.5)
-                    default: self.triggerState(.wakeUp, duration: 0.9)
-                    }
+                    self.primaryCat.triggerDemoAction(idx, sibling: self.dualCatEnabled ? self.partnerCat : nil)
                 },
                 checkUpdates: { [weak self] in self?.checkForUpdates(silent: false) }
             )
@@ -4769,6 +2045,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
 
         menu.addItem(makeItem(T("打开设置面板...", "Open Preferences...")) { [weak self] in self?.openSettingsWindow() })
+        let fishHeader = NSMenuItem(title: T("🐟 小鱼干: \(fishTreats)", "🐟 Fish Treats: \(fishTreats)"), action: nil, keyEquivalent: "")
+        fishHeader.isEnabled = false
+        menu.addItem(fishHeader)
+        let treatActiveNow = treatStick.isActive && !treatStick.isPopping
+        let treatMenuTitle = treatActiveNow
+            ? T("收起猫条", "Put Away Cat Treat")
+            : T("🍖 喂一根猫条 (2 🐟)", "🍖 Feed Cat Treat (2 🐟)")
+        let treatItem = makeItem(treatMenuTitle) { [weak self] in self?.toggleCatTreat() }
+        if !treatActiveNow && fishTreats < TreatStickController.treatCost {
+            treatItem.isEnabled = false
+        }
+        menu.addItem(treatItem)
+        let laserMenuTitle = laserDot.isActive
+            ? T("⏹ 关闭激光笔", "⏹ Stop Laser Pointer")
+            : T("🔴 激光笔逗猫", "🔴 Laser Pointer")
+        menu.addItem(makeItem(laserMenuTitle) { [weak self] in self?.toggleLaserMode() })
+        let yarnActiveNow = yarnBall.isActive && !yarnBall.isFadingOut
+        let yarnMenuTitle = yarnActiveNow
+            ? T("⏹ 收毛线球", "⏹ Put Away Yarn Ball")
+            : T("🧶 毛线球", "🧶 Yarn Ball")
+        menu.addItem(makeItem(yarnMenuTitle) { [weak self] in self?.toggleYarnBall() })
+        let glassMenuTitle = screenGlass.isActive
+            ? T("🐾 关闭贴贴屏幕", "🐾 Close Screen Press")
+            : T("🐾 贴贴屏幕", "🐾 Press on Screen")
+        menu.addItem(makeItem(glassMenuTitle, checked: screenGlass.isActive) { [weak self] in self?.toggleScreenGlassShow() })
+        let fishTitle = fishTug.isActive
+            ? T("⏹ 收起大鱼干", "⏹ Put Away Golden Fish")
+            : T("🐟 扔条大鱼干", "🐟 Toss Golden Fish")
+        menu.addItem(makeItem(fishTitle) { [weak self] in self?.toggleFishTug() })
+        menu.addItem(makeItem(T("🕷️ 爬墙翻正", "🕷️ Spider Cat Climb")) { [weak self] in self?.triggerSpiderCat() })
+
+        let weatherRoot = NSMenuItem(title: T("☔ 桌面微气候", "☔ Desktop Micro-Weather"), action: nil, keyEquivalent: "")
+        let weatherSub = NSMenu()
+        for (val, label) in weatherMenuOptions() {
+            weatherSub.addItem(makeItem(label, checked: weatherMode == val) { [weak self] in
+                self?.setWeatherMode(val)
+            })
+        }
+        weatherRoot.submenu = weatherSub
+        menu.addItem(weatherRoot)
         menu.addItem(.separator())
 
         menu.addItem(makeItem(T("暹罗猫 (Siamese)", "Siamese"), checked: customSkin == nil && skin == .siamese) { [weak self] in self?.setBuiltInSkin(.siamese) })
@@ -4777,11 +2093,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Dress Up (3D Accessories)
         let accRoot = NSMenuItem(title: T("配饰换装 (3D 挂件)", "Dress Up (3D Accessories)"), action: nil, keyEquivalent: "")
         let accSub = NSMenu()
-        accSub.addItem(makeItem(T("无配饰 (原生态裸猫)", "None (Natural)"), checked: accessory == .none) { [weak self] in self?.setAccessory(.none) })
-        accSub.addItem(makeItem(T("红项圈 + 小金铃铛", "Red Collar & Gold Bell"), checked: accessory == .bellCollar) { [weak self] in self?.setAccessory(.bellCollar) })
-        accSub.addItem(makeItem(T("薄荷绿针织围巾", "Mint Knit Scarf"), checked: accessory == .scarf) { [weak self] in self?.setAccessory(.scarf) })
-        accSub.addItem(makeItem(T("酷炫飞行员墨镜 (合照同款)", "Aviator Sunglasses"), checked: accessory == .sunglasses) { [weak self] in self?.setAccessory(.sunglasses) })
-        accSub.addItem(makeItem(T("樱花粉蝴蝶结", "Sakura Pink Bow"), checked: accessory == .pinkBow) { [weak self] in self?.setAccessory(.pinkBow) })
+        let allAccItems: [(CatAccessory, String)] = [
+            (.none, T("无配饰 (原生态裸猫)", "None (Natural)")),
+            (.bellCollar, T("红项圈 + 小金铃铛", "Red Collar & Gold Bell")),
+            (.scarf, T("薄荷绿针织围巾", "Mint Knit Scarf")),
+            (.sunglasses, T("酷炫飞行员墨镜 (合照同款)", "Aviator Sunglasses")),
+            (.pinkBow, T("樱花粉蝴蝶结", "Sakura Pink Bow")),
+            (.tangerine, T("头顶小橘子", "Head Tangerine")),
+            (.crown, T("主子小皇冠", "Royal Crown")),
+            (.headphones, T("头戴小耳机", "Cozy Headphones"))
+        ]
+        for (val, baseLabel) in allAccItems {
+            let locked = !isAccessoryUnlocked(val)
+            let label = locked ? "\(baseLabel) (🔒 \(val.fishPrice)🐟)" : baseLabel
+            let item = makeItem(label, checked: accessory == val) { [weak self] in
+                _ = self?.unlockOrSelectAccessory(val, isPartner: false)
+            }
+            if locked && fishTreats < val.fishPrice { item.isEnabled = false }
+            accSub.addItem(item)
+        }
         accRoot.submenu = accSub
         menu.addItem(accRoot)
 
@@ -4823,48 +2153,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         persRoot.submenu = persSub
         menu.addItem(persRoot)
 
+        // Dual-Cat Companion Submenu
+        let dualRoot = NSMenuItem(title: T("双猫陪伴 (独立性格 / 配饰)", "Dual-Cat Companion"), action: nil, keyEquivalent: "")
+        let dualSub = NSMenu()
+        dualSub.addItem(makeItem(T("开启双猫同屏陪伴", "Enable Dual-Cat Companion"), checked: dualCatEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.setDualCatEnabled(!self.dualCatEnabled)
+        })
+        dualSub.addItem(.separator())
+        let pSkinRoot = NSMenuItem(title: T("搭子毛色", "Partner Fur"), action: nil, keyEquivalent: "")
+        let pSkinSub = NSMenu()
+        let pSkinOpts: [(String?, String)] = [
+            (nil, T("自动配对 (反差毛色)", "Auto-Pair")),
+            (CatSkin.siamese.rawValue, T("暹罗猫", "Siamese")),
+            (CatSkin.darkTabby.rawValue, T("黑烟虎斑狸花", "Dark Tabby"))
+        ]
+        for (val, label) in pSkinOpts {
+            pSkinSub.addItem(makeItem(label, checked: partnerSkinOverride == val) { [weak self] in
+                guard let self = self else { return }
+                self.partnerSkinOverride = val
+                self.cancelSocialSkit()
+                self.syncAllCatSettings()
+                self.saveSettings()
+                self.rebuildMenu()
+            })
+        }
+        pSkinRoot.submenu = pSkinSub
+        dualSub.addItem(pSkinRoot)
+
+        let pPersRoot = NSMenuItem(title: T("搭子性格", "Partner Personality"), action: nil, keyEquivalent: "")
+        let pPersSub = NSMenu()
+        let pPersOpts: [(String?, String)] = [
+            (nil, T("自动反差 (推荐)", "Auto Contrast")),
+            (CatPersonality.aloof.rawValue, T("高冷主子", "Aloof Boss")),
+            (CatPersonality.curious.rawValue, T("好奇宝宝", "Curious Kitty")),
+            (CatPersonality.clingy.rawValue, T("热情粘人", "Clingy Puppy-Cat")),
+            (CatPersonality.lazy.rawValue, T("佛系懒猫", "Lazy Loaf")),
+            (CatPersonality.chaotic.rawValue, T("跑酷戏精", "Chaotic Zoomies"))
+        ]
+        for (val, label) in pPersOpts {
+            pPersSub.addItem(makeItem(label, checked: partnerPersonalityOverride == val) { [weak self] in
+                guard let self = self else { return }
+                self.partnerPersonalityOverride = val
+                self.cancelSocialSkit()
+                self.syncAllCatSettings()
+                if self.dualCatEnabled && self.partnerCat.isVisible {
+                    let resolved = CatActor.resolvePartnerPersonality(mainPersonality: self.personality, overrideRaw: val)
+                    self.partnerCat.applyPersonality(resolved)
+                }
+                self.saveSettings()
+                self.rebuildMenu()
+            })
+        }
+        pPersRoot.submenu = pPersSub
+        dualSub.addItem(pPersRoot)
+
+        let pAccRoot = NSMenuItem(title: T("搭子配饰", "Partner Accessory"), action: nil, keyEquivalent: "")
+        let pAccSub = NSMenu()
+        for (val, baseLabel) in allAccItems {
+            let locked = !isAccessoryUnlocked(val)
+            let label = locked ? "\(baseLabel) (🔒 \(val.fishPrice)🐟)" : baseLabel
+            let item = makeItem(label, checked: partnerAccessory == val) { [weak self] in
+                _ = self?.unlockOrSelectAccessory(val, isPartner: true)
+            }
+            if locked && fishTreats < val.fishPrice { item.isEnabled = false }
+            pAccSub.addItem(item)
+        }
+        pAccRoot.submenu = pAccSub
+        dualSub.addItem(pAccRoot)
+        dualRoot.submenu = dualSub
+        menu.addItem(dualRoot)
+
         menu.addItem(.separator())
 
-        let standbyTitle = selfPlayMode
+        let standbyTitle = primaryCat.selfPlayMode
             ? T("解除待机 · 叫小猫回来 (专注待机中)", "Recall from Solo Standby")
             : T("去屏幕底边专注待机", "Enter Solo Standby on Bottom Edge")
         menu.addItem(makeItem(standbyTitle) { [weak self] in
             guard let self = self else { return }
-            if self.selfPlayMode {
-                self.exitSelfPlayMode(withMeow: true)
+            if self.primaryCat.selfPlayMode {
+                self.primaryCat.exitSelfPlayMode(withMeow: true)
             } else {
-                if self.shooPhase != 0 { self.shooPhase = 0 }
-                let cur = NSEvent.mouseLocation
-                let work = self.resolveWorkArea(fallbackCursor: cur)
-                let catHalfW: CGFloat = 38 * self.scale
-                let landX = max(work.minX + catHalfW + 18 * self.scale, min(work.maxX - catHalfW - 18 * self.scale, self.catX))
-                let landY = work.minY + 34 * self.scale
-                self.perchX = landX
-                self.perchY = landY
-                self.windowAnchor.detach()
-                self.lockedWorkArea = work
-                self.selfPlayMode = false
-                self.beginPerchTravel(toSelfPlay: true)
+                self.primaryCat.enterStandbyOnBottomEdge(cursor: NSEvent.mouseLocation)
             }
         })
 
-        let shooTitle = (shooPhase != 0)
+        let shooTitle = (primaryCat.shooPhase != 0)
             ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
             : T("去右下角睡觉", "Send Cat to Bottom-Right Corner")
         menu.addItem(makeItem(shooTitle) { [weak self] in
             guard let self = self else { return }
-            if self.shooPhase != 0 { self.recallFromCorner(withPurr: true) }
-            else { self.shooToCorner() }
+            if self.primaryCat.shooPhase != 0 { self.primaryCat.recallFromCorner(withPurr: true) }
+            else { self.primaryCat.shooToCorner() }
+        })
+
+        menu.addItem(makeItem(T("🏡 角落猫窝", "🏡 Corner Cat Bed"), checked: catBoxEnabled) { [weak self] in
+            guard let self = self else { return }
+            self.catBoxEnabled.toggle()
+            self.syncAllCatSettings()
+            self.saveSettings()
+            self.rebuildMenu()
         })
 
         menu.addItem(makeItem(T("完全鼠标穿透（绝不挡鼠标）", "Full Click-Through"), checked: fullClickThrough) { [weak self] in
             guard let self = self else { return }
             self.fullClickThrough.toggle()
-            if self.fullClickThrough {
-                self.pressOwnedByCat = false
-                self.scruffPending = false
-                self.panel.ignoresMouseEvents = true
-            }
+            self.syncAllCatSettings()
             self.saveSettings()
             self.rebuildMenu()
         })
@@ -4884,6 +2278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(makeItem(T("静音模式", "Mute Sound"), checked: !soundEnabled) { [weak self] in
             guard let self = self else { return }
             self.soundEnabled.toggle()
+            self.syncAllCatSettings()
             self.saveSettings()
             self.rebuildMenu()
         })
@@ -4892,8 +2287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.paused.toggle()
             self.clearPendingInteractionState()
-            if self.paused { self.panel.orderOut(nil) } else if !self.hiddenForFullscreen { self.panel.orderFrontRegardless() }
-            self.syncPartnerVisibility()
+            self.applyHostVisibility()
             self.rebuildMenu()
         })
 
@@ -4935,73 +2329,645 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Actions & Settings
 
     private func setBuiltInSkin(_ s: CatSkin) {
-        resetLiquidAndCrushState()
-        paperCatDirty = true
         customSkin = nil
         savedCustomSkinName = nil
         skin = s
+        syncAllCatSettings()
         saveSettings()
         updateStatusIcon()
         rebuildMenu()
     }
 
-    private func setAccessory(_ a: CatAccessory) {
-        accessory = a
-        paperCatDirty = true
+    private static func todayDateString() -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Date())
+    }
+
+    private func isAccessoryUnlocked(_ a: CatAccessory) -> Bool {
+        return a.isFreeByDefault || unlockedAccessories.contains(a.rawValue)
+    }
+
+    private func showTransientTreatHint(_ text: String) {
+        guard let wc = settingsWC else { return }
+        treatHintWorkItem?.cancel()
+        wc.model.treatHint = text
+        let item = DispatchWorkItem { [weak self] in
+            self?.settingsWC?.model.treatHint = nil
+        }
+        treatHintWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: item)
+    }
+
+    private func awardFishTreats(_ amount: Int) {
+        guard amount > 0 else { return }
+        fishTreats += amount
+        saveSettings()
+        settingsWC?.model.fishTreats = fishTreats
+        rebuildMenu()
+    }
+
+    private func handlePetPurrReward() {
+        let now = CACurrentMediaTime()
+        if now - lastPetFishTime < 12.0 { return }
+        lastPetFishTime = now
+        awardFishTreats(2)
+    }
+
+    private func handleEasterEggReward() {
+        let now = CACurrentMediaTime()
+        if now - lastEggFishTime < 15.0 { return }
+        lastEggFishTime = now
+        awardFishTreats(1)
+    }
+
+    private func discoverEgg(_ eggId: String) {
+        guard !eggId.isEmpty, Self.allEggIds.contains(eggId) else { return }
+        guard !discoveredEggs.contains(eggId) else { return }
+        discoveredEggs.insert(eggId)
+        fishTreats += 3
+        saveSettings()
+        if let wc = settingsWC {
+            wc.model.discoveredEggs = discoveredEggs
+            wc.model.fishTreats = fishTreats
+        }
+        rebuildMenu()
+    }
+
+    @discardableResult
+    private func unlockOrSelectAccessory(_ a: CatAccessory, isPartner: Bool) -> Bool {
+        if !isAccessoryUnlocked(a) {
+            let price = a.fishPrice
+            guard fishTreats >= price else {
+                showTransientTreatHint(T("小鱼干不足（需要 \(price) 🐟），摸摸头或打字就能攒啦", "Need \(price) 🐟 — pet or type to earn more"))
+                return false
+            }
+            fishTreats -= price
+            unlockedAccessories.insert(a.rawValue)
+        }
+        if isPartner {
+            partnerAccessory = a
+            cancelSocialSkit()
+        } else {
+            accessory = a
+        }
+        syncAllCatSettings()
         saveSettings()
         rebuildMenu()
-        canvasView.needsDisplay = true
+        return true
+    }
+
+    private func toggleCatTreat() {
+        if treatStick.isActive && !treatStick.isPopping {
+            putAwayCatTreat(popOut: false)
+            return
+        }
+        let cost = TreatStickController.treatCost
+        guard fishTreats >= cost else {
+            showTransientTreatHint(T("小鱼干不足（需要 \(cost) 🐟），摸摸头或打字就能攒啦", "Need \(cost) 🐟 — pet or type to earn more"))
+            return
+        }
+        if paused {
+            paused = false
+            applyHostVisibility()
+        }
+        if hiddenForFullscreen {
+            return
+        }
+        if laserDot.isActive {
+            stopLaserMode(confused: false, skipMenuRebuild: true)
+        }
+        if yarnBall.isActive {
+            stopYarnBall(immediate: true, skipMenuRebuild: true)
+        }
+        if fishTug.isActive {
+            stopFishTug(skipMenuRebuild: true)
+        }
+        primaryCat.cancelSpiderRighting(snapInside: true)
+        partnerCat.cancelSpiderRighting(snapInside: true)
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        primaryCat.clearClipCarry()
+        partnerCat.clearClipCarry()
+        fishTreats -= cost
+        saveSettings()
+        cancelSocialSkit()
+        let cur = NSEvent.mouseLocation
+        let isDual = dualCatEnabled && partnerCat.isVisible
+        primaryCat.enterTreatMode(nozzle: cur, isDual: isDual)
+        if isDual {
+            partnerCat.enterTreatMode(nozzle: cur, isDual: true)
+        }
+        catBox.setInteractiveBlocked(true)
+        syncCatBoxZOrder()
+        treatStick.show(at: cur)
+        treatPurrSoundTimer = 0.25
+        rebuildMenu()
+    }
+
+    private func putAwayCatTreat(popOut: Bool, skipMenuRebuild: Bool = false) {
+        guard treatStick.isActive else { return }
+        let shouldRefund = !treatStick.isPopping && !treatStick.startedEating
+        if popOut {
+            treatStick.hide(popOut: true)
+        } else {
+            treatStick.hideImmediate()
+        }
+        primaryCat.cancelTreatMode()
+        partnerCat.cancelTreatMode()
+        if shouldRefund {
+            fishTreats += TreatStickController.treatCost
+            saveSettings()
+        }
+        catBox.setInteractiveBlocked(laserDot.isActive || yarnBall.isActive || fullClickThrough)
+        syncCatBoxZOrder()
+        if !skipMenuRebuild {
+            rebuildMenu()
+        }
+    }
+
+    private func finishCatTreat() {
+        guard treatStick.isActive else { return }
+        primaryCat.finishTreatEating()
+        if dualCatEnabled && partnerCat.isVisible {
+            partnerCat.finishTreatEating()
+        } else {
+            partnerCat.cancelTreatMode()
+        }
+        treatStick.hide(popOut: true)
+        rebuildMenu()
+    }
+
+    private func toggleLaserMode() {
+        if laserDot.isActive {
+            stopLaserMode(confused: true)
+            return
+        }
+        if paused {
+            paused = false
+            applyHostVisibility()
+        }
+        if hiddenForFullscreen {
+            return
+        }
+        if treatStick.isActive {
+            putAwayCatTreat(popOut: false, skipMenuRebuild: true)
+        }
+        if yarnBall.isActive {
+            stopYarnBall(immediate: true, skipMenuRebuild: true)
+        }
+        if fishTug.isActive {
+            stopFishTug(skipMenuRebuild: true)
+        }
+        primaryCat.cancelSpiderRighting(snapInside: true)
+        partnerCat.cancelSpiderRighting(snapInside: true)
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        primaryCat.clearClipCarry()
+        partnerCat.clearClipCarry()
+        cancelSocialSkit()
+        leftDown = false
+        dragAccumDist = 0
+        let cur = NSEvent.mouseLocation
+        let isDual = dualCatEnabled && partnerCat.isVisible
+        primaryCat.enterLaserMode(dotPoint: cur, isDual: isDual)
+        if isDual {
+            partnerCat.enterLaserMode(dotPoint: cur, isDual: true)
+        }
+        catBox.setInteractiveBlocked(true)
+        syncCatBoxZOrder()
+        laserDot.show(at: cur)
+        rebuildMenu()
+    }
+
+    private func stopLaserMode(confused: Bool, skipMenuRebuild: Bool = false) {
+        guard laserDot.isActive else { return }
+        laserDot.hideImmediate()
+        primaryCat.cancelLaserMode(confused: confused)
+        partnerCat.cancelLaserMode(confused: confused)
+        catBox.setInteractiveBlocked((treatStick.isActive && !treatStick.isPopping) || yarnBall.isActive || fullClickThrough)
+        syncCatBoxZOrder()
+        if !skipMenuRebuild {
+            rebuildMenu()
+        }
+    }
+
+    private func toggleYarnBall() {
+        if yarnBall.isActive && !yarnBall.isFadingOut {
+            stopYarnBall(immediate: false)
+            return
+        }
+        if paused {
+            paused = false
+            applyHostVisibility()
+        }
+        if hiddenForFullscreen {
+            return
+        }
+        if treatStick.isActive {
+            putAwayCatTreat(popOut: false, skipMenuRebuild: true)
+        }
+        if laserDot.isActive {
+            stopLaserMode(confused: false, skipMenuRebuild: true)
+        }
+        if fishTug.isActive {
+            stopFishTug(skipMenuRebuild: true)
+        }
+        primaryCat.cancelSpiderRighting(snapInside: true)
+        partnerCat.cancelSpiderRighting(snapInside: true)
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        primaryCat.clearClipCarry()
+        partnerCat.clearClipCarry()
+        cancelSocialSkit()
+        leftDown = false
+        dragAccumDist = 0
+        let cur = NSEvent.mouseLocation
+        let refPt: NSPoint
+        if let pCat = primaryCat, pCat.isVisible {
+            refPt = NSPoint(x: pCat.catX, y: pCat.catY)
+        } else {
+            refPt = cur
+        }
+        yarnBall.throwBall(near: refPt, scale: scale)
+        var isDual = false
+        if dualCatEnabled, let sCat = partnerCat, sCat.isVisible {
+            isDual = true
+        }
+        if let pCat = primaryCat {
+            pCat.enterYarnMode(ballPoint: yarnBall.ballPoint, isDual: isDual)
+        }
+        if isDual, let sCat = partnerCat {
+            sCat.enterYarnMode(ballPoint: yarnBall.ballPoint, isDual: true)
+        }
+        catBox.setInteractiveBlocked(true)
+        syncCatBoxZOrder()
+        rebuildMenu()
+    }
+
+    private func stopYarnBall(immediate: Bool, skipMenuRebuild: Bool = false) {
+        guard yarnBall.isActive else { return }
+        if immediate {
+            yarnBall.hideImmediate()
+        } else {
+            yarnBall.startFadeOut()
+        }
+        primaryCat?.cancelYarnMode()
+        partnerCat?.cancelYarnMode()
+        catBox.setInteractiveBlocked((treatStick.isActive && !treatStick.isPopping) || laserDot.isActive || fullClickThrough)
+        syncCatBoxZOrder()
+        if !skipMenuRebuild {
+            rebuildMenu()
+        }
+    }
+
+    private func handleCopyAction() {
+        guard !paused, !hiddenForFullscreen, !treatStick.isActive, !laserDot.isActive, !yarnBall.isActive, !fishTug.isActive, !screenGlass.isActive, !primaryCat.isSpiderActive, !partnerCat.isSpiderActive else { return }
+        let cur = NSEvent.mouseLocation
+        var cands: [CatActor] = []
+        if let p = primaryCat, p.canCarryClip { cands.append(p) }
+        if dualCatEnabled, let s = partnerCat, s.canCarryClip { cands.append(s) }
+        guard !cands.isEmpty else { return }
+
+        // Prefer a cat not already carrying, breaking ties by closest distance to cursor
+        let idleCands = cands.filter { !$0.isCarryingClip }
+        let pool = idleCands.isEmpty ? cands : idleCands
+        if let chosen = pool.min(by: { hypot($0.catX - cur.x, $0.catY - cur.y) < hypot($1.catX - cur.x, $1.catY - cur.y) }) {
+            chosen.startClipCarry(mouse: cur)
+        }
+    }
+
+    private func handlePasteAction() {
+        guard !paused, !hiddenForFullscreen, !treatStick.isActive, !laserDot.isActive, !yarnBall.isActive, !fishTug.isActive, !screenGlass.isActive, !primaryCat.isSpiderActive, !partnerCat.isSpiderActive else { return }
+        var carriers: [CatActor] = []
+        if let p = primaryCat, p.isCarryingClip { carriers.append(p) }
+        if dualCatEnabled, let s = partnerCat, s.isCarryingClip { carriers.append(s) }
+        guard !carriers.isEmpty else { return }
+
+        let cur = NSEvent.mouseLocation
+        guard let carrier = carriers.min(by: { hypot($0.catX - cur.x, $0.catY - cur.y) < hypot($1.catX - cur.x, $1.catY - cur.y) }) else { return }
+        let startPt = carrier.clipMouthWorldPoint()
+        let targetPt: NSPoint
+        if let caret = caretTracker.tryGetCaret(), caret.ageSec < 15.0 {
+            targetPt = NSPoint(x: caret.x, y: caret.y)
+        } else {
+            targetPt = NSPoint(x: cur.x + 12.0, y: cur.y - 8.0)
+        }
+        carrier.tossClipParcel()
+        clipParcel.launch(from: startPt, to: targetPt, scale: scale)
+        discoverEgg("ClipboardCourier")
+    }
+
+    private func toggleScreenGlassShow() {
+        if screenGlass.isActive {
+            screenGlass.cancelImmediate()
+            return
+        }
+        triggerScreenGlassShow()
+    }
+
+    private func triggerScreenGlassShow(preferredCat: CatActor? = nil) {
+        guard !hiddenForFullscreen, !screenGlass.isActive else { return }
+        if paused {
+            paused = false
+            applyHostVisibility()
+            rebuildMenu()
+        }
+        if treatStick.isActive { putAwayCatTreat(popOut: false, skipMenuRebuild: true) }
+        if laserDot.isActive { stopLaserMode(confused: false, skipMenuRebuild: true) }
+        if yarnBall.isActive { stopYarnBall(immediate: true, skipMenuRebuild: true) }
+        if fishTug.isActive { stopFishTug(skipMenuRebuild: true) }
+        primaryCat?.cancelSpiderRighting(snapInside: true)
+        partnerCat?.cancelSpiderRighting(snapInside: true)
+        clipParcel.hideImmediate()
+        primaryCat?.clearClipCarry()
+        partnerCat?.clearClipCarry()
+        cancelSocialSkit()
+
+        var chosen: CatActor? = preferredCat
+        if chosen == nil {
+            if let p = primaryCat, p.isVisible && !p.screenGlassHidden {
+                chosen = p
+            } else if dualCatEnabled, let s = partnerCat, s.isVisible && !s.screenGlassHidden {
+                chosen = s
+            }
+        }
+        guard let cat = chosen else { return }
+        let scr = cat.screenContainingOrNearest(NSEvent.mouseLocation) ?? NSScreen.main
+        guard let targetScreen = scr else { return }
+        cat.setScreenGlassHidden(true)
+        syncCatBoxConfiguration()
+        enforceBedCapacity()
+        syncCatBoxZOrder()
+        screenGlassCooldown = CGFloat.random(in: 185.0...290.0)
+        if screenGlass.start(
+            catSlot: cat.slotIndex,
+            skin: cat.skin,
+            accessory: cat.accessory,
+            customSkin: cat.customSkin,
+            screen: targetScreen
+        ) {
+            rebuildMenu()
+        }
+    }
+
+    private func computeNightWarmthTarget() -> Float {
+        switch nightGlowMode {
+        case "on":
+            return 1.0
+        case "off":
+            return 0.0
+        default:
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            let hour = comps.hour ?? 12
+            let minute = comps.minute ?? 0
+            let isLateNight = (hour > 21) || (hour == 21 && minute >= 30) || (hour < 5) || (hour == 5 && minute < 30)
+            return isLateNight ? 1.0 : 0.0
+        }
+    }
+
+    // MARK: - Wave 7: Fish Tug-of-War, Spider Cat & Micro-Weather
+
+    private func weatherMenuOptions() -> [(String, String)] {
+        return [
+            ("off", T("关闭", "Off")),
+            ("rain", T("☔ 小雨打伞", "☔ Rain & Umbrella")),
+            ("snow", T("❄️ 轻雪留印", "❄️ Snow & Paw Prints")),
+            ("firefly", T("✨ 萤火虫", "✨ Fireflies")),
+            ("auto", T("🌙 自动（深夜萤火虫）", "🌙 Auto (Night Fireflies)"))
+        ]
+    }
+
+    private func setWeatherMode(_ mode: String) {
+        let valid: String
+        switch mode {
+        case "rain", "snow", "firefly", "auto":
+            valid = mode
+        default:
+            valid = "off"
+        }
+        weatherMode = valid
+        if valid == "off" {
+            weatherOverlay.hideImmediate()
+        }
+        saveSettings()
+        rebuildMenu()
+    }
+
+    private func toggleFishTug() {
+        if fishTug.isActive {
+            stopFishTug()
+            return
+        }
+        startFishTugShow(ambient: false)
+    }
+
+    private func startFishTugShow(ambient: Bool) {
+        guard !hiddenForFullscreen, !fishTug.isActive else { return }
+        if paused {
+            if ambient { return }
+            paused = false
+            applyHostVisibility()
+        }
+        if treatStick.isActive { putAwayCatTreat(popOut: false, skipMenuRebuild: true) }
+        if laserDot.isActive { stopLaserMode(confused: false, skipMenuRebuild: true) }
+        if yarnBall.isActive { stopYarnBall(immediate: true, skipMenuRebuild: true) }
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        primaryCat?.cancelSpiderRighting(snapInside: true)
+        partnerCat?.cancelSpiderRighting(snapInside: true)
+        primaryCat?.clearClipCarry()
+        partnerCat?.clearClipCarry()
+        cancelSocialSkit()
+        leftDown = false
+        dragAccumDist = 0
+
+        let refPt = primaryCat.isVisible
+            ? NSPoint(x: primaryCat.catX, y: primaryCat.catY)
+            : NSEvent.mouseLocation
+        let work = primaryCat.screenContainingOrNearest(refPt)?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let isDual = dualCatEnabled && partnerCat.isVisible
+        fishTugIsDual = isDual
+        if isDual {
+            fishTugLeftSlot = (primaryCat.catX <= partnerCat.catX) ? 0 : 1
+        } else {
+            fishTugLeftSlot = 0
+        }
+        fishTugPhase = 1
+        fishTugPhaseTimer = 0
+        fishTugEggFired = false
+
+        fishTug.dropFish(near: refPt, work: work, scale: scale)
+        primaryCat.enterFishTugMode(fishPoint: fishTug.fishPoint, isDual: isDual, leftSlot: fishTugLeftSlot)
+        if isDual {
+            partnerCat.enterFishTugMode(fishPoint: fishTug.fishPoint, isDual: true, leftSlot: fishTugLeftSlot)
+        }
+        catBox.setInteractiveBlocked(true)
+        syncCatBoxZOrder()
+        rebuildMenu()
+    }
+
+    private func updateFishTugTimeline(dt: CGFloat) {
+        fishTugPhaseTimer += dt
+
+        let leftCat: CatActor = (fishTugLeftSlot == 0) ? primaryCat : partnerCat
+        let rightCat: CatActor = (fishTugLeftSlot == 0) ? partnerCat : primaryCat
+        let leftMouth = fishTugIsDual
+            ? NSPoint(x: leftCat.catX + 26.0 * scale, y: leftCat.catY + leftCat.pounceArcLift + 4.0 * scale)
+            : NSPoint(x: primaryCat.catX + 16.0 * scale, y: primaryCat.catY + primaryCat.pounceArcLift + 12.0 * scale)
+        let rightMouth = NSPoint(x: rightCat.catX - 26.0 * scale, y: rightCat.catY + rightCat.pounceArcLift + 4.0 * scale)
+        let singleMouth = NSPoint(x: primaryCat.catX + 14.0 * scale, y: primaryCat.catY + primaryCat.pounceArcLift + 12.0 * scale)
+
+        switch fishTugPhase {
+        case 1:
+            fishTug.update(dt: dt)
+            let pReady = primaryCat.isNearFishTugTarget(fishPoint: fishTug.fishPoint, isDual: fishTugIsDual, leftSlot: fishTugLeftSlot)
+            let sReady = !fishTugIsDual || partnerCat.isNearFishTugTarget(fishPoint: fishTug.fishPoint, isDual: true, leftSlot: fishTugLeftSlot)
+            if (fishTug.hasLanded && pReady && sReady) || fishTugPhaseTimer >= 2.0 {
+                fishTugPhaseTimer = 0
+                if fishTugIsDual {
+                    fishTugPhase = 2
+                    fishTug.beginTug(at: NSPoint(x: fishTug.fishPoint.x, y: fishTug.floorY))
+                } else {
+                    fishTugPhase = 5
+                    fishTug.beginSingleShow(at: singleMouth)
+                }
+            }
+        case 2:
+            fishTug.update(dt: dt)
+            if fishTugPhaseTimer >= 2.1 {
+                // "啪!" Snap into two halves!
+                let snapPt = NSPoint(x: fishTug.fishPoint.x, y: fishTug.floorY + 12.0 * scale)
+                fishTugPhase = 3
+                fishTugPhaseTimer = 0
+                fishTug.beginSplitChew(snapCenter: snapPt, leftMouth: leftMouth, rightMouth: rightMouth, duration: 1.2, startShrinking: false)
+                if !fishTugEggFired {
+                    fishTugEggFired = true
+                    discoverEgg("FishTugOfWar")
+                }
+            }
+        case 3:
+            fishTug.update(dt: dt, leftMouth: leftMouth, rightMouth: rightMouth)
+            if fishTugPhaseTimer >= 0.55 {
+                fishTugPhase = 4
+                fishTugPhaseTimer = 0
+                fishTug.startSplitShrinking(duration: 1.2)
+                if soundEnabled { CatSound.shared.playPurr() }
+            }
+        case 4:
+            fishTug.update(dt: dt, leftMouth: leftMouth, rightMouth: rightMouth)
+            if fishTugPhaseTimer >= 1.2 {
+                let wasDual = fishTugIsDual
+                stopFishTug()
+                primaryCat.triggerState(.purr, duration: 0.95)
+                if wasDual && partnerCat.isVisible {
+                    partnerCat.triggerState(.purr, duration: 0.95)
+                }
+            }
+        case 5:
+            fishTug.update(dt: dt, singleMouth: singleMouth)
+            if fishTugPhaseTimer >= 1.0 {
+                fishTugPhase = 6
+                fishTugPhaseTimer = 0
+                fishTug.beginSingleChew(at: singleMouth, duration: 1.2)
+                if soundEnabled { CatSound.shared.playPurr() }
+            }
+        case 6:
+            fishTug.update(dt: dt, singleMouth: singleMouth)
+            if fishTugPhaseTimer >= 1.2 {
+                if !fishTugEggFired {
+                    fishTugEggFired = true
+                    discoverEgg("FishTugOfWar")
+                }
+                stopFishTug()
+                primaryCat.triggerState(.purr, duration: 0.95)
+            }
+        default:
+            stopFishTug()
+        }
+    }
+
+    private func stopFishTug(skipMenuRebuild: Bool = false) {
+        let wasActive = fishTug.isActive || fishTugPhase != 0
+        fishTugPhase = 0
+        fishTugPhaseTimer = 0
+        fishTugIsDual = false
+        fishTugEggFired = false
+        fishTug.hideImmediate()
+        primaryCat?.cancelFishTugMode()
+        partnerCat?.cancelFishTugMode()
+        guard wasActive else { return }
+        catBox.setInteractiveBlocked((treatStick.isActive && !treatStick.isPopping) || laserDot.isActive || yarnBall.isActive || fullClickThrough)
+        syncCatBoxZOrder()
+        if !skipMenuRebuild {
+            rebuildMenu()
+        }
+    }
+
+    private func triggerSpiderCat(preferredCat: CatActor? = nil) {
+        guard !hiddenForFullscreen else { return }
+        if paused {
+            paused = false
+            applyHostVisibility()
+            rebuildMenu()
+        }
+        if treatStick.isActive { putAwayCatTreat(popOut: false, skipMenuRebuild: true) }
+        if laserDot.isActive { stopLaserMode(confused: false, skipMenuRebuild: true) }
+        if yarnBall.isActive { stopYarnBall(immediate: true, skipMenuRebuild: true) }
+        if fishTug.isActive { stopFishTug(skipMenuRebuild: true) }
+        clipParcel.hideImmediate()
+        screenGlass.cancelImmediate()
+        primaryCat?.clearClipCarry()
+        partnerCat?.clearClipCarry()
+        cancelSocialSkit()
+
+        let chosen: CatActor?
+        if let pref = preferredCat, pref.isVisible && !pref.screenGlassHidden {
+            chosen = pref
+        } else if let p = primaryCat, p.isVisible && !p.screenGlassHidden && !p.isSpiderActive {
+            chosen = p
+        } else if dualCatEnabled, let s = partnerCat, s.isVisible && !s.screenGlassHidden && !s.isSpiderActive {
+            chosen = s
+        } else {
+            chosen = nil
+        }
+        guard let cat = chosen else { return }
+        let scr = cat.screenContainingOrNearest(NSPoint(x: cat.catX, y: cat.catY)) ?? NSScreen.main
+        let vis = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Prefer nearest vertical wall edge for organic movement
+        let side: CGFloat = (cat.catX >= vis.midX) ? 1.0 : -1.0
+        _ = cat.triggerSpiderRighting(side: side, work: vis)
+        spiderCooldown = CGFloat.random(in: 250.0...380.0)
+    }
+
+    private func setAccessory(_ a: CatAccessory) {
+        _ = unlockOrSelectAccessory(a, isPartner: false)
     }
 
     private func selectCustomSkin(_ entry: CustomSkinEntry, silent: Bool) {
         guard let loaded = CustomSkinPack.load(entry: entry) else { return }
-        resetLiquidAndCrushState()
-        paperCatDirty = true
         customSkin = loaded
         savedCustomSkinName = loaded.name
+        syncAllCatSettings()
         updateStatusIcon()
         rebuildMenu()
         if !silent {
             saveSettings()
-            triggerState(.meow, duration: 0.9)
-            meowBubbleTimer = 0.9
-            if soundEnabled { CatSound.shared.playMeow(volumeScalar: lastVolumeScalar, customWavURL: loaded.customMeowWavURL) }
+            primaryCat.notifyVolumeMeow(volumeScalar: lastVolumeScalar, delay: 0, playSound: true)
         }
     }
 
     private func setPersonality(_ p: CatPersonality) {
-        resetLiquidAndCrushState()
+        cancelSocialSkit()
         personality = p
-        shooPhase = 0
-        perchPhase = 0
-        windowAnchor.detach()
-        lockedWorkArea = nil
-        pouncePhase = 0
-        pounceArcLift = 0
-        pounceTeaseAccum = 0
-        moodIgnoreTimer = 0
-        chasePendingTime = 0
-        wasCursorOnCat = false
-        zoomiesCooldown = 5.5
-        zoomiesActiveTimer = 0
-        isExhausted = false
-        stamina = max(stamina, 0.7)
-        rollAllBehaviorBudgets()
-        switch p {
-        case .aloof:
-            aloofRejectPet = true; isChasing = false
-            triggerState(.sit, duration: 1.4)
-        case .clingy:
-            triggerState(.purr, duration: 1.5)
-            if soundEnabled { CatSound.shared.playPurr() }
-        case .lazy:
-            isChasing = false
-            triggerState(.lieDown, duration: 1.8)
-        case .chaotic:
-            rollVel = 560
-            triggerState(.roll, duration: 0.85)
-        case .curious:
-            triggerState(.wakeUp, duration: 0.55)
+        syncAllCatSettings()
+        primaryCat.applyPersonality(p)
+        if dualCatEnabled && partnerCat.isVisible && partnerPersonalityOverride == nil {
+            let resolvedPartner = CatActor.resolvePartnerPersonality(mainPersonality: p, overrideRaw: nil)
+            partnerCat.applyPersonality(resolvedPartner)
         }
         saveSettings()
         rebuildMenu()
@@ -5009,15 +2975,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setFollowMode(_ m: FollowMode) {
         followMode = m
+        syncAllCatSettings()
         saveSettings()
         rebuildMenu()
     }
 
     private func setScale(_ sc: CGFloat) {
         scale = sc
-        paperCatDirty = true
-        let work = resolveWorkArea(fallbackCursor: NSEvent.mouseLocation)
-        reconcileLockedTargets(work: work, screenLost: false)
+        syncAllCatSettings()
+        saveSettings()
+        rebuildMenu()
+    }
+
+    private func setDualCatEnabled(_ enabled: Bool) {
+        if fishTug.isActive {
+            stopFishTug(skipMenuRebuild: true)
+        }
+        primaryCat.cancelSpiderRighting(snapInside: true)
+        partnerCat.cancelSpiderRighting(snapInside: true)
+        dualCatEnabled = enabled
+        cancelSocialSkit()
+        syncPartnerVisibility()
+        if enabled && treatStick.isActive && !treatStick.isPopping && partnerCat.isVisible {
+            partnerCat.enterTreatMode(nozzle: treatStick.nozzlePoint, isDual: true)
+        }
+        if enabled && laserDot.isActive && partnerCat.isVisible {
+            partnerCat.enterLaserMode(dotPoint: laserDot.dotPoint, isDual: true)
+        }
+        if enabled && yarnBall.isActive && !yarnBall.isFadingOut && partnerCat.isVisible {
+            partnerCat.enterYarnMode(ballPoint: yarnBall.ballPoint, isDual: true)
+        }
         saveSettings()
         rebuildMenu()
     }
@@ -5459,13 +3446,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let lang = d.string(forKey: "lang") { isChinese = (lang != "en") }
         if d.object(forKey: "sound") != nil { soundEnabled = d.bool(forKey: "sound") }
         if d.object(forKey: "keyboard") != nil { keyboardEnabled = d.bool(forKey: "keyboard") }
+        if d.object(forKey: "music_vibe_enabled") != nil { musicVibeEnabled = d.bool(forKey: "music_vibe_enabled") }
         if d.object(forKey: "fatigue") != nil { fatigueEnabled = d.bool(forKey: "fatigue") }
         if d.object(forKey: "dual_cat") != nil { dualCatEnabled = d.bool(forKey: "dual_cat") }
         if let ps = d.string(forKey: "partner_skin"), !ps.isEmpty { partnerSkinOverride = ps } else { partnerSkinOverride = nil }
+        if let ppo = d.string(forKey: "partner_personality"), !ppo.isEmpty, ppo != "auto" { partnerPersonalityOverride = ppo } else { partnerPersonalityOverride = nil }
+        if let pac = d.string(forKey: "partner_accessory"), let parsedPA = CatAccessory(rawValue: pac) { partnerAccessory = parsedPA } else { partnerAccessory = .none }
         if d.object(forKey: "window_perch") != nil { perchEnabled = d.bool(forKey: "window_perch") }
+        if d.object(forKey: "cat_bed_enabled") != nil {
+            catBoxEnabled = d.bool(forKey: "cat_bed_enabled")
+        } else if d.object(forKey: "cat_box_enabled") != nil {
+            catBoxEnabled = d.bool(forKey: "cat_box_enabled")
+        }
+        if d.object(forKey: "cat_bed_x_ratio") != nil {
+            catBoxXRatio = CGFloat(max(0.04, min(0.96, d.double(forKey: "cat_bed_x_ratio"))))
+        } else if d.object(forKey: "cat_box_x_ratio") != nil {
+            catBoxXRatio = CGFloat(max(0.04, min(0.96, d.double(forKey: "cat_box_x_ratio"))))
+        }
+        if let rawBedSkin = d.string(forKey: "cat_bed_skin"), let parsedSkin = CatBedSkin(rawValue: rawBedSkin) {
+            catBedSkin = parsedSkin
+        } else {
+            catBedSkin = .cloudCushion
+        }
+        if let rawBedLayout = d.string(forKey: "cat_bed_layout"), let parsedLayout = CatBedLayout(rawValue: rawBedLayout) {
+            catBedLayout = parsedLayout
+        } else {
+            catBedLayout = .auto
+        }
+        if let unlockedBedsRaw = d.string(forKey: "unlocked_bed_skins"), !unlockedBedsRaw.isEmpty {
+            var set = Set(unlockedBedsRaw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { CatBedSkin(rawValue: $0) != nil })
+            set.insert(CatBedSkin.cloudCushion.rawValue)
+            unlockedBedSkins = set
+        } else {
+            unlockedBedSkins = [CatBedSkin.cloudCushion.rawValue]
+        }
+        if !isBedSkinUnlocked(catBedSkin) {
+            catBedSkin = .cloudCushion
+        }
+        if let ng = d.string(forKey: "night_glow_mode"), (ng == "auto" || ng == "on" || ng == "off") {
+            nightGlowMode = ng
+        } else {
+            nightGlowMode = "auto"
+        }
+        if let wm = d.string(forKey: "weather_mode"), (wm == "off" || wm == "rain" || wm == "snow" || wm == "firefly" || wm == "auto") {
+            weatherMode = wm
+        } else {
+            weatherMode = "off"
+        }
+        nightWarmth = computeNightWarmthTarget()
         if d.object(forKey: "shoo_enabled") != nil { shooEnabled = d.bool(forKey: "shoo_enabled") }
         if d.object(forKey: "autohide_fullscreen") != nil { autoHideFullscreen = d.bool(forKey: "autohide_fullscreen") }
         if d.object(forKey: "fullClickThrough") != nil { fullClickThrough = d.bool(forKey: "fullClickThrough") }
+        if d.object(forKey: "auto_big_eggs_enabled") != nil { autoBigEggsEnabled = d.bool(forKey: "auto_big_eggs_enabled") }
         if d.object(forKey: "bones") != nil { showBones = d.bool(forKey: "bones") }
         let sc = d.double(forKey: "scale")
         if sc >= 0.5 && sc <= 1.5 { scale = CGFloat(sc) }
@@ -5477,6 +3509,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else if sk == "black" || sk == "smoke" { skin = .darkTabby; savedCustomSkinName = nil }
             else if sk.hasPrefix("custom:") { savedCustomSkinName = String(sk.dropFirst(7)) }
             else { skin = .siamese; savedCustomSkinName = nil }
+        }
+        if let unlockedRaw = d.string(forKey: "unlocked_accessories"), !unlockedRaw.isEmpty {
+            unlockedAccessories = Set(unlockedRaw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        } else {
+            unlockedAccessories = []
+        }
+        if !isAccessoryUnlocked(accessory) {
+            accessory = .none
+        }
+        if !isAccessoryUnlocked(partnerAccessory) {
+            partnerAccessory = .none
+        }
+        if let eggsRaw = d.string(forKey: "discovered_eggs"), !eggsRaw.isEmpty {
+            discoveredEggs = Set(eggsRaw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { Self.allEggIds.contains($0) })
+        } else {
+            discoveredEggs = []
+        }
+        let today = Self.todayDateString()
+        if d.object(forKey: "fish_treats") == nil {
+            fishTreats = 12
+            lastDailyFishDate = today
+            d.set(fishTreats, forKey: "fish_treats")
+            d.set(lastDailyFishDate, forKey: "last_daily_fish_date")
+        } else {
+            fishTreats = max(0, d.integer(forKey: "fish_treats"))
+            let savedDate = d.string(forKey: "last_daily_fish_date") ?? ""
+            if savedDate != today {
+                fishTreats += 5
+                lastDailyFishDate = today
+                d.set(fishTreats, forKey: "fish_treats")
+                d.set(lastDailyFishDate, forKey: "last_daily_fish_date")
+            } else {
+                lastDailyFishDate = savedDate
+            }
         }
     }
 
@@ -5490,15 +3556,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         d.set(accessory.rawValue, forKey: "accessory")
         d.set(soundEnabled, forKey: "sound")
         d.set(keyboardEnabled, forKey: "keyboard")
+        d.set(musicVibeEnabled, forKey: "music_vibe_enabled")
         d.set(fatigueEnabled, forKey: "fatigue")
         d.set(dualCatEnabled, forKey: "dual_cat")
         d.set(partnerSkinOverride ?? "", forKey: "partner_skin")
+        d.set(partnerPersonalityOverride ?? "auto", forKey: "partner_personality")
+        d.set(partnerAccessory.rawValue, forKey: "partner_accessory")
         d.set(perchEnabled, forKey: "window_perch")
+        d.set(catBoxEnabled, forKey: "cat_bed_enabled")
+        d.set(Double(catBoxXRatio), forKey: "cat_bed_x_ratio")
+        d.set(catBedSkin.rawValue, forKey: "cat_bed_skin")
+        d.set(catBedLayout.rawValue, forKey: "cat_bed_layout")
+        d.set(Array(unlockedBedSkins).sorted().joined(separator: ","), forKey: "unlocked_bed_skins")
+        d.set(nightGlowMode, forKey: "night_glow_mode")
+        d.set(weatherMode, forKey: "weather_mode")
         d.set(shooEnabled, forKey: "shoo_enabled")
         d.set(autoHideFullscreen, forKey: "autohide_fullscreen")
         d.set(fullClickThrough, forKey: "fullClickThrough")
+        d.set(autoBigEggsEnabled, forKey: "auto_big_eggs_enabled")
         d.set(showBones, forKey: "bones")
         d.set(isChinese ? "zh" : "en", forKey: "lang")
+        d.set(fishTreats, forKey: "fish_treats")
+        d.set(Array(unlockedAccessories).sorted().joined(separator: ","), forKey: "unlocked_accessories")
+        d.set(Array(discoveredEggs).sorted().joined(separator: ","), forKey: "discovered_eggs")
+        d.set(lastDailyFishDate, forKey: "last_daily_fish_date")
     }
 }
 

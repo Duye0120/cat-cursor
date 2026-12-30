@@ -242,7 +242,8 @@ namespace CatCursorApp
                 (sc.Pelvis.X + sc.Head.X) * 0.5f,
                 (sc.Pelvis.Y + sc.Head.Y) * 0.5f + 2f,
                 (sc.Pelvis.Z + sc.Head.Z) * 0.5f);
-            sc.BoundRadius = 76f + Clamp(pose.LiquidMelt, 0f, 1f) * 16f;
+            float topAccPad = (accessory == CatAccessory.Tangerine || accessory == CatAccessory.Crown || accessory == CatAccessory.Headphones) ? 10f : 0f;
+            sc.BoundRadius = 76f + Clamp(pose.LiquidMelt, 0f, 1f) * 16f + topAccPad;
             return sc;
         }
 
@@ -384,8 +385,102 @@ namespace CatCursorApp
                     float dLobeR = SdRoundCone(p, bowC, bowC - sc.BodyR * 8.4f + sc.BodyU * 1.4f - sc.BodyF * 1.0f, 2.0f, 4.4f);
                     float dKnot = SdSphere(p, bowC + sc.BodyF * 1.1f, 3.0f);
                     dAcc = Math.Min(dRib, Math.Min(dKnot, Math.Min(dLobeL, dLobeR)));
-                    accMat = 9;
+                    accMat = 15;
                 }
+                else if (sc.Accessory == CatAccessory.Tangerine)
+                {
+                    float hyS = hly + hsq * 2.0f;
+                    float dOrange = SdEllipsoidLocal(hlx, hyS - 19.2f, hlz - 1.2f, 7.6f, 5.9f, 7.6f);
+                    Vec3 hlV = new Vec3(hlx, hyS, hlz);
+                    float dStem = SdRoundCone(hlV, new Vec3(0f, 24.4f, 1.2f), new Vec3(0.4f, 27.6f, 1.4f), 1.05f, 0.85f);
+                    float lpx = hlx - 3.6f;
+                    float lpy = hyS - 26.8f;
+                    float rx = lpx * 0.887f + lpy * 0.462f;
+                    float ry = -lpx * 0.462f + lpy * 0.887f;
+                    float dLeaf = SdEllipsoidLocal(rx, ry, hlz - 1.3f, 4.1f, 0.95f, 2.15f);
+                    dAcc = dOrange; accMat = 9;
+                    if (dStem < dAcc) { dAcc = dStem; accMat = 10; }
+                    if (dLeaf < dAcc) { dAcc = dLeaf; accMat = 11; }
+                }
+                else if (sc.Accessory == CatAccessory.Crown)
+                {
+                    float hyS = hly + hsq * 2.0f;
+                    float qx = hlx - 2.4f;
+                    float qy = hyS - 18.2f;
+                    float kz = hlz - 1.8f;
+                    float kx = qx * 0.987f + qy * 0.159f;
+                    float ky = -qx * 0.159f + qy * 0.987f;
+                    Vec3 kv = new Vec3(kx, ky, kz);
+                    float rXZ = (float)Math.Sqrt(kx * kx + kz * kz) - 8.2f;
+                    float dBand = (float)Math.Sqrt(rXZ * rXZ + (ky * 0.78f) * (ky * 0.78f)) - 1.85f;
+                    float dSp = Math.Min(SdRoundCone(kv, new Vec3(0f, 1.4f, 8.2f), new Vec3(0f, 7.6f, 9.4f), 2.35f, 0.85f), SdSphere(kv, new Vec3(0f, 7.6f, 9.4f), 1.15f));
+                    dSp = Math.Min(dSp, Math.Min(SdRoundCone(kv, new Vec3(7.799f, 1.4f, 2.534f), new Vec3(8.940f, 7.6f, 2.905f), 2.35f, 0.85f), SdSphere(kv, new Vec3(8.940f, 7.6f, 2.905f), 1.15f)));
+                    dSp = Math.Min(dSp, Math.Min(SdRoundCone(kv, new Vec3(4.820f, 1.4f, -6.634f), new Vec3(5.525f, 7.6f, -7.605f), 2.35f, 0.85f), SdSphere(kv, new Vec3(5.525f, 7.6f, -7.605f), 1.15f)));
+                    dSp = Math.Min(dSp, Math.Min(SdRoundCone(kv, new Vec3(-4.820f, 1.4f, -6.634f), new Vec3(-5.525f, 7.6f, -7.605f), 2.35f, 0.85f), SdSphere(kv, new Vec3(-5.525f, 7.6f, -7.605f), 1.15f)));
+                    dSp = Math.Min(dSp, Math.Min(SdRoundCone(kv, new Vec3(-7.799f, 1.4f, 2.534f), new Vec3(-8.940f, 7.6f, 2.905f), 2.35f, 0.85f), SdSphere(kv, new Vec3(-8.940f, 7.6f, 2.905f), 1.15f)));
+                    float dGold = Math.Min(dBand, dSp);
+                    float dGem = SdSphere(kv, new Vec3(0f, 0.9f, 10.1f), 1.85f);
+                    if (dGem < dGold) { dAcc = dGem; accMat = 13; }
+                    else { dAcc = dGold; accMat = 12; }
+                }
+                else if (sc.Accessory == CatAccessory.Headphones)
+                {
+                    float hyS = hly + hsq * 2.0f;
+                    float bx = hlx / 22.8f;
+                    float by = (hyS - 1.0f) / 20.6f;
+                    float br = (float)Math.Sqrt(bx * bx + by * by);
+                    float dr = (br - 1.0f) * 21.0f;
+                    float dz = (hlz + 0.5f) * 0.72f;
+                    float dArc = (float)Math.Sqrt(dr * dr + dz * dz) - 2.35f;
+                    dArc = Math.Max(dArc, 0.2f - hyS);
+                    float absX = Math.Abs(hlx);
+                    float ecy = hyS + 0.2f;
+                    float ecz = hlz + 0.5f;
+                    float dCup = SdEllipsoidLocal(absX - 21.8f, ecy, ecz, 4.6f, 7.6f, 7.6f);
+                    float rCup = (float)Math.Sqrt(ecy * ecy + ecz * ecz) - 4.7f;
+                    float dRing = (float)Math.Sqrt(rCup * rCup + (absX - 25.3f) * (absX - 25.3f)) - 1.15f;
+                    float dHp = Math.Min(dArc, dCup);
+                    if (dRing < dHp) { dAcc = dRing; accMat = 9; }
+                    else { dAcc = dHp; accMat = 14; }
+                }
+            }
+
+            // Cute 3D pink tongue sticking out when licking treat stick (LickTreat)
+            float tOut = Clamp(sc.Pose.TongueOut, 0f, 1f);
+            if (tOut > 0.05f)
+            {
+                float tX = hlx;
+                float tY = (hly + hsq * 2.0f) + 6.9f + tOut * 1.8f;
+                float tZ = hlz - (17.2f + tOut * 2.8f);
+                float trY = tY * 0.92f + tZ * 0.39f;
+                float trZ = -tY * 0.39f + tZ * 0.92f;
+                float dTongue = SdEllipsoidLocal(tX, trY, trZ, 2.3f + tOut * 0.8f, 1.15f, 2.0f + tOut * 2.2f);
+                if (dTongue < dAcc) { dAcc = dTongue; accMat = 16; }
+            }
+
+            // True 3D SDF roasted mini dried fish held in mouth seam (Ctrl+C courier)
+            float mFish = Clamp(sc.Pose.MouthFish, 0f, 1f);
+            if (mFish > 0.04f)
+            {
+                float fs = 0.25f + 0.75f * mFish;
+                float fx0 = hlx;
+                float fy0 = (hly + hsq * 2.0f) + 7.3f;
+                float fz = hlz - 20.2f;
+                float fx = fx0 * 0.9903f + fy0 * 0.1392f;
+                float fy = -fx0 * 0.1392f + fy0 * 0.9903f;
+                float dFishBody = SdEllipsoidLocal(fx - 0.8f * fs, fy, fz, 7.4f * fs, 2.85f * fs, 2.45f * fs);
+                float dFishDorsal = SdEllipsoidLocal(fx - 0.4f * fs, fy - 2.45f * fs, fz, 2.5f * fs, 1.25f * fs, 1.1f * fs);
+                float dFish = Smin(dFishBody, dFishDorsal, 0.9f * fs);
+                if (fx < -2.2f * fs)
+                {
+                    float tx = fx + 7.2f * fs;
+                    float tyU = fy - 1.75f * fs;
+                    float tyL = fy + 1.75f * fs;
+                    float dTailU = SdEllipsoidLocal(tx * 0.8480f - tyU * 0.5299f, tx * 0.5299f + tyU * 0.8480f, fz, 3.6f * fs, 1.45f * fs, 1.15f * fs);
+                    float dTailL = SdEllipsoidLocal(tx * 0.8480f + tyL * 0.5299f, -tx * 0.5299f + tyL * 0.8480f, fz, 3.6f * fs, 1.45f * fs, 1.15f * fs);
+                    dFish = Smin(dFish, Math.Min(dTailU, dTailL), 1.0f * fs);
+                }
+                if (dFish < dAcc) { dAcc = dFish; accMat = 17; }
             }
 
             if (dAcc < d)
@@ -500,8 +595,84 @@ namespace CatCursorApp
                         rimR = 1.0f; rimG = 0.90f; rimB = 0.72f; rimStrength = 0.44f; diffBoost = 0.34f; specStr = 0.50f;
                     }
                 }
+                else if (matId == 9)
+                {
+                    // Vibrant tangerine orange & headphone accent ring (#FF8C1A)
+                    cr = 0.99f; cg = 0.549f; cb = 0.102f;
+                    rimR = 1.0f; rimG = 0.84f; rimB = 0.52f; rimStrength = 0.34f; diffBoost = 0.30f; specStr = 0.24f;
+                }
+                else if (matId == 10)
+                {
+                    // Short brown tangerine stem (#5C3B1E)
+                    cr = 0.361f; cg = 0.231f; cb = 0.118f;
+                    rimR = 0.62f; rimG = 0.48f; rimB = 0.34f; rimStrength = 0.18f; diffBoost = 0.22f; specStr = 0.05f;
+                }
+                else if (matId == 11)
+                {
+                    // Tender green leaf (#47B856)
+                    cr = 0.278f; cg = 0.722f; cb = 0.337f;
+                    rimR = 0.74f; rimG = 0.96f; rimB = 0.70f; rimStrength = 0.28f; diffBoost = 0.28f; specStr = 0.16f;
+                }
+                else if (matId == 12)
+                {
+                    // Warm royal gold crown (#F6C84C)
+                    cr = 0.965f; cg = 0.784f; cb = 0.298f;
+                    rimR = 1.0f; rimG = 0.95f; rimB = 0.72f; rimStrength = 0.48f; diffBoost = 0.34f; specStr = 0.60f;
+                }
+                else if (matId == 13)
+                {
+                    // Mini ruby gem (#E83B55)
+                    cr = 0.910f; cg = 0.231f; cb = 0.333f;
+                    rimR = 1.0f; rimG = 0.68f; rimB = 0.74f; rimStrength = 0.42f; diffBoost = 0.30f; specStr = 0.72f;
+                }
+                else if (matId == 14)
+                {
+                    // Matte charcoal headphones (#2B2E35)
+                    cr = 0.169f; cg = 0.180f; cb = 0.208f;
+                    rimR = 0.56f; rimG = 0.60f; rimB = 0.68f; rimStrength = 0.34f; diffBoost = 0.24f; specStr = 0.22f;
+                }
+                else if (matId == 16)
+                {
+                    // Cute plump pink tongue (#FF8DA8) with wet soft highlight
+                    float centerSoft = SmoothStep(2.4f, 0.2f, Math.Abs(hlx)) * 0.08f;
+                    cr = 1.0f; cg = 0.553f + centerSoft; cb = 0.659f + centerSoft;
+                    rimR = 1.0f; rimG = 0.84f; rimB = 0.88f; rimStrength = 0.32f; diffBoost = 0.32f; specStr = 0.42f;
+                }
+                else if (matId == 17)
+                {
+                    float mFishS = Clamp(sc.Pose.MouthFish, 0f, 1f);
+                    float fsS = 0.25f + 0.75f * mFishS;
+                    float hsqS = Clamp(sc.Pose.HeadSquash, 0f, 1f);
+                    float fx0S = hlx;
+                    float fy0S = (hly + hsqS * 2.0f) + 7.3f;
+                    float fzS = hlz - 20.2f;
+                    float fxS = fx0S * 0.9903f + fy0S * 0.1392f;
+                    float fyS = -fx0S * 0.1392f + fy0S * 0.9903f;
+                    float bellyT = SmoothStep(1.8f * fsS, -1.9f * fsS, fyS);
+                    cr = 0.95f + (0.99f - 0.95f) * bellyT;
+                    cg = 0.66f + (0.93f - 0.66f) * bellyT;
+                    cb = 0.22f + (0.80f - 0.22f) * bellyT;
+                    float tailT = SmoothStep(-3.8f * fsS, -6.6f * fsS, fxS);
+                    float dorsalT = SmoothStep(1.4f * fsS, 2.5f * fsS, fyS);
+                    float honeyT = Clamp(tailT + dorsalT * 0.65f, 0f, 1f);
+                    cr += (0.86f - cr) * honeyT;
+                    cg += (0.50f - cg) * honeyT;
+                    cb += (0.16f - cb) * honeyT;
+                    float edx = fxS - 5.1f * fsS;
+                    float edy = fyS - 0.55f * fsS;
+                    float eyeD = (float)Math.Sqrt(edx * edx + edy * edy);
+                    if (Math.Abs(fzS) > 0.6f * fsS)
+                    {
+                        float eyeM = SmoothStep(1.0f * fsS, 0.58f * fsS, eyeD);
+                        cr += (0.16f - cr) * eyeM;
+                        cg += (0.09f - cg) * eyeM;
+                        cb += (0.05f - cb) * eyeM;
+                    }
+                    rimR = 1.0f; rimG = 0.94f; rimB = 0.76f; rimStrength = 0.34f; diffBoost = 0.30f; specStr = 0.26f;
+                }
                 else
                 {
+                    // Sakura pink bow (matId == 15)
                     cr = 0.96f; cg = 0.56f; cb = 0.70f;
                     rimR = 1.0f; rimG = 0.86f; rimB = 0.91f; rimStrength = 0.30f; diffBoost = 0.28f; specStr = 0.16f;
                 }
@@ -638,6 +809,18 @@ namespace CatCursorApp
                 float spec = (float)Math.Pow(Clamp(Vec3.Dot(n, halfV), 0f, 1f), 28.0) * specStr;
                 r += 1.0f * spec; g += 0.98f * spec; b += 0.94f * spec;
             }
+            float nw = Clamp(sc.Pose.NightWarmth, 0f, 1f);
+            if (nw > 0.001f)
+            {
+                Vec3 lampDir = new Vec3(0.75f, 0.35f, 0.55f).Normalized();
+                float lampNdl = Clamp(Vec3.Dot(n, lampDir), 0f, 1f);
+                float lampRim = (float)Math.Pow(1f - ndv, 2.2) * (0.28f + 0.72f * lampNdl);
+                float tintW = nw * 0.24f;
+                float rimW = lampRim * 0.34f * nw;
+                r += (r * 1.03f - r) * tintW + 1.00f * rimW;
+                g += (g * 0.96f - g) * tintW + 0.74f * rimW;
+                b += (b * 0.86f - b) * tintW + 0.42f * rimW;
+            }
 
             // =================================================================
             // True 3D Surface-Projected Face (Jewel Eyes, Nose, :3 Smile, Spinner)
@@ -738,7 +921,7 @@ namespace CatCursorApp
                         b += (0.18f + 0.36f * tongue - b) * mm;
                     }
                 }
-                else
+                if (sc.Pose.MouthOpen <= 0.12f || sc.Pose.MouthFish > 0.05f)
                 {
                     float nx = Math.Abs(noseX) / (2.05f + Clamp(noseY * 0.32f, 0f, 1f) * 0.65f);
                     float ny = (noseY - 0.15f) / 1.35f;
@@ -751,6 +934,9 @@ namespace CatCursorApp
                         nr += (0.45f - nr) * glint; ng += (0.38f - ng) * glint; nb += (0.38f - nb) * glint;
                         r += (nr - r) * nm; g += (ng - g) * nm; b += (nb - b) * nm;
                     }
+                }
+                if (sc.Pose.MouthOpen <= 0.12f)
+                {
                     float mvx = Math.Abs(noseX) - 1.55f;
                     float mvy = noseY + 2.05f;
                     float mouthArc = Math.Abs((float)Math.Sqrt(mvx * mvx + mvy * mvy) - 1.65f);
@@ -840,7 +1026,8 @@ namespace CatCursorApp
                 || pose.FxMeow > 0.05f
                 || pose.FxSweat > 0.05f
                 || pose.FxButterfly > 0.05f
-                || pose.FxAngry > 0.05f;
+                || pose.FxAngry > 0.05f
+                || pose.FxTurbo > 0.05f;
         }
 
         public static unsafe void RenderToBuffer(
@@ -883,8 +1070,9 @@ namespace CatCursorApp
             float bcSx = cx + sc.BoundCenter.X * s;
             float bcSy = groundCy - (sc.BoundCenter.Y * CosElev - sc.BoundCenter.Z * SinElev) * s;
             float padR = (sc.BoundRadius + 8f) * s;
-            int minX = Math.Max(0, (int)Math.Floor(bcSx - padR));
-            int maxX = Math.Min(w - 1, (int)Math.Ceiling(bcSx + padR));
+            float fishPad = (pose.MouthFish > 0.01f) ? (6f * s) : 0f;
+            int minX = Math.Max(0, (int)Math.Floor(bcSx - padR - fishPad));
+            int maxX = Math.Min(w - 1, (int)Math.Ceiling(bcSx + padR + fishPad));
             int minY = Math.Max(0, (int)Math.Floor(bcSy - padR));
             int maxY = Math.Min(h - 1, (int)Math.Ceiling(bcSy + padR + 22f * s));
 
@@ -1105,14 +1293,29 @@ namespace CatCursorApp
             return new PointF(cx + w.X * s, cy - (w.Y * CosElev - w.Z * SinElev) * s);
         }
 
+        public static PointF GetMouthScreenOffset(CatSkin skin, Pose3D pose, float baseYawDeg, float scale)
+        {
+            SdfScene sc = BuildScene(skin, pose, baseYawDeg, CatAccessory.None);
+            float s = scale * 0.95f;
+            Vec3 muzzle = sc.Head + sc.HeadF * 21.0f - sc.HeadU * 4.8f;
+            return new PointF(
+                muzzle.X * s,
+                32f * scale - (muzzle.Y * CosElev - muzzle.Z * SinElev) * s);
+        }
+
         public static void DrawFxAndBones(Graphics g, ref SdfScene sc, float cx, float cy, float s, bool showBones)
         {
             Pose3D pose = sc.Pose;
             PointF headP = Proj(sc.Head, cx, cy, s);
 
-            // 1. Paw impact comic rays & angry anime vein mark
+            // 1. Paw impact comic rays, turbo speed ticks & angry anime vein mark
             if (pose.FxImpactL > 0.05f) DrawImpactBurst(g, Proj(sc.FtL, cx, cy, s), pose.FxImpactL, s);
             if (pose.FxImpactR > 0.05f) DrawImpactBurst(g, Proj(sc.FtR, cx, cy, s), pose.FxImpactR, s);
+            if (pose.FxTurbo > 0.05f)
+            {
+                DrawTurboTicks(g, Proj(sc.FtL, cx, cy, s), -1f, pose.FxTurbo, pose.FxPhase, s);
+                DrawTurboTicks(g, Proj(sc.FtR, cx, cy, s), 1f, pose.FxTurbo, pose.FxPhase + 0.5f, s);
+            }
             if (pose.FxAngry > 0.05f) DrawAngryMark(g, headP.X + 22f * s, headP.Y - 22f * s, pose.FxAngry, pose.FxPhase, s);
 
             // 2. Floating golden hearts & purr vibration arcs
@@ -1370,6 +1573,25 @@ namespace CatCursorApp
                     float cx2 = x + ca * (rIn * 0.9f) + px * (rIn * 0.58f);
                     float cy2 = y + sa * (rIn * 0.9f) + py * (rIn * 0.58f);
                     g.DrawBezier(p, sx, sy, cx1, cy1, cx2, cy2, ex, ey);
+                }
+            }
+        }
+
+        private static void DrawTurboTicks(Graphics g, PointF pt, float side, float intensity, float fxPhase, float s)
+        {
+            int alpha = (int)Math.Max(0f, Math.Min(220f, 195f * intensity));
+            if (alpha < 10) return;
+            float flick = 0.72f + 0.28f * (float)Math.Sin(fxPhase * 28f);
+            using (Pen p = new Pen(Color.FromArgb(alpha, 245, 166, 72), Math.Max(1.2f, 1.6f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    float x0 = pt.X + side * (11f + i * 3.5f) * s;
+                    float y0 = pt.Y + (-9f + i * 5.2f) * s;
+                    float len = (5.5f + (i == 1 ? 2.5f : 0f)) * s * flick;
+                    float dx = side * len * 0.68f;
+                    float dy = -len * 0.74f;
+                    g.DrawLine(p, x0, y0, x0 + dx, y0 + dy);
                 }
             }
         }

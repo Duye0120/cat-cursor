@@ -14,92 +14,637 @@ namespace CatCursorApp
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "catcursor.ini");
         }
 
+        internal const int TreatStickCost = 2;
+        internal const int EggRewardFish = 3;
+
+        internal sealed class EggDef
+        {
+            public readonly string Id;
+            public readonly string TitleZh;
+            public readonly string TitleEn;
+            public readonly string CommentZh;
+            public readonly string CommentEn;
+            public readonly string HintZh;
+            public readonly string HintEn;
+            public EggDef(string id, string titleZh, string titleEn, string commentZh, string commentEn, string hintZh, string hintEn)
+            {
+                Id = id; TitleZh = titleZh; TitleEn = titleEn;
+                CommentZh = commentZh; CommentEn = commentEn;
+                HintZh = hintZh; HintEn = hintEn;
+            }
+        }
+
+        internal static readonly EggDef[] AllEggs = new EggDef[]
+        {
+            new EggDef("WindowMagnet", "抱上窗台", "Window Perch",
+                "被轻轻松松放上窗口顶栏啦", "Snapped right onto a window rim!",
+                "试试把小猫拎到窗口顶栏附近松手", "Drop the cat near a window titlebar"),
+            new EggDef("WindowPopUp", "托盘蹦床", "Trampoline Pop",
+                "把窗口往上猛推，弹飞猫猫啦！", "Shoved a window up and launched it!",
+                "趁小猫趴在窗上，把窗口向上快推", "Push a window fast upward while perched"),
+            new EggDef("LiquidPancake", "猫是液体", "Liquid Cat",
+                "挤到屏幕顶边就摊成猫饼啦", "Melted into a flat pancake at the rim!",
+                "把趴着小猫的窗口一直顶向屏幕顶部", "Squeeze a perched cat against top edge"),
+            new EggDef("PaperGameOver", "降维纸片", "Paper Mode",
+                "被压扁成 2D 纸片飘落，天使复活！", "Flattened to paper and revived with a halo!",
+                "继续猛顶窗口，把猫猫彻底压扁试试", "Keep crushing the window to trigger it"),
+            new EggDef("FlingBite", "惹毛咬一口", "Angry Chomp",
+                "甩飞主子，结果被追过来咬一口！", "Flung the cat — got chomped back!",
+                "猛甩载着小猫的窗口看看它会怎样", "Violently fling a window holding the cat"),
+            new EggDef("PortalHop", "空间小猫洞", "Portal Hop",
+                "咻——穿过远距离空间小猫洞！", "Whoosh! Dived through a desktop portal!",
+                "让小猫远距离跳去窗台或任务栏", "Send the cat far across the screen"),
+            new EggDef("TreatLick", "猫条哄主子", "Treat Time",
+                "一根猫条，呼噜呼噜全舔光！", "Creamy treat licked clean with purrs!",
+                "喂小猫一根猫条，等它把猫条舔完", "Feed a treat stick until it's finished"),
+            new EggDef("LaserHunt", "追光猎手", "Laser Hunter",
+                "小红点跑再快也逃不过猫爪！", "Chased the red dot like a tiny tiger!",
+                "打开激光笔逗猫，陪它多追一会儿", "Play with the red laser dot for a bit"),
+            new EggDef("CatBoxPlay", "温暖猫窝", "Cozy Cat Bed",
+                "拎回猫窝安心打盹，才是桌面的正确打开方式", "Tucked safely into a cozy corner bed!",
+                "拎起小猫放进角落猫窝，或点击猫窝与它互动", "Drop the cat into the corner bed, or click to play"),
+            new EggDef("EdgePeekaboo", "门框躲猫猫", "Edge Peek-a-Boo",
+                "假装没被发现，其实耳朵全露馅了", "Thought it hid well—ears gave it away!",
+                "把鼠标移向屏幕边缘偷偷探头的小猫", "Move your mouse toward a peeking cat at the edge"),
+            new EggDef("YarnBallSoccer", "桌面足球队", "Desktop Soccer",
+                "自己拍球自己追，两只猫能踢一整局", "Bat, chase, repeat—two cats play a full match!",
+                "从托盘或设置页扔出一颗毛线球陪它玩", "Toss a yarn ball from the tray or settings"),
+            new EggDef("MidnightCompanion", "深夜守夜人", "Night Watch",
+                "夜深了，暖暖台灯下还有我陪着你", "Late night, warm lamp, and a purring buddy.",
+                "在深夜时段或设置页开启深夜暖光氛围", "Play late at night or turn on Night Glow"),
+            new EggDef("ClipboardCourier", "代码搬运工", "Code Courier",
+                "复制时小猫嘴里横叼一条小鱼干替你搬运，粘贴时潇洒甩给你", "Carries a golden mini fish in its mouth on copy and tosses it on paste!",
+                "按下 Ctrl+C 再 Ctrl+V 让小猫叼着小鱼干替你搬运", "Press Ctrl+C then Ctrl+V to let the cat carry a mini fish"),
+            new EggDef("GlassBoop", "打破次元壁", "Glass Boop",
+                "哈一口白雾，再按上一枚粉嫩梅花印", "Steamed up the glass and stamped a rosy toe bean!",
+                "等待小猫贴近屏幕玻璃，或从菜单点贴贴屏幕", "Wait for the close-up or click Press to Screen"),
+            new EggDef("FishTugOfWar", "鱼干拔河赛", "Fish Tug-of-War",
+                "只要鱼干够大，两只猫能原地拔河扯两半", "One giant golden fish, two determined tug champions!",
+                "从托盘或猫窝右键扔出一条金色大鱼干", "Toss a golden fish from the tray or cat bed menu"),
+            new EggDef("SpiderRighting", "牛顿已下线", "Gravity Off",
+                "爬墙倒挂天花板，松爪空中 180° 优雅翻正", "Defied gravity, then nailed the 180° air-righting!",
+                "从托盘或猫窝右键触发蜘蛛猫爬墙翻正", "Trigger Spider Wall Climb from tray or bed menu")
+        };
+
+        internal static bool IsValidEggId(string eggId)
+        {
+            if (string.IsNullOrEmpty(eggId)) return false;
+            for (int i = 0; i < AllEggs.Length; i++)
+            {
+                if (string.Equals(AllEggs[i].Id, eggId, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        internal bool IsEggDiscovered(string eggId)
+        {
+            if (string.IsNullOrEmpty(eggId)) return false;
+            return HostRoot._discoveredEggs.Contains(eggId);
+        }
+
+        internal int DiscoveredEggCount { get { return HostRoot._discoveredEggs.Count; } }
+
+        internal bool DiscoverEgg(string eggId)
+        {
+            if (!IsValidEggId(eggId)) return false;
+            CatOverlayForm root = HostRoot;
+            if (root._discoveredEggs.Contains(eggId)) return false;
+            root._discoveredEggs.Add(eggId);
+            root._fishTreats += EggRewardFish;
+            root.SaveSettings();
+            root.RefreshFishUi(false);
+            return true;
+        }
+
+        internal static readonly CatAccessory[] AllAccessories = new CatAccessory[]
+        {
+            CatAccessory.None,
+            CatAccessory.BellCollar,
+            CatAccessory.Scarf,
+            CatAccessory.Sunglasses,
+            CatAccessory.PinkBow,
+            CatAccessory.Tangerine,
+            CatAccessory.Crown,
+            CatAccessory.Headphones
+        };
+
+        internal static int GetAccessoryPrice(CatAccessory acc)
+        {
+            if (acc == CatAccessory.Tangerine) return 8;
+            if (acc == CatAccessory.Crown) return 15;
+            if (acc == CatAccessory.Headphones) return 20;
+            return 0;
+        }
+
+        internal static bool ParseAccessory(string name, out CatAccessory acc)
+        {
+            if (string.Equals(name, "BellCollar", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.BellCollar; return true; }
+            if (string.Equals(name, "Scarf", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.Scarf; return true; }
+            if (string.Equals(name, "Sunglasses", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.Sunglasses; return true; }
+            if (string.Equals(name, "PinkBow", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.PinkBow; return true; }
+            if (string.Equals(name, "Tangerine", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.Tangerine; return true; }
+            if (string.Equals(name, "Crown", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.Crown; return true; }
+            if (string.Equals(name, "Headphones", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.Headphones; return true; }
+            if (string.Equals(name, "None", StringComparison.OrdinalIgnoreCase)) { acc = CatAccessory.None; return true; }
+            acc = CatAccessory.None;
+            return false;
+        }
+
+        internal bool IsAccessoryUnlocked(CatAccessory acc)
+        {
+            if (GetAccessoryPrice(acc) == 0) return true;
+            return HostRoot._unlockedAccessories.Contains(acc);
+        }
+
+        internal bool TryUnlockAccessory(CatAccessory acc)
+        {
+            CatOverlayForm root = HostRoot;
+            if (root.IsAccessoryUnlocked(acc)) return true;
+            int price = GetAccessoryPrice(acc);
+            if (root._fishTreats < price) return false;
+            root._fishTreats -= price;
+            root._unlockedAccessories.Add(acc);
+            root.SaveSettings();
+            root.RefreshFishUi(false);
+            return true;
+        }
+
+        internal static readonly CatBedSkin[] AllBedSkins = new CatBedSkin[]
+        {
+            CatBedSkin.CloudCushion,
+            CatBedSkin.WoodTent,
+            CatBedSkin.FruitJelly,
+            CatBedSkin.CatTree
+        };
+
+        internal static int GetBedSkinPrice(CatBedSkin skin)
+        {
+            switch (skin)
+            {
+                case CatBedSkin.WoodTent: return 10;
+                case CatBedSkin.FruitJelly: return 14;
+                case CatBedSkin.CatTree: return 20;
+                default: return 0;
+            }
+        }
+
+        internal static string GetBedSkinDisplayName(CatBedSkin skin, bool isChinese)
+        {
+            switch (skin)
+            {
+                case CatBedSkin.WoodTent: return isChinese ? "⛺ 日式暖木小帐篷" : "⛺ Warm Wood Tent";
+                case CatBedSkin.FruitJelly: return isChinese ? "🍊 软糯大橘子窝" : "🍊 Tangerine Jelly Bed";
+                case CatBedSkin.CatTree: return isChinese ? "🌳 迷你双层猫爬架" : "🌳 Mini 2-Tier Cat Tree";
+                default: return isChinese ? "☁️ 奶油云朵软垫窝" : "☁️ Cloud Cushion Bed";
+            }
+        }
+
+        internal static string GetBedSkinShortName(CatBedSkin skin, bool isChinese)
+        {
+            switch (skin)
+            {
+                case CatBedSkin.WoodTent: return isChinese ? "暖木小帐篷" : "Wood Tent";
+                case CatBedSkin.FruitJelly: return isChinese ? "大橘子窝" : "Orange Bed";
+                case CatBedSkin.CatTree: return isChinese ? "双层猫爬架" : "Cat Tree";
+                default: return isChinese ? "奶油云朵窝" : "Cloud Bed";
+            }
+        }
+
+        internal static string GetBedLayoutLabel(CatBedLayout layout, bool isChinese)
+        {
+            switch (layout)
+            {
+                case CatBedLayout.Single: return isChinese ? "单人间" : "Single";
+                case CatBedLayout.Double: return isChinese ? "双人间" : "Double";
+                default: return isChinese ? "自动（跟随单双猫）" : "Auto (Follow Cats)";
+            }
+        }
+
+        internal static bool ParseBedSkin(string name, out CatBedSkin skin)
+        {
+            if (string.Equals(name, "WoodTent", StringComparison.OrdinalIgnoreCase)) { skin = CatBedSkin.WoodTent; return true; }
+            if (string.Equals(name, "FruitJelly", StringComparison.OrdinalIgnoreCase)) { skin = CatBedSkin.FruitJelly; return true; }
+            if (string.Equals(name, "CatTree", StringComparison.OrdinalIgnoreCase)) { skin = CatBedSkin.CatTree; return true; }
+            if (string.Equals(name, "CloudCushion", StringComparison.OrdinalIgnoreCase)) { skin = CatBedSkin.CloudCushion; return true; }
+            skin = CatBedSkin.CloudCushion;
+            return false;
+        }
+
+        internal static bool ParseBedLayout(string name, out CatBedLayout layout)
+        {
+            if (string.Equals(name, "Single", StringComparison.OrdinalIgnoreCase)) { layout = CatBedLayout.Single; return true; }
+            if (string.Equals(name, "Double", StringComparison.OrdinalIgnoreCase)) { layout = CatBedLayout.Double; return true; }
+            if (string.Equals(name, "Auto", StringComparison.OrdinalIgnoreCase)) { layout = CatBedLayout.Auto; return true; }
+            layout = CatBedLayout.Auto;
+            return false;
+        }
+
+        internal bool IsBedSkinUnlocked(CatBedSkin skin)
+        {
+            if (GetBedSkinPrice(skin) == 0) return true;
+            return HostRoot._unlockedBedSkins.Contains(skin);
+        }
+
+        internal bool TryUnlockBedSkin(CatBedSkin skin)
+        {
+            CatOverlayForm root = HostRoot;
+            if (root.IsBedSkinUnlocked(skin)) return true;
+            int price = GetBedSkinPrice(skin);
+            if (root._fishTreats < price) return false;
+            root._fishTreats -= price;
+            root._unlockedBedSkins.Add(skin);
+            root.SaveSettings();
+            root.RefreshFishUi(false);
+            return true;
+        }
+
+        internal bool ResolveBedIsDouble()
+        {
+            CatOverlayForm root = HostRoot;
+            return CatBoxForm.ResolveIsDouble(root._catBedLayout, root._dualCatEnabled);
+        }
+
+        internal void AddFishTreats(int delta)
+        {
+            if (delta <= 0) return;
+            CatOverlayForm root = HostRoot;
+            root._fishTreats += delta;
+            root.SaveSettings();
+            root.RefreshFishUi(false);
+        }
+
+        internal void TryAwardPurrFish()
+        {
+            CatOverlayForm root = HostRoot;
+            if (root._fishPurrCooldown > 0f) return;
+            root._fishPurrCooldown = 12f;
+            root.AddFishTreats(2);
+        }
+
+        internal void TryAwardEggFish()
+        {
+            CatOverlayForm root = HostRoot;
+            if (root._fishEggCooldown > 0f) return;
+            root._fishEggCooldown = 15f;
+            root.AddFishTreats(1);
+        }
+
+        internal int FishTreats { get { return HostRoot._fishTreats; } }
+        internal bool IsTreatActive { get { return HostRoot._treatActive; } }
+        internal bool IsLaserActive { get { return HostRoot._laserActive; } }
+        internal bool IsYarnBallActive { get { return HostRoot._yarnActive && !HostRoot._yarnFadingOut; } }
+        internal string NightGlowMode { get { return HostRoot._nightGlowMode; } }
+        internal float NightWarmth { get { return HostRoot._nightWarmth; } }
+
+        private string GetAccessoryDisplayName(CatAccessory acc, bool shortLabel)
+        {
+            if (shortLabel)
+            {
+                switch (acc)
+                {
+                    case CatAccessory.BellCollar: return T("红铃铛", "Bell");
+                    case CatAccessory.Scarf: return T("薄荷围巾", "Scarf");
+                    case CatAccessory.Sunglasses: return T("飞行墨镜", "Shades");
+                    case CatAccessory.PinkBow: return T("樱花结", "Bow");
+                    case CatAccessory.Tangerine: return T("小橘子", "Tangerine");
+                    case CatAccessory.Crown: return T("小皇冠", "Crown");
+                    case CatAccessory.Headphones: return T("小耳机", "Headphones");
+                    default: return T("裸猫", "None");
+                }
+            }
+            switch (acc)
+            {
+                case CatAccessory.BellCollar: return T("红项圈 + 小金铃铛", "Red Collar && Gold Bell");
+                case CatAccessory.Scarf: return T("薄荷绿针织围巾", "Mint Knit Scarf");
+                case CatAccessory.Sunglasses: return T("酷炫飞行员墨镜", "Aviator Sunglasses");
+                case CatAccessory.PinkBow: return T("樱花粉蝴蝶结", "Sakura Pink Bow");
+                case CatAccessory.Tangerine: return T("头顶小橘子", "Head Tangerine");
+                case CatAccessory.Crown: return T("主子小皇冠", "Royal Crown");
+                case CatAccessory.Headphones: return T("头戴小耳机", "Headphones");
+                default: return T("无配饰 (原生态裸猫)", "None (Natural)");
+            }
+        }
+
+        private string GetTrayAccessoryLabel(CatAccessory acc)
+        {
+            string baseName = GetAccessoryDisplayName(acc, false);
+            if (!IsAccessoryUnlocked(acc))
+            {
+                return baseName + "  🔒 " + GetAccessoryPrice(acc) + "🐟";
+            }
+            return baseName;
+        }
+
+        private string GetFeedTreatLabel()
+        {
+            if (_treatActive) return T("收起猫条", "Put Away Treat");
+            return T("🍖 喂一根猫条 (2 🐟)", "🍖 Feed Treat Stick (2 🐟)");
+        }
+
+        private string GetLaserLabel()
+        {
+            if (_laserActive) return T("⏹ 关闭激光笔", "⏹ Stop Laser");
+            return T("🔴 激光笔逗猫", "🔴 Laser Pointer");
+        }
+
+        private string GetYarnBallLabel()
+        {
+            if (_yarnActive && !_yarnFadingOut) return T("⏹ 收起毛线球", "⏹ Put Away Yarn");
+            return T("🧶 扔个毛线球", "🧶 Toss Yarn Ball");
+        }
+
+        private string GetScreenGlassLabel()
+        {
+            if (IsScreenGlassPlaying()) return T("🐾 关闭贴贴屏幕", "🐾 Dismiss Press to Screen");
+            return T("🐾 贴贴屏幕", "🐾 Press to Screen");
+        }
+
+        internal void RefreshScreenGlassMenuItem()
+        {
+            if (!IsPrimary) { _host.RefreshScreenGlassMenuItem(); return; }
+            if (_miScreenGlass != null)
+            {
+                bool glassPlaying = IsScreenGlassPlaying();
+                _miScreenGlass.Text = GetScreenGlassLabel();
+                _miScreenGlass.Checked = glassPlaying;
+                _miScreenGlass.Enabled = glassPlaying || (!_paused && !_hiddenForFullscreen);
+            }
+        }
+
+        private void RefreshFishUi(bool rebuildSettings)
+        {
+            if (_miFishBalance != null)
+            {
+                _miFishBalance.Text = T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _fishTreats;
+            }
+            if (_miFeedTreat != null)
+            {
+                _miFeedTreat.Text = GetFeedTreatLabel();
+                _miFeedTreat.Enabled = _treatActive || (_fishTreats >= TreatStickCost && !_paused && !_hiddenForFullscreen);
+            }
+            if (_miLaserToggle != null)
+            {
+                _miLaserToggle.Text = GetLaserLabel();
+                _miLaserToggle.Enabled = _laserActive || (!_paused && !_hiddenForFullscreen);
+            }
+            if (_miYarnBallToggle != null)
+            {
+                _miYarnBallToggle.Text = GetYarnBallLabel();
+                _miYarnBallToggle.Enabled = (_yarnActive && !_yarnFadingOut) || (!_paused && !_hiddenForFullscreen);
+            }
+            if (_miFishTugToggle != null)
+            {
+                _miFishTugToggle.Text = GetFishTugLabel();
+                _miFishTugToggle.Enabled = _fishTugActive || (!_paused && !_hiddenForFullscreen);
+            }
+            if (_miSpiderToggle != null)
+            {
+                _miSpiderToggle.Enabled = !_paused && !_hiddenForFullscreen && !IsSpiderRightingActive;
+            }
+            RefreshScreenGlassMenuItem();
+            UpdateWeatherTrayChecks();
+            UpdateAccessoryChecks();
+            UpdatePartnerTrayChecks();
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                if (rebuildSettings) _settingsForm.RefreshAll(true);
+                else _settingsForm.RefreshFishState();
+            }
+        }
+
         private void LoadSettings()
         {
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            bool hasFishKey = false;
+            bool needSave = false;
+            bool hasBedEnabledKey = false;
+            bool hasLegacyBoxEnabledKey = false;
+            bool legacyBoxEnabled = true;
+            bool hasBedXRatioKey = false;
+            bool hasLegacyBoxXRatioKey = false;
+            float legacyBoxXRatio = 0.80f;
+            _unlockedAccessories.Clear();
+            _unlockedBedSkins.Clear();
+            _unlockedBedSkins.Add(CatBedSkin.CloudCushion);
+            _discoveredEggs.Clear();
             try
             {
                 string path = GetSettingsPath();
-                if (!File.Exists(path)) return;
-                string[] lines = File.ReadAllLines(path);
-                for (int i = 0; i < lines.Length; i++)
+                if (File.Exists(path))
                 {
-                    string line = lines[i].Trim();
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string k = line.Substring(0, eq).Trim().ToLowerInvariant();
-                    string v = line.Substring(eq + 1).Trim();
-                    if (k == "lang") _isChinese = !string.Equals(v, "en", StringComparison.OrdinalIgnoreCase);
-                    else if (k == "sound") _soundEnabled = (v != "0");
-                    else if (k == "keyboard") _keyboardEnabled = (v != "0");
-                    else if (k == "fatigue") _fatigueEnabled = (v != "0");
-                    else if (k == "dual_cat") _dualCatEnabled = (v != "0");
-                    else if (k == "partner_skin")
+                    string[] lines = File.ReadAllLines(path);
+                    for (int i = 0; i < lines.Length; i++)
                     {
-                        int ps;
-                        if (int.TryParse(v, out ps) && ps >= -1 && ps <= (int)CatSkin.DarkTabby) _partnerSkinOverride = ps;
-                    }
-                    else if (k == "window_perch") _perchEnabled = (v != "0");
-                    else if (k == "shoo_enabled") _shooEnabled = (v != "0");
-                    else if (k == "click_through") _fullClickThrough = (v == "1");
-                    else if (k == "autohide_fullscreen") _autoHideFullscreen = (v != "0");
-                    else if (k == "scale")
-                    {
-                        float sc;
-                        if (float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sc)
-                            && sc >= 0.5f && sc <= 1.5f)
-                            _scale = sc;
-                    }
-                    else if (k == "follow")
-                    {
-                        if (string.Equals(v, "Snappy", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Snappy;
-                        else if (string.Equals(v, "InstantLock", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.InstantLock;
-                        else if (string.Equals(v, "Chase", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Chase;
-                        else _followMode = FollowMode.YarnChase;
-                    }
-                    else if (k == "personality")
-                    {
-                        if (string.Equals(v, "Aloof", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Aloof;
-                        else if (string.Equals(v, "Clingy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Clingy;
-                        else if (string.Equals(v, "Lazy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Lazy;
-                        else if (string.Equals(v, "Chaotic", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Chaotic;
-                        else _personality = CatPersonality.Curious;
-                    }
-                    else if (k == "skin")
-                    {
-                        if (string.Equals(v, "darktabby", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase))
+                        string line = lines[i].Trim();
+                        int eq = line.IndexOf('=');
+                        if (eq <= 0) continue;
+                        string k = line.Substring(0, eq).Trim().ToLowerInvariant();
+                        string v = line.Substring(eq + 1).Trim();
+                        if (k == "lang") _isChinese = !string.Equals(v, "en", StringComparison.OrdinalIgnoreCase);
+                        else if (k == "sound") _soundEnabled = (v != "0");
+                        else if (k == "music_vibe_enabled") _musicVibeEnabled = (v != "0");
+                        else if (k == "auto_big_eggs_enabled") _autoBigEggsEnabled = (v == "1" || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
+                        else if (k == "keyboard") _keyboardEnabled = (v != "0");
+                        else if (k == "fatigue") _fatigueEnabled = (v != "0");
+                        else if (k == "dual_cat") _dualCatEnabled = (v != "0");
+                        else if (k == "partner_skin")
                         {
-                            _skin = CatSkin.DarkTabby; _savedCustomSkinName = null;
+                            int ps;
+                            if (int.TryParse(v, out ps) && ps >= -1 && ps <= (int)CatSkin.DarkTabby) _partnerSkinOverride = ps;
                         }
-                        else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase))
+                        else if (k == "partner_personality")
                         {
-                            _savedCustomSkinName = v.Substring(7).Trim();
+                            if (string.IsNullOrEmpty(v) || string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase))
+                                _partnerPersonalitySetting = "Auto";
+                            else if (string.Equals(v, "Aloof", StringComparison.OrdinalIgnoreCase)) _partnerPersonalitySetting = "Aloof";
+                            else if (string.Equals(v, "Curious", StringComparison.OrdinalIgnoreCase)) _partnerPersonalitySetting = "Curious";
+                            else if (string.Equals(v, "Clingy", StringComparison.OrdinalIgnoreCase)) _partnerPersonalitySetting = "Clingy";
+                            else if (string.Equals(v, "Lazy", StringComparison.OrdinalIgnoreCase)) _partnerPersonalitySetting = "Lazy";
+                            else if (string.Equals(v, "Chaotic", StringComparison.OrdinalIgnoreCase)) _partnerPersonalitySetting = "Chaotic";
+                            else _partnerPersonalitySetting = "Auto";
                         }
-                        else
+                        else if (k == "partner_accessory")
                         {
-                            _skin = CatSkin.Siamese; _savedCustomSkinName = null;
+                            CatAccessory pa;
+                            if (ParseAccessory(v, out pa)) _partnerAccessory = pa;
+                            else _partnerAccessory = CatAccessory.None;
                         }
-                    }
-                    else if (k == "accessory")
-                    {
-                        if (string.Equals(v, "BellCollar", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.BellCollar;
-                        else if (string.Equals(v, "Scarf", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.Scarf;
-                        else if (string.Equals(v, "Sunglasses", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.Sunglasses;
-                        else if (string.Equals(v, "PinkBow", StringComparison.OrdinalIgnoreCase)) _accessory = CatAccessory.PinkBow;
-                        else _accessory = CatAccessory.None;
-                    }
-                    else if (k == "bones")
-                    {
-                        _showBones = (v == "1");
-                    }
-                    else if (k == "github_token")
-                    {
-                        _githubToken = string.IsNullOrEmpty(v) ? null : v;
+                        else if (k == "window_perch") _perchEnabled = (v != "0");
+                        else if (k == "shoo_enabled") _shooEnabled = (v != "0");
+                        else if (k == "cat_bed_enabled")
+                        {
+                            _catBoxEnabled = (v != "0");
+                            hasBedEnabledKey = true;
+                        }
+                        else if (k == "cat_box_enabled")
+                        {
+                            legacyBoxEnabled = (v != "0");
+                            hasLegacyBoxEnabledKey = true;
+                        }
+                        else if (k == "cat_bed_x_ratio")
+                        {
+                            float bxr;
+                            if (float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out bxr))
+                            {
+                                _catBoxXRatio = Clamp(bxr, 0.04f, 0.96f);
+                                hasBedXRatioKey = true;
+                            }
+                        }
+                        else if (k == "cat_box_x_ratio")
+                        {
+                            float bxr;
+                            if (float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out bxr))
+                            {
+                                legacyBoxXRatio = Clamp(bxr, 0.04f, 0.96f);
+                                hasLegacyBoxXRatioKey = true;
+                            }
+                        }
+                        else if (k == "cat_bed_skin")
+                        {
+                            CatBedSkin bs;
+                            if (ParseBedSkin(v, out bs)) _catBedSkin = bs;
+                            else _catBedSkin = CatBedSkin.CloudCushion;
+                        }
+                        else if (k == "cat_bed_layout")
+                        {
+                            CatBedLayout bl;
+                            if (ParseBedLayout(v, out bl)) _catBedLayout = bl;
+                            else _catBedLayout = CatBedLayout.Auto;
+                        }
+                        else if (k == "unlocked_bed_skins")
+                        {
+                            string[] bparts = v.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int p = 0; p < bparts.Length; p++)
+                            {
+                                CatBedSkin ubs;
+                                if (ParseBedSkin(bparts[p].Trim(), out ubs))
+                                    _unlockedBedSkins.Add(ubs);
+                            }
+                        }
+                        else if (k == "night_glow_mode")
+                        {
+                            _nightGlowMode = NormalizeNightGlowMode(v);
+                        }
+                        else if (k == "weather_mode")
+                        {
+                            _weatherMode = NormalizeWeatherMode(v);
+                        }
+                        else if (k == "click_through") _fullClickThrough = (v == "1");
+                        else if (k == "autohide_fullscreen") _autoHideFullscreen = (v != "0");
+                        else if (k == "scale")
+                        {
+                            float sc;
+                            if (float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sc)
+                                && sc >= 0.5f && sc <= 1.5f)
+                                _scale = sc;
+                        }
+                        else if (k == "follow")
+                        {
+                            if (string.Equals(v, "Snappy", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Snappy;
+                            else if (string.Equals(v, "InstantLock", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.InstantLock;
+                            else if (string.Equals(v, "Chase", StringComparison.OrdinalIgnoreCase)) _followMode = FollowMode.Chase;
+                            else _followMode = FollowMode.YarnChase;
+                        }
+                        else if (k == "personality")
+                        {
+                            if (string.Equals(v, "Aloof", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Aloof;
+                            else if (string.Equals(v, "Clingy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Clingy;
+                            else if (string.Equals(v, "Lazy", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Lazy;
+                            else if (string.Equals(v, "Chaotic", StringComparison.OrdinalIgnoreCase)) _personality = CatPersonality.Chaotic;
+                            else _personality = CatPersonality.Curious;
+                        }
+                        else if (k == "skin")
+                        {
+                            if (string.Equals(v, "darktabby", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(v, "black", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(v, "smoke", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _skin = CatSkin.DarkTabby; _savedCustomSkinName = null;
+                            }
+                            else if (v.StartsWith("custom:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _savedCustomSkinName = v.Substring(7).Trim();
+                            }
+                            else
+                            {
+                                _skin = CatSkin.Siamese; _savedCustomSkinName = null;
+                            }
+                        }
+                        else if (k == "accessory")
+                        {
+                            CatAccessory acc;
+                            if (ParseAccessory(v, out acc)) _accessory = acc;
+                            else _accessory = CatAccessory.None;
+                        }
+                        else if (k == "bones")
+                        {
+                            _showBones = (v == "1");
+                        }
+                        else if (k == "github_token")
+                        {
+                            _githubToken = string.IsNullOrEmpty(v) ? null : v;
+                        }
+                        else if (k == "fish_treats")
+                        {
+                            int ft;
+                            if (int.TryParse(v, out ft) && ft >= 0)
+                            {
+                                _fishTreats = ft;
+                                hasFishKey = true;
+                            }
+                        }
+                        else if (k == "unlocked_accessories")
+                        {
+                            string[] parts = v.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int p = 0; p < parts.Length; p++)
+                            {
+                                CatAccessory ua;
+                                if (ParseAccessory(parts[p].Trim(), out ua) && GetAccessoryPrice(ua) > 0)
+                                    _unlockedAccessories.Add(ua);
+                            }
+                        }
+                        else if (k == "last_daily_fish_date")
+                        {
+                            _lastDailyFishDate = v;
+                        }
+                        else if (k == "discovered_eggs")
+                        {
+                            string[] eggParts = v.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int p = 0; p < eggParts.Length; p++)
+                            {
+                                string eid = eggParts[p].Trim();
+                                if (IsValidEggId(eid)) _discoveredEggs.Add(eid);
+                            }
+                        }
                     }
                 }
             }
             catch { }
+
+            // First-time fish grant (12) or daily cross-day quiet bonus (+5)
+            if (!hasFishKey)
+            {
+                _fishTreats = 12;
+                _lastDailyFishDate = today;
+                needSave = true;
+            }
+            else if (!string.Equals(_lastDailyFishDate, today, StringComparison.Ordinal))
+            {
+                _fishTreats += 5;
+                _lastDailyFishDate = today;
+                needSave = true;
+            }
+
+            // Backward-compatible migration from legacy cardboard box keys
+            if (!hasBedEnabledKey && hasLegacyBoxEnabledKey) _catBoxEnabled = legacyBoxEnabled;
+            if (!hasBedXRatioKey && hasLegacyBoxXRatioKey) _catBoxXRatio = legacyBoxXRatio;
+
+            // Guard against manually edited locked accessory / bed skin in ini
+            if (!IsAccessoryUnlocked(_accessory)) _accessory = CatAccessory.None;
+            if (!IsAccessoryUnlocked(_partnerAccessory)) _partnerAccessory = CatAccessory.None;
+            if (!IsBedSkinUnlocked(_catBedSkin)) _catBedSkin = CatBedSkin.CloudCushion;
+
+            if (needSave) _pendingInitialFishSave = true;
         }
 
         private void SaveSettings()
@@ -107,6 +652,34 @@ namespace CatCursorApp
             try
             {
                 string skinVal = (_customSkin != null) ? ("custom:" + _customSkin.Name) : _skin.ToString().ToLowerInvariant();
+                System.Text.StringBuilder unlockedSb = new System.Text.StringBuilder();
+                foreach (CatAccessory ua in AllAccessories)
+                {
+                    if (GetAccessoryPrice(ua) > 0 && _unlockedAccessories.Contains(ua))
+                    {
+                        if (unlockedSb.Length > 0) unlockedSb.Append(',');
+                        unlockedSb.Append(ua.ToString());
+                    }
+                }
+                System.Text.StringBuilder eggsSb = new System.Text.StringBuilder();
+                for (int i = 0; i < AllEggs.Length; i++)
+                {
+                    if (_discoveredEggs.Contains(AllEggs[i].Id))
+                    {
+                        if (eggsSb.Length > 0) eggsSb.Append(',');
+                        eggsSb.Append(AllEggs[i].Id);
+                    }
+                }
+                System.Text.StringBuilder bedSkinsSb = new System.Text.StringBuilder();
+                for (int i = 0; i < AllBedSkins.Length; i++)
+                {
+                    CatBedSkin bs = AllBedSkins[i];
+                    if (bs == CatBedSkin.CloudCushion || _unlockedBedSkins.Contains(bs))
+                    {
+                        if (bedSkinsSb.Length > 0) bedSkinsSb.Append(',');
+                        bedSkinsSb.Append(bs.ToString());
+                    }
+                }
                 string content =
                     "skin=" + skinVal + "\r\n" +
                     "scale=" + _scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
@@ -114,16 +687,31 @@ namespace CatCursorApp
                     "personality=" + _personality.ToString() + "\r\n" +
                     "accessory=" + _accessory.ToString() + "\r\n" +
                     "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
+                    "music_vibe_enabled=" + (_musicVibeEnabled ? "1" : "0") + "\r\n" +
+                    "auto_big_eggs_enabled=" + (_autoBigEggsEnabled ? "1" : "0") + "\r\n" +
                     "keyboard=" + (_keyboardEnabled ? "1" : "0") + "\r\n" +
                     "fatigue=" + (_fatigueEnabled ? "1" : "0") + "\r\n" +
                     "dual_cat=" + (_dualCatEnabled ? "1" : "0") + "\r\n" +
                     "partner_skin=" + _partnerSkinOverride.ToString() + "\r\n" +
+                    "partner_personality=" + PartnerPersonalitySetting + "\r\n" +
+                    "partner_accessory=" + _partnerAccessory.ToString() + "\r\n" +
                     "window_perch=" + (_perchEnabled ? "1" : "0") + "\r\n" +
                     "shoo_enabled=" + (_shooEnabled ? "1" : "0") + "\r\n" +
+                    "cat_bed_enabled=" + (_catBoxEnabled ? "1" : "0") + "\r\n" +
+                    "cat_bed_x_ratio=" + _catBoxXRatio.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + "\r\n" +
+                    "cat_bed_skin=" + _catBedSkin.ToString() + "\r\n" +
+                    "cat_bed_layout=" + _catBedLayout.ToString().ToLowerInvariant() + "\r\n" +
+                    "unlocked_bed_skins=" + bedSkinsSb.ToString() + "\r\n" +
+                    "night_glow_mode=" + NormalizeNightGlowMode(_nightGlowMode) + "\r\n" +
+                    "weather_mode=" + NormalizeWeatherMode(_weatherMode) + "\r\n" +
                     "click_through=" + (_fullClickThrough ? "1" : "0") + "\r\n" +
                     "autohide_fullscreen=" + (_autoHideFullscreen ? "1" : "0") + "\r\n" +
                     "bones=" + (_showBones ? "1" : "0") + "\r\n" +
-                    "lang=" + (_isChinese ? "zh" : "en") + "\r\n";
+                    "lang=" + (_isChinese ? "zh" : "en") + "\r\n" +
+                    "fish_treats=" + _fishTreats.ToString() + "\r\n" +
+                    "unlocked_accessories=" + unlockedSb.ToString() + "\r\n" +
+                    "discovered_eggs=" + eggsSb.ToString() + "\r\n" +
+                    "last_daily_fish_date=" + (_lastDailyFishDate ?? "") + "\r\n";
                 if (!string.IsNullOrEmpty(_githubToken))
                 {
                     content += "github_token=" + _githubToken + "\r\n";
@@ -207,14 +795,109 @@ namespace CatCursorApp
                         ? T("把小猫叫回来 (角落睡觉中)", "Call Cat Back (Napping in Corner)")
                         : T("让小猫去右下角睡觉", "Send Cat to Bottom-Right Corner");
                 }
+                if (_miFishBalance != null)
+                {
+                    _miFishBalance.Text = T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _fishTreats;
+                }
+                if (_miFeedTreat != null)
+                {
+                    _miFeedTreat.Text = GetFeedTreatLabel();
+                    _miFeedTreat.Enabled = _treatActive || (_fishTreats >= TreatStickCost && !_paused && !_hiddenForFullscreen);
+                }
+                if (_miLaserToggle != null)
+                {
+                    _miLaserToggle.Text = GetLaserLabel();
+                    _miLaserToggle.Enabled = _laserActive || (!_paused && !_hiddenForFullscreen);
+                }
+                if (_miYarnBallToggle != null)
+                {
+                    _miYarnBallToggle.Text = GetYarnBallLabel();
+                    _miYarnBallToggle.Enabled = (_yarnActive && !_yarnFadingOut) || (!_paused && !_hiddenForFullscreen);
+                }
+                RefreshScreenGlassMenuItem();
+                if (_miFishTugToggle != null)
+                {
+                    _miFishTugToggle.Text = GetFishTugLabel();
+                    _miFishTugToggle.Enabled = _fishTugActive || (!_paused && !_hiddenForFullscreen);
+                }
+                if (_miSpiderToggle != null)
+                {
+                    _miSpiderToggle.Enabled = !_paused && !_hiddenForFullscreen && !IsSpiderRightingActive;
+                }
+                UpdateWeatherTrayChecks();
                 if (_miClickThrough != null) _miClickThrough.Checked = _fullClickThrough;
+                if (_miCatBox != null) _miCatBox.Checked = _catBoxEnabled;
                 if (_miMuteSound != null) _miMuteSound.Checked = !_soundEnabled;
                 if (_miPause != null) _miPause.Checked = _paused;
+                if (_miDualCatToggle != null) _miDualCatToggle.Checked = _dualCatEnabled;
+                if (_miPartnerPersSub != null) _miPartnerPersSub.Enabled = _dualCatEnabled;
+                if (_miPartnerAccSub != null) _miPartnerAccSub.Enabled = _dualCatEnabled;
+                UpdateAccessoryChecks();
+                UpdatePartnerTrayChecks();
             };
 
             ToolStripMenuItem miSettings = new ToolStripMenuItem(T("打开设置面板", "Open Preferences"), null, delegate { OpenSettingsWindow(); });
             miSettings.Font = ModernTrayMenu.BoldFont;
             menu.Items.Add(miSettings);
+
+            _miFishBalance = new ToolStripMenuItem(T("🐟 小鱼干: ", "🐟 Fish Treats: ") + _fishTreats);
+            _miFishBalance.Enabled = false;
+            menu.Items.Add(_miFishBalance);
+
+            _miFeedTreat = new ToolStripMenuItem(GetFeedTreatLabel(), null, delegate
+            {
+                ToggleTreatStick();
+            });
+            _miFeedTreat.Font = ModernTrayMenu.BoldFont;
+            menu.Items.Add(_miFeedTreat);
+
+            _miLaserToggle = new ToolStripMenuItem(GetLaserLabel(), null, delegate
+            {
+                ToggleLaserPointer();
+            });
+            menu.Items.Add(_miLaserToggle);
+
+            _miYarnBallToggle = new ToolStripMenuItem(GetYarnBallLabel(), null, delegate
+            {
+                ToggleYarnBall();
+            });
+            menu.Items.Add(_miYarnBallToggle);
+
+            _miScreenGlass = new ToolStripMenuItem(GetScreenGlassLabel(), null, delegate
+            {
+                if (IsScreenGlassPlaying()) CancelScreenGlass();
+                else TriggerScreenGlassFromUi(null);
+            });
+            menu.Items.Add(_miScreenGlass);
+
+            _miFishTugToggle = new ToolStripMenuItem(GetFishTugLabel(), null, delegate
+            {
+                ToggleFishTug();
+            });
+            menu.Items.Add(_miFishTugToggle);
+
+            _miSpiderToggle = new ToolStripMenuItem(T("🕷️ 爬墙翻正", "🕷️ Spider Wall Climb"), null, delegate
+            {
+                TriggerSpiderRightingFromUi(null);
+            });
+            menu.Items.Add(_miSpiderToggle);
+
+            _miWeatherSub = new ToolStripMenuItem(T("☔ 桌面微气候", "☔ Desktop Weather"));
+            string[] wModes = new string[] { "off", "rain", "snow", "firefly", "auto" };
+            _miWeatherItems = new ToolStripMenuItem[wModes.Length];
+            for (int wi = 0; wi < wModes.Length; wi++)
+            {
+                string wm = wModes[wi];
+                ToolStripMenuItem wItem = new ToolStripMenuItem(GetWeatherModeLabel(wm), null, delegate
+                {
+                    SetWeatherModeFromUi(wm);
+                    NotifySettingsForm();
+                });
+                wItem.Checked = string.Equals(_weatherMode, wm, StringComparison.OrdinalIgnoreCase);
+                _miWeatherItems[wi] = wItem;
+                _miWeatherSub.DropDownItems.Add(wItem);
+            }
+            menu.Items.Add(_miWeatherSub);
             menu.Items.Add(new ToolStripSeparator());
 
             _miSiamese = new ToolStripMenuItem(T("暹罗猫", "Siamese"), null, delegate { SetSkin(CatSkin.Siamese); });
@@ -224,17 +907,21 @@ namespace CatCursorApp
             menu.Items.Add(_miDarkTabby);
 
             ToolStripMenuItem accMenu = new ToolStripMenuItem(T("配饰换装", "Dress Up"));
-            _miAccNone = new ToolStripMenuItem(T("无配饰 (原生态裸猫)", "None (Natural)"), null, delegate { SetAccessory(CatAccessory.None); });
-            _miAccBell = new ToolStripMenuItem(T("红项圈 + 小金铃铛", "Red Collar && Gold Bell"), null, delegate { SetAccessory(CatAccessory.BellCollar); });
-            _miAccScarf = new ToolStripMenuItem(T("薄荷绿针织围巾", "Mint Knit Scarf"), null, delegate { SetAccessory(CatAccessory.Scarf); });
-            _miAccShades = new ToolStripMenuItem(T("酷炫飞行员墨镜", "Aviator Sunglasses"), null, delegate { SetAccessory(CatAccessory.Sunglasses); });
-            _miAccBow = new ToolStripMenuItem(T("樱花粉蝴蝶结", "Sakura Pink Bow"), null, delegate { SetAccessory(CatAccessory.PinkBow); });
+            _miAccItems = new ToolStripMenuItem[AllAccessories.Length];
+            for (int i = 0; i < AllAccessories.Length; i++)
+            {
+                CatAccessory acc = AllAccessories[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(GetTrayAccessoryLabel(acc), null, delegate
+                {
+                    if (IsAccessoryUnlocked(acc) || TryUnlockAccessory(acc))
+                    {
+                        SetAccessory(acc);
+                    }
+                });
+                _miAccItems[i] = item;
+                accMenu.DropDownItems.Add(item);
+            }
             UpdateAccessoryChecks();
-            accMenu.DropDownItems.Add(_miAccNone);
-            accMenu.DropDownItems.Add(_miAccBell);
-            accMenu.DropDownItems.Add(_miAccScarf);
-            accMenu.DropDownItems.Add(_miAccShades);
-            accMenu.DropDownItems.Add(_miAccBow);
             menu.Items.Add(accMenu);
 
             ToolStripMenuItem persMenu = new ToolStripMenuItem(T("猫咪性格", "Cat Personality"));
@@ -254,6 +941,57 @@ namespace CatCursorApp
             _miCustomSkinsRoot = new ToolStripMenuItem(T("自定义皮肤", "Custom Skins"));
             RebuildCustomSkinsMenu();
             menu.Items.Add(_miCustomSkinsRoot);
+
+            ToolStripMenuItem dualMenu = new ToolStripMenuItem(T("双猫陪伴", "Dual-Cat Companion"));
+            _miDualCatToggle = new ToolStripMenuItem(T("开启第二只独立活猫", "Enable Second Independent Cat"), null, delegate
+            {
+                SetDualCatEnabledFromUi(!_dualCatEnabled);
+                NotifySettingsForm();
+            });
+            _miDualCatToggle.Checked = _dualCatEnabled;
+            dualMenu.DropDownItems.Add(_miDualCatToggle);
+
+            _miPartnerPersSub = new ToolStripMenuItem(T("搭子性格", "Partner Personality"));
+            string[] tppVals = new string[] { "Auto", "Aloof", "Curious", "Clingy", "Lazy", "Chaotic" };
+            string[] tppLabels = new string[]
+            {
+                T("自动反差 (默认)", "Auto Contrast (Default)"),
+                T("高冷主子", "Aloof Boss"),
+                T("好奇宝宝", "Curious Kitty"),
+                T("热情粘人", "Clingy Puppy-Cat"),
+                T("佛系懒猫", "Lazy Loaf"),
+                T("跑酷戏精", "Chaotic Zoomies")
+            };
+            _miPartnerPersItems = new ToolStripMenuItem[tppVals.Length];
+            for (int i = 0; i < tppVals.Length; i++)
+            {
+                string val = tppVals[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(tppLabels[i], null, delegate { SetPartnerPersonalityFromUi(val); });
+                _miPartnerPersItems[i] = item;
+                _miPartnerPersSub.DropDownItems.Add(item);
+            }
+            _miPartnerPersSub.Enabled = _dualCatEnabled;
+            dualMenu.DropDownItems.Add(_miPartnerPersSub);
+
+            _miPartnerAccSub = new ToolStripMenuItem(T("搭子配饰", "Partner Accessory"));
+            _miPartnerAccItems = new ToolStripMenuItem[AllAccessories.Length];
+            for (int i = 0; i < AllAccessories.Length; i++)
+            {
+                CatAccessory acc = AllAccessories[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(GetTrayAccessoryLabel(acc), null, delegate
+                {
+                    if (IsAccessoryUnlocked(acc) || TryUnlockAccessory(acc))
+                    {
+                        SetPartnerAccessoryFromUi(acc);
+                    }
+                });
+                _miPartnerAccItems[i] = item;
+                _miPartnerAccSub.DropDownItems.Add(item);
+            }
+            _miPartnerAccSub.Enabled = _dualCatEnabled;
+            dualMenu.DropDownItems.Add(_miPartnerAccSub);
+            UpdatePartnerTrayChecks();
+            menu.Items.Add(dualMenu);
 
             menu.Items.Add(new ToolStripSeparator());
 
@@ -278,6 +1016,14 @@ namespace CatCursorApp
                     NotifySettingsForm();
                 });
             menu.Items.Add(_miShooAction);
+
+            _miCatBox = new ToolStripMenuItem(T("🏡 角落猫窝", "🏡 Corner Cat Bed"), null, delegate
+            {
+                SetCatBoxEnabledFromUi(!_catBoxEnabled);
+                NotifySettingsForm();
+            });
+            _miCatBox.Checked = _catBoxEnabled;
+            menu.Items.Add(_miCatBox);
 
             _miClickThrough = new ToolStripMenuItem(T("完全鼠标穿透（绝不挡鼠标）", "Full Click-Through (Never Block Mouse)"), null, delegate
             {
@@ -853,6 +1599,7 @@ namespace CatCursorApp
 
                 _forceRender = true;
                 InvalidatePaperCatSnapshot();
+                if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
                 ResetLiquidAndCrushState();
                 NotifySettingsForm();
                 if (oldCustom != null) oldCustom.Dispose();
@@ -873,18 +1620,25 @@ namespace CatCursorApp
             _accessory = acc;
             UpdateAccessoryChecks();
             _forceRender = true;
-            if (_partnerCat != null && _partnerCat.Visible) _partnerCat.MarkDirty();
+            InvalidatePaperCatSnapshot();
+            if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
             NotifySettingsForm();
         }
 
         private void UpdateAccessoryChecks()
         {
-            if (_miAccNone != null) _miAccNone.Checked = (_accessory == CatAccessory.None);
-            if (_miAccBell != null) _miAccBell.Checked = (_accessory == CatAccessory.BellCollar);
-            if (_miAccScarf != null) _miAccScarf.Checked = (_accessory == CatAccessory.Scarf);
-            if (_miAccShades != null) _miAccShades.Checked = (_accessory == CatAccessory.Sunglasses);
-            if (_miAccBow != null) _miAccBow.Checked = (_accessory == CatAccessory.PinkBow);
+            if (_miAccItems == null) return;
+            for (int i = 0; i < _miAccItems.Length && i < AllAccessories.Length; i++)
+            {
+                if (_miAccItems[i] != null)
+                {
+                    CatAccessory acc = AllAccessories[i];
+                    _miAccItems[i].Text = GetTrayAccessoryLabel(acc);
+                    _miAccItems[i].Checked = (_accessory == acc);
+                }
+            }
         }
 
         private void UpdateBuiltInSkinChecks()
@@ -910,8 +1664,9 @@ namespace CatCursorApp
             _skin = s;
             _forceRender = true;
             InvalidatePaperCatSnapshot();
+            if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
             ResetLiquidAndCrushState();
-            if (_partnerCat != null) _partnerCat.MarkDirty();
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             UpdateBuiltInSkinChecks();
             RebuildCustomSkinsMenu();
             Icon old = _tray.Icon;
@@ -975,6 +1730,7 @@ namespace CatCursorApp
                 TriggerState(CatState.WakeUp, 0.55f);
             }
             _forceRender = true;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
             NotifySettingsForm();
         }
@@ -984,6 +1740,7 @@ namespace CatCursorApp
             _followMode = mode;
             if (mode == FollowMode.InstantLock) _shooPhase = 0;
             _forceRender = true;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
             NotifySettingsForm();
         }
@@ -1007,7 +1764,13 @@ namespace CatCursorApp
                 ReclampActiveTargets(wa, false);
             }
             _forceRender = true;
-            if (_partnerCat != null) _partnerCat.MarkDirty();
+            InvalidatePaperCatSnapshot();
+            if (_catBoxForm != null && !_catBoxForm.IsDisposed)
+            {
+                Rectangle wa = GetPrimaryWorkAreaSafe();
+                _catBoxForm.AdvanceAndSync(0f, wa, _catBoxXRatio, _scale, _catBoxEnabled && !_paused && !_hiddenForFullscreen, _nightWarmth);
+            }
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             if (save) SaveSettings();
         }
 
@@ -1058,14 +1821,48 @@ namespace CatCursorApp
         internal float CurrentScale { get { return _scale; } }
         internal bool PerchEnabled { get { return _perchEnabled; } }
         internal bool ShooEnabled { get { return _shooEnabled; } }
+        internal bool CatBoxEnabled { get { return _catBoxEnabled; } }
+        internal float CatBoxXRatio { get { return _catBoxXRatio; } }
+        internal CatBedSkin CurrentBedSkin { get { return HostRoot._catBedSkin; } }
+        internal CatBedLayout CurrentBedLayout { get { return HostRoot._catBedLayout; } }
         internal bool FullClickThrough { get { return _fullClickThrough; } }
         internal bool FatigueEnabled { get { return _fatigueEnabled; } }
         internal bool KeyboardEnabled { get { return _keyboardEnabled; } }
+        public bool AutoBigEggsEnabled { get { return HostRoot._autoBigEggsEnabled; } }
         internal bool SoundEnabled { get { return _soundEnabled; } }
         internal bool AutoHideFullscreen { get { return _autoHideFullscreen; } }
         internal bool ShowBones { get { return _showBones; } }
+        private void UpdatePartnerTrayChecks()
+        {
+            if (_miPartnerPersItems != null)
+            {
+                string[] vals = new string[] { "Auto", "Aloof", "Curious", "Clingy", "Lazy", "Chaotic" };
+                string cur = PartnerPersonalitySetting;
+                for (int i = 0; i < _miPartnerPersItems.Length && i < vals.Length; i++)
+                {
+                    if (_miPartnerPersItems[i] != null)
+                        _miPartnerPersItems[i].Checked = string.Equals(vals[i], cur, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            if (_miPartnerAccItems != null)
+            {
+                for (int i = 0; i < _miPartnerAccItems.Length && i < AllAccessories.Length; i++)
+                {
+                    if (_miPartnerAccItems[i] != null)
+                    {
+                        CatAccessory acc = AllAccessories[i];
+                        _miPartnerAccItems[i].Text = GetTrayAccessoryLabel(acc);
+                        _miPartnerAccItems[i].Checked = (acc == _partnerAccessory);
+                    }
+                }
+            }
+        }
+
         internal bool DualCatEnabled { get { return _dualCatEnabled; } }
         internal int PartnerSkinOverride { get { return _partnerSkinOverride; } }
+        internal string PartnerPersonalitySetting { get { return string.IsNullOrEmpty(_partnerPersonalitySetting) ? "Auto" : _partnerPersonalitySetting; } }
+        internal CatPersonality EffectivePartnerPersonality { get { return ResolvePartnerPersonality(_personality, _partnerPersonalitySetting); } }
+        internal CatAccessory PartnerAccessory { get { return _partnerAccessory; } }
         internal bool IsPaused { get { return _paused; } }
         internal bool IsInSelfPlay { get { return _selfPlayMode; } }
         internal bool IsInCornerShoo { get { return _shooPhase != 0; } }
@@ -1136,6 +1933,7 @@ namespace CatCursorApp
                     }
                 }
             }
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
         }
 
@@ -1143,6 +1941,58 @@ namespace CatCursorApp
         {
             _shooEnabled = v;
             if (!_shooEnabled && _shooPhase != 0) RecallFromCorner(false);
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+        }
+
+        internal void SetCatBoxEnabledFromUi(bool v)
+        {
+            _catBoxEnabled = v;
+            if (_miCatBox != null) _miCatBox.Checked = _catBoxEnabled;
+            if (!_catBoxEnabled)
+            {
+                ExitCatBox(true);
+                if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.ExitCatBox(true);
+                if (_catBoxForm != null && !_catBoxForm.IsDisposed) _catBoxForm.HideBoth();
+            }
+            else
+            {
+                EnsureCatBoxShown();
+            }
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+        }
+
+        internal void SetCatBedSkinFromUi(CatBedSkin skin)
+        {
+            if (!IsBedSkinUnlocked(skin)) return;
+            _catBedSkin = skin;
+            if (_catBoxForm != null && !_catBoxForm.IsDisposed)
+            {
+                _catBoxForm.SetAppearance(_catBedSkin, ResolveBedIsDouble());
+            }
+            ReseatCatsInBed();
+            EnsureCatBoxShown();
+            SaveSettings();
+        }
+
+        internal void SetCatBedLayoutFromUi(CatBedLayout layout)
+        {
+            _catBedLayout = layout;
+            if (_catBoxForm != null && !_catBoxForm.IsDisposed)
+            {
+                _catBoxForm.SetAppearance(_catBedSkin, ResolveBedIsDouble());
+            }
+            EnforceBedCapacity();
+            EnsureCatBoxShown();
+            SaveSettings();
+        }
+
+        internal void SetNightGlowModeFromUi(string mode)
+        {
+            _nightGlowMode = NormalizeNightGlowMode(mode);
+            _forceRender = true;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat._forceRender = true;
             SaveSettings();
         }
 
@@ -1156,6 +2006,7 @@ namespace CatCursorApp
                 SetClickThrough(true);
             }
             if (_miClickThrough != null) _miClickThrough.Checked = _fullClickThrough;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
         }
 
@@ -1163,14 +2014,28 @@ namespace CatCursorApp
         {
             _fatigueEnabled = v;
             if (!_fatigueEnabled) { _stamina = 1.0f; _isExhausted = false; }
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
         }
 
-        internal void SetKeyboardEnabledFromUi(bool v) { _keyboardEnabled = v; SaveSettings(); }
+        internal void SetKeyboardEnabledFromUi(bool v)
+        {
+            _keyboardEnabled = v;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+        }
+
+        internal void SetAutoBigEggsEnabledFromUi(bool enabled)
+        {
+            if (!IsPrimary) { _host.SetAutoBigEggsEnabledFromUi(enabled); return; }
+            _autoBigEggsEnabled = enabled;
+            SaveSettings();
+        }
         internal void SetSoundEnabledFromUi(bool v)
         {
             _soundEnabled = v;
             if (_miMuteSound != null) _miMuteSound.Checked = !_soundEnabled;
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
         }
 
@@ -1185,23 +2050,63 @@ namespace CatCursorApp
                 SyncPartnerVisibility();
                 _forceRender = true;
             }
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
         }
 
-        internal void SetShowBonesFromUi(bool v) { _showBones = v; _forceRender = true; SaveSettings(); }
+        internal void SetShowBonesFromUi(bool v)
+        {
+            _showBones = v;
+            _forceRender = true;
+            if (SharedGpu != null) SharedGpu.ResetSlot(SlotIndex);
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+        }
 
         internal void SetDualCatEnabledFromUi(bool v)
         {
             _dualCatEnabled = v;
+            if (!_dualCatEnabled)
+            {
+                CancelSocialSkit();
+                if (_fishTugActive) CancelFishTug();
+                if (_partnerCat != null && _partnerCat._spiderActive) _partnerCat.CancelSpiderRighting(true);
+            }
+            if (_miDualCatToggle != null) _miDualCatToggle.Checked = _dualCatEnabled;
+            if (_miPartnerPersSub != null) _miPartnerPersSub.Enabled = _dualCatEnabled;
+            if (_miPartnerAccSub != null) _miPartnerAccSub.Enabled = _dualCatEnabled;
             SyncPartnerVisibility();
+            if (_catBoxForm != null && !_catBoxForm.IsDisposed)
+            {
+                _catBoxForm.SetAppearance(_catBedSkin, ResolveBedIsDouble());
+            }
+            EnforceBedCapacity();
             SaveSettings();
         }
 
         internal void SetPartnerSkinFromUi(int pid)
         {
             _partnerSkinOverride = pid;
-            if (_partnerCat != null) _partnerCat.MarkDirty();
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
             SaveSettings();
+        }
+
+        internal void SetPartnerPersonalityFromUi(string val)
+        {
+            _partnerPersonalitySetting = string.IsNullOrEmpty(val) ? "Auto" : val;
+            UpdatePartnerTrayChecks();
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+            NotifySettingsForm();
+        }
+
+        internal void SetPartnerAccessoryFromUi(CatAccessory acc)
+        {
+            _partnerAccessory = acc;
+            UpdatePartnerTrayChecks();
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+            SaveSettings();
+            NotifySettingsForm();
         }
 
         internal bool IsStartupEnabledFromUi() { return IsStartupEnabled(); }
@@ -1216,18 +2121,58 @@ namespace CatCursorApp
         {
             if (_paused != v) ClearPendingInteractionQueues();
             _paused = v;
+            if (_paused)
+            {
+                StopLaserPointer(false);
+                StopYarnBall(true);
+                ForceHideTreatStickIfVisible(!_treatStartedEating);
+                CancelFishTug();
+                CancelSpiderRightingAll(true);
+                CancelSocialSkit();
+                CancelClipCourier();
+                CancelScreenGlass();
+                CancelPeekaboo(true);
+                CancelWelcomeBack();
+                if (_weatherOverlayForm != null && !_weatherOverlayForm.IsDisposed) _weatherOverlayForm.HideImmediate();
+                if (_partnerCat != null && !_partnerCat.IsDisposed)
+                {
+                    _partnerCat.CancelPeekaboo(true);
+                    _partnerCat.CancelWelcomeBack();
+                }
+                if (_catBoxForm != null && !_catBoxForm.IsDisposed) _catBoxForm.HideBoth();
+                if (SharedGpu != null) { SharedGpu.ResetSlot(0); SharedGpu.ResetSlot(1); }
+            }
             if (_miPause != null) _miPause.Checked = _paused;
             Visible = !_paused && !_hiddenForFullscreen;
             SyncPartnerVisibility();
+            if (!_paused && !_hiddenForFullscreen && _catBoxEnabled) EnsureCatBoxShown();
         }
 
-        internal void SetLanguageFromUi(bool zh) { SetLanguage(zh); }
+        internal void SetLanguageFromUi(bool zh)
+        {
+            SetLanguage(zh);
+            if (_partnerCat != null && !_partnerCat.IsDisposed) _partnerCat.SyncConfigFromHost();
+        }
 
         internal void ToggleStandbyOrShooFromUi()
         {
-            if (_selfPlayMode) ExitSelfPlayMode(true);
-            else if (_shooPhase != 0) RecallFromCorner(true);
-            else ShooToCorner();
+            if (_selfPlayMode || _shooPhase != 0)
+            {
+                if (_selfPlayMode) ExitSelfPlayMode(true);
+                else RecallFromCorner(true);
+                if (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+                {
+                    _partnerCat.RecallIfResting();
+                }
+            }
+            else
+            {
+                ShooToCorner();
+                if (_partnerCat != null && !_partnerCat.IsDisposed && _partnerCat.Visible)
+                {
+                    _partnerCat.ShooIfFree();
+                }
+            }
         }
 
         internal string GetUpdateButtonLabelFromUi()
@@ -1246,8 +2191,23 @@ namespace CatCursorApp
                 SetPausedFromUi(false);
                 NotifySettingsForm();
             }
+            if (_laserActive)
+            {
+                StopLaserPointer(false);
+            }
+            if (_yarnActive)
+            {
+                StopYarnBall(true);
+            }
+            CancelFishTug();
+            CancelSpiderRightingAll(true);
             System.Threading.Interlocked.Exchange(ref _pendingLeftClick, 0);
             _demoSleepPending = false;
+            CancelClipCourier();
+            CancelScreenGlass();
+            ExitCatBox(true);
+            CancelPeekaboo(true);
+            CancelWelcomeBack();
             if (_selfPlayMode) ExitSelfPlayMode(false);
             if (_shooPhase != 0) RecallFromCorner(false);
             switch (idx)
