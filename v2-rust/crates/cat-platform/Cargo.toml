@@ -1,0 +1,11 @@
+[package]
+name = "cat-platform"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+windows.workspace = true
+cat-core.workspace = true
+cat-sense.workspace = true

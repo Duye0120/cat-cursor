@@ -1,0 +1,24 @@
+[package]
+name = "cat-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "catcursor-v2"
+path = "src/main.rs"
+
+[dependencies]
+glam.workspace = true
+cat-core.workspace = true
+cat-brain.workspace = true
+cat-sense.workspace = true
+cat-render.workspace = true
+cat-platform.workspace = true
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

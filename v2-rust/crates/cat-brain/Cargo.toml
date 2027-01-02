@@ -1,0 +1,9 @@
+[package]
+name = "cat-brain"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+cat-core.workspace = true

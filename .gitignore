@@ -11,6 +11,12 @@ cat_preview.png
 *_preview.png
 *_contact.png
 *.log
+*.log.*
+ai-status.json
+
+# Rust v2 build artifacts
+v2-rust/target/
+v2-rust/target-*/
 
 # User custom skin packs (keep skins/README.md tracked)
 skins/*
